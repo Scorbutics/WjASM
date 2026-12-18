@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Phase 2: motu's Android renderer (android-hello's unit-test classpath) on the wasm JVM under Node,
+# Robolectric with LEGACY graphics and SQLite, NRP over stdin/stdout.
+#   robo/run-node.sh <mode: run|snapshot|restore> <site> <nrp script> [snapshot file]
+# Host paths are mounted at the same paths: the classpath and test_config use absolute ones.
+set -euo pipefail
+S="$(cd "$(dirname "$0")/.." && pwd)"
+MODE="$1"; SITE="$2"; SCRIPT="$3"; FILE="${4:-}"
+APP=${APP:-/mnt/dev/motu/examples/android-hello}
+CP=$(paste -sd: "$APP/motu/android/build/classpath.txt")
+# NATIVE=1: Robolectric's native graphics, linked into java.wasm (Phase 4; the site must be an AOSP_LIBS
+# build). The loader patch (robo/patches, built into build/robo-patches.jar) goes first on the path.
+# Fonts and ICU data are the copies the CheerpJ stage serves.
+GRAPHICS=LEGACY
+if [[ "${NATIVE:-0}" == 1 ]]; then
+  WEBN=$APP/motu/android/build/web/native
+  CP="$S/build/robo-patches.jar:$CP"
+  GRAPHICS=NATIVE
+  EXTRA_PROPS="-Dmotu.zero=true -Dmotu.zero.fonts=$WEBN/fonts/ -Dmotu.zero.icu=$WEBN/icudt75l.dat ${EXTRA_PROPS:-}"
+fi
+ALL=$HOME/.m2/repository/org/robolectric/android-all-instrumented/15-robolectric-14663667-2-i7
+# DIRECT=1: motu's direct framework calls (packages/android-browser: MotuDirect), as on the CheerpJ page —
+# the framework jar staged through MotuPrefix and the engine-neutral loader patches first on the path.
+# Without it every android.* call goes through Robolectric's invokedynamic chain of MethodHandles.
+if [[ "${DIRECT:-0}" == 1 ]]; then
+  ALL=$S/build/direct-deps
+  CP="$S/build/robo-direct.jar:$CP"
+fi
+VM="-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=128m -XX:MaxMetaspaceSize=256m -Xmx${XMX:-512m} -Xms64m --enable-native-access=ALL-UNNAMED"
+PROPS="-Djava.awt.headless=true -Drobolectric.graphicsMode=$GRAPHICS -Drobolectric.sqliteMode=LEGACY -Drobolectric.offline=true -Drobolectric.dependency.dir=$ALL -Dmotu.transport=stdio -Dmotu.renderer= -Dmotu.phases=false -Dmotu.witness=false -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en --add-opens=java.base/java.io=ALL-UNNAMED ${EXTRA_PROPS:-}"
+export JVM_MOUNTS=/mnt/dev/motu,/mnt/dev/motu-wasm-jvm,$HOME/.gradle,$HOME/.m2 JVM_CWD=${JVM_CWD:-$APP/app}
+# The script is fed live (one message per answer; "!snapshot" lines take the snapshot), see jvm-node.js.
+export JVM_SCRIPT="$SCRIPT"
+case "$MODE" in
+  restore) exec node ${NODE_FLAGS:---liftoff-only} "$S/snap/jvm-node.js" restore "$SITE" "$S" "$FILE" ;;
+  snapshot) exec node ${NODE_FLAGS:---liftoff-only} "$S/snap/jvm-node.js" snapshot "$SITE" "$S" "$FILE" $VM $PROPS -cp "$CP" org.junit.runner.JUnitCore dev.motu.android.MotuRenderer ;;
+  *) exec node ${NODE_FLAGS:---liftoff-only} "$S/snap/jvm-node.js" run "$SITE" "$S" $VM $PROPS -cp "$CP" org.junit.runner.JUnitCore dev.motu.android.MotuRenderer ;;
+esac

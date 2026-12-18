@@ -1,0 +1,179 @@
+#include "snap.h"
+
+#include <emscripten.h>
+#include <emscripten/console.h>
+#include <emscripten/stack.h>
+#include <emscripten/threading.h>
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SNAP_MAGIC 0x50414e53u  // "SNAP"
+#define SNAP_BUF_SIZE (1 << 20)
+
+EMSCRIPTEN_KEEPALIVE snap_registry snap_reg = {.magic = SNAP_MAGIC};
+
+// Frames of a call that went through JavaScript (libffi's JS ffi_call, see
+// gen_ffi.py) on this thread's stack: Asyncify cannot unwind through them.
+_Thread_local int snap_js_ffi_depth;
+
+// Set by the host (SNAP_DEBUG): log each thread as it comes back.
+EMSCRIPTEN_KEEPALIVE int snap_debug;
+EMSCRIPTEN_KEEPALIVE int* snap_debug_addr(void) { return &snap_debug; }
+
+// JS (snap.js): starts the unwind, or ends the rewind it is part of.
+extern void snap_unwind(snap_thread* e);
+
+// Point this worker's thread-locals back at the block a parked thread used.
+// Setting __tls_base is not enough: code reaches some thread-locals through
+// per-instance GOT globals (GOT.data.internal.<var>) holding absolute
+// addresses, and a fresh worker's start-up pointed them into the new block
+// _emscripten_tls_init allocated. __wasm_init_tls(p) sets __tls_base and
+// re-applies those relocations, but also re-initialises the block from .tdata,
+// so the block's live contents are saved around it.
+extern void __wasm_init_tls(void* p);
+
+EMSCRIPTEN_KEEPALIVE void snap_set_tls_base(void* p) {
+  size_t n = __builtin_wasm_tls_size();
+  unsigned char keep[n ? n : 1];
+  memcpy(keep, p, n);
+  __wasm_init_tls(p);
+  memcpy(p, keep, n);
+}
+
+EMSCRIPTEN_KEEPALIVE snap_registry* snap_registry_addr(void) { return &snap_reg; }
+
+EMSCRIPTEN_KEEPALIVE snap_thread* snap_entry_self(void) {
+  pthread_t self = pthread_self();
+  for (int i = 0; i < SNAP_MAX_THREADS; i++) {
+    if (snap_reg.t[i].state != SNAP_FREE && snap_reg.t[i].thread == self) return &snap_reg.t[i];
+  }
+  return NULL;
+}
+
+// Called by snap.js on a new thread, before its entry point.
+EMSCRIPTEN_KEEPALIVE snap_thread* snap_register(void* start, void* arg) {
+  for (int i = 0; i < SNAP_MAX_THREADS; i++) {
+    int expected = SNAP_FREE;
+    snap_thread* e = &snap_reg.t[i];
+    if (atomic_compare_exchange_strong(&e->state, &expected, SNAP_RUNNING)) {
+      e->thread = pthread_self();
+      e->start = start;
+      e->arg = arg;
+      e->taker = 0;
+      e->wait_addr = NULL;
+      if (!e->data) e->data = malloc(sizeof(snap_async_data) + SNAP_BUF_SIZE);
+      return e;
+    }
+  }
+  abort();  // more threads than the registry holds
+}
+
+EMSCRIPTEN_KEEPALIVE void snap_unregister(snap_thread* e) {
+  if (e) atomic_store(&e->state, SNAP_FREE);
+}
+
+EMSCRIPTEN_KEEPALIVE int snap_live_count(void) {
+  int n = 0;
+  for (int i = 0; i < SNAP_MAX_THREADS; i++) n += snap_reg.t[i].state != SNAP_FREE;
+  return n;
+}
+
+int snap_generation(void) { return snap_reg.generation; }
+
+// Parks the calling thread for the snapshot. In the original process the
+// call never returns (the thread's stack is unwound into its buffer and the
+// worker goes idle); in a restored one it returns as the rewind completes.
+static void park_self(snap_thread* e) {
+  if (snap_js_ffi_depth) {
+    emscripten_errf("snap: thread %p parks with %d JS ffi_call frame(s) on its stack", (void*)e->thread, snap_js_ffi_depth);
+    abort();
+  }
+  e->data->cur = e->data + 1;
+  e->data->end = (char*)(e->data + 1) + SNAP_BUF_SIZE;
+  e->tls = __builtin_wasm_tls_base();
+  e->sp = emscripten_stack_get_current();
+  void* tls_before = __builtin_wasm_tls_base();
+  void* slot_before = *(void**)((char*)tls_before + 4);  // Thread::_thr_current in java.wasm
+  pthread_t self_before = pthread_self();
+  uintptr_t sp_before = emscripten_stack_get_current();
+  atomic_store(&e->state, SNAP_PARKING);
+  snap_unwind(e);
+  atomic_store(&e->state, SNAP_RUNNING);
+  if (snap_debug) {
+    void* tls_after = __builtin_wasm_tls_base();
+    emscripten_errf("snap: back in %p: tls %p->%p slot4 %p->%p self %p->%p sp %lx->%lx", (void*)e->thread,
+                    tls_before, tls_after, slot_before, *(void**)((char*)tls_after + 4),
+                    (void*)self_before, (void*)pthread_self(), (unsigned long)sp_before, (unsigned long)emscripten_stack_get_current());
+  }
+}
+
+int __real_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms);
+
+// Every blocking wait ends here. A snapshot request wakes it, the thread
+// parks, and on restore the wait returns 0: a spurious wake-up, which every
+// caller of a futex wait must already handle.
+int __wrap_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms) {
+  snap_thread* e = snap_entry_self();
+  if (!e) return __real_emscripten_futex_wait(addr, val, ms);
+  // Inside a JS call (a call proxied to the main runtime thread, see proxyToMainThread in snap.js, or
+  // libffi's JS fallback): JS frames on the stack, which Asyncify cannot unwind. Not a place to park:
+  // the call completes, and the thread parks at its next wait.
+  if (snap_js_ffi_depth) return __real_emscripten_futex_wait(addr, val, ms);
+  if (atomic_load(&snap_reg.requested)) {
+    park_self(e);
+    return 0;
+  }
+  // Wait in slices, so a request is seen even if its wake-up is missed.
+  double left = ms;
+  int r;
+  e->wait_addr = addr;
+  for (;;) {
+    double slice = left < 50 ? left : 50;
+    r = __real_emscripten_futex_wait(addr, val, slice);
+    if (r != -ETIMEDOUT || atomic_load(&snap_reg.requested)) break;
+    if (!isinf(ms) && (left -= slice) <= 0) break;
+  }
+  e->wait_addr = NULL;
+  if (atomic_load(&snap_reg.requested)) {
+    park_self(e);
+    return 0;
+  }
+  return r;
+}
+
+int snap_take(void) {
+  snap_thread* self = snap_entry_self();
+  if (!self) abort();  // only a registered pthread may take a snapshot
+  int before = snap_reg.generation;
+  self->taker = 1;
+  atomic_store(&snap_reg.parked, 0);
+  atomic_store(&snap_reg.requested, 1);
+  for (int i = 0; i < SNAP_MAX_THREADS; i++) {
+    snap_thread* e = &snap_reg.t[i];
+    if (e != self && e->state == SNAP_RUNNING && e->wait_addr) emscripten_futex_wake(e->wait_addr, INT_MAX);
+  }
+  park_self(self);  // snap.js writes the snapshot once every thread is parked
+  // Restored: the host has bumped the generation and cleared the request.
+  self->taker = 0;
+  return snap_reg.generation != before;
+}
+
+// A snapshot asked by the host (the runtime thread), with no Java thread taking it: every registered
+// thread parks at its next wait. The host polls snap_parked_count() against snap_live_count(); a thread
+// that never waits keeps the snapshot from completing.
+EMSCRIPTEN_KEEPALIVE void snap_request(void) {
+  atomic_store(&snap_reg.parked, 0);
+  atomic_store(&snap_reg.requested, 1);
+  for (int i = 0; i < SNAP_MAX_THREADS; i++) {
+    snap_thread* e = &snap_reg.t[i];
+    if (e->state == SNAP_RUNNING && e->wait_addr) emscripten_futex_wake(e->wait_addr, INT_MAX);
+  }
+}
+
+EMSCRIPTEN_KEEPALIVE int* snap_js_depth_addr(void) { return &snap_js_ffi_depth; }
+
+EMSCRIPTEN_KEEPALIVE int snap_parked_count(void) { return atomic_load(&snap_reg.parked); }

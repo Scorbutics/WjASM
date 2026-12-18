@@ -1,0 +1,3 @@
+{"type":"mount","seq":3,"slot":"people","target":"dev.example.hello.PeopleListKt.PeopleList","seed":{"members":[{"id":"ana","name":"Ana"},{"id":"ben","name":"Ben"},{"id":"chloe","name":"Chloé"},{"id":"dev","name":"Dev"}],"me":"ben"},"frame":"none"}
+{"type":"mount","seq":4,"slot":"people","target":"dev.example.hello.PeopleListKt.PeopleList","seed":{"members":[{"id":"ana","name":"Ana"},{"id":"ben","name":"Ben"},{"id":"chloe","name":"Chloé"},{"id":"dev","name":"Dev"}]},"frame":"none"}
+{"type":"shutdown","seq":5}

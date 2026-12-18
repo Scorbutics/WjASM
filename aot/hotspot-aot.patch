@@ -1,0 +1,1000 @@
+--- a/src/hotspot/share/oops/method.cpp
++++ b/src/hotspot/share/oops/method.cpp
+@@ -82,6 +82,9 @@
+ #include "utilities/align.hpp"
+ #include "utilities/quickSort.hpp"
+ #include "utilities/vmError.hpp"
++#ifdef ZERO
++#include "aot_zero.hpp"
++#endif
+ #include "utilities/xmlstream.hpp"
+ 
+ // Implementation of Method
+@@ -1279,6 +1282,10 @@
+   assert(entry != nullptr, "interpreter entry must be non-null");
+   // Sets both _i2i_entry and _from_interpreted_entry
+   set_interpreter_entry(entry);
++#ifdef ZERO
++  // spikes/wasm-jvm/AOT.md: a compiled version, installed as Shark installed its code.
++  if (address aot = Aot::entry_for(this)) _from_interpreted_entry = aot;
++#endif
+ 
+   // Don't overwrite already registered native entries.
+   if (is_native() && !has_native_function()) {
+--- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
++++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
+@@ -62,6 +62,7 @@
+ #include "utilities/debug.hpp"
+ #include "utilities/exceptions.hpp"
+ #include "utilities/globalDefinitions.hpp"
++#include "aot_zero.hpp"
+ #include "utilities/macros.hpp"
+ 
+ /*
+@@ -302,7 +303,7 @@
+ 
+ #define METHOD istate->method()
+ #define GET_METHOD_COUNTERS(res)
+-#define DO_BACKEDGE_CHECKS(skip, branch_pc)
++#define DO_BACKEDGE_CHECKS(skip, branch_pc) if ((skip) <= 0) aot_profile(METHOD, true);
+ 
+ /*
+  * For those opcodes that need to have a GC point on a backwards branch
+@@ -608,6 +609,7 @@
+       return;
+     }
+     case method_entry: {
++      aot_profile(METHOD, false);
+       THREAD->set_do_not_unlock_if_synchronized(true);
+ 
+       // Lock method if synchronized.
+--- a/src/hotspot/share/runtime/java.cpp
++++ b/src/hotspot/share/runtime/java.cpp
+@@ -88,6 +88,9 @@
+ #include "utilities/globalDefinitions.hpp"
+ #include "utilities/macros.hpp"
+ #include "utilities/vmError.hpp"
++#ifdef ZERO
++#include "aot_zero.hpp"
++#endif
+ #ifdef COMPILER1
+ #include "c1/c1_Compiler.hpp"
+ #include "c1/c1_Runtime1.hpp"
+@@ -378,6 +381,9 @@
+   #define BEFORE_EXIT_DONE    2
+   static jint volatile _before_exit_status = BEFORE_EXIT_NOT_RUN;
+ 
++#ifdef ZERO
++  Aot::profile_dump();
++#endif
+   Events::log(thread, "Before exit entered");
+ 
+   // Note: don't use a Mutex to guard the entire before_exit(), as
+--- /dev/null
++++ b/src/hotspot/cpu/zero/aot_zero.hpp
+@@ -0,0 +1,592 @@
++/*
++ * Ahead-of-time compiled methods for Zero (spikes/wasm-jvm/AOT.md).
++ *
++ * A compiled method is a function with Zero's entry signature, installed as the method's
++ * from_interpreted_entry through a ZeroEntry, as Shark installed its code. Unlike Shark it builds a
++ * genuine interpreter frame and writes the interpreter's state there (locals, expression stack, bcp)
++ * before anything the VM can observe: a call, a safepoint, a runtime helper. So GC, exceptions and
++ * stack walks see an interpreter frame, and the method can continue in the interpreter at any such
++ * point. Generated code (aot/ in the spike) and the hand-written gate methods use only what is here.
++ *
++ * Slot conventions are the interpreter's (bytecodeInterpreter.cpp): local n is locals[-n]; a long or
++ * double local n spans locals[-(n+1)] .. locals[-n], its 8 bytes at locals[-(n+1)]. The expression
++ * stack grows down; istate->stack() is the next free slot; a long or double pushed at tos occupies
++ * tos[0] and tos[-1], its 8 bytes at tos[-1].
++ */
++
++#ifndef CPU_ZERO_AOT_ZERO_HPP
++#define CPU_ZERO_AOT_ZERO_HPP
++
++#include "interpreter/interpreter.hpp"
++#include "interpreter/interpreterRuntime.hpp"
++#include "interpreter/zero/bytecodeInterpreter.hpp"
++#include "interpreter/zero/bytecodeInterpreter.inline.hpp"
++#include "classfile/vmSymbols.hpp"
++#include "gc/shared/collectedHeap.hpp"
++#include "gc/shared/threadLocalAllocBuffer.inline.hpp"
++#include "memory/universe.hpp"
++#include "oops/instanceKlass.inline.hpp"
++#include "oops/klass.inline.hpp"
++#include "oops/objArrayKlass.hpp"
++#include "oops/objArrayOop.inline.hpp"
++#include "oops/oop.inline.hpp"
++#include "oops/resolvedFieldEntry.hpp"
++#include "oops/resolvedIndyEntry.hpp"
++#include "oops/constantPool.inline.hpp"
++#include "runtime/frame.inline.hpp"
++#include "oops/typeArrayOop.inline.hpp"
++#include "runtime/handles.inline.hpp"
++#include "runtime/interfaceSupport.inline.hpp"
++#include "runtime/sharedRuntime.hpp"
++#include "utilities/copy.hpp"
++#include "interpreter/zero/zeroInterpreter.hpp"
++#include "jvm_io.h"
++#include "oops/cpCache.inline.hpp"
++#include "oops/method.inline.hpp"
++#include "oops/resolvedMethodEntry.hpp"
++#include "runtime/javaThread.hpp"
++#include "runtime/safepointMechanism.inline.hpp"
++#include "utilities/bytes.hpp"
++#include "entry_zero.hpp"
++#include "stack_zero.inline.hpp"
++
++#include <string.h>
++
++// One compiled method: what it compiles (holder, name and signature, internal form) and its code.
++// The guard (code size, max locals, max stack, and a hash of the bytecodes that the rewriter leaves
++// alone) must match the method being linked, or it stays interpreted; a zero code size means no guard.
++struct AotMethod {
++  const char* holder;
++  const char* name;
++  const char* signature;
++  int (*code)(Method* method, intptr_t base_pc, JavaThread* thread);
++  int code_size;
++  int max_locals;
++  int max_stack;
++  unsigned int hash;
++};
++
++class Aot : AllStatic {
++ public:
++  // The ZeroEntry for a compiled version of m, or nullptr. Called when a method is linked.
++  static address entry_for(Method* m);
++  // Profiling (-Dzero.profile=<file>): entries and back-edges per method, written at exit.
++  static int profile_state;  // -1 not yet known, 0 off, 1 on
++  static void profile_count(Method* m, bool backedge);
++  static void profile_dump();
++  static void at_safepoint(JavaThread* current);
++  static void count_bail(Method* m, int bci);
++  static unsigned int bytecode_hash(Method* m);
++};
++
++inline void aot_profile(Method* m, bool backedge) {
++  if (Aot::profile_state != 0) Aot::profile_count(m, backedge);
++}
++
++// The compiled method's view of its frame.
++struct AotFrame {
++  JavaThread* thread;
++  ZeroStack* stack;
++  interpreterState istate;
++  Method* method;
++  intptr_t* locals;
++};
++
++// Entry: the interpreter frame, as normal_entry builds it. False if that threw (stack overflow).
++inline bool aot_enter(AotFrame& f, Method* m, JavaThread* thread) {
++  f.thread = thread;
++  f.stack = thread->zero_stack();
++  f.method = m;
++  InterpreterFrame* frame = InterpreterFrame::build(m, thread);
++  if (thread->has_pending_exception()) return false;
++  thread->push_zero_frame(frame);
++  f.istate = frame->interpreter_state();
++  f.locals = f.istate->locals();
++  return true;
++}
++
++// Locals.
++inline jint aot_local_int(AotFrame& f, int n) { return *(jint*) &f.locals[-n]; }
++inline void aot_set_local_int(AotFrame& f, int n, jint v) { *(jint*) &f.locals[-n] = v; }
++inline jlong aot_local_long(AotFrame& f, int n) { jlong v; memcpy(&v, &f.locals[-(n + 1)], 8); return v; }
++inline void aot_set_local_long(AotFrame& f, int n, jlong v) { memcpy(&f.locals[-(n + 1)], &v, 8); }
++inline oop aot_local_oop(AotFrame& f, int n) { return cast_to_oop((void*) f.locals[-n]); }
++inline void aot_set_local_oop(AotFrame& f, int n, oop v) { f.locals[-n] = (intptr_t) cast_from_oop<void*>(v); }
++
++// The expression stack: tos is the next free slot.
++inline void aot_put_int(intptr_t* tos, jint v) { *(jint*) tos = v; }
++inline void aot_put_long(intptr_t* tos, jlong v) { memcpy(tos - 1, &v, 8); }
++inline void aot_put_oop(intptr_t* tos, oop v) { *tos = (intptr_t) cast_from_oop<void*>(v); }
++
++inline void aot_set_bci(AotFrame& f, int bci) { f.istate->set_bcp(f.method->code_base() + bci); }
++
++// Leaving: the teardown main_loop does, then the result pushed for the caller.
++inline void aot_leave(AotFrame& f) {
++  f.thread->pop_zero_frame();
++  f.stack->set_sp(f.stack->sp() + f.method->max_locals());
++}
++inline int aot_return_void(AotFrame& f) { aot_leave(f); return 0; }
++inline int aot_return_int(AotFrame& f, jint v) {
++  BasicType t = f.method->result_type();
++  if (t == T_BOOLEAN) v &= 1;
++  else if (t == T_BYTE) v = (jbyte) v;
++  else if (t == T_CHAR) v = (jchar) v;
++  else if (t == T_SHORT) v = (jshort) v;
++  aot_leave(f);
++  f.stack->push((intptr_t) v);
++  return 0;
++}
++inline int aot_return_long(AotFrame& f, jlong v) {
++  aot_leave(f);
++  f.stack->alloc(2 * wordSize);
++  memcpy(f.stack->sp(), &v, 8);
++  return 0;
++}
++inline int aot_return_oop(AotFrame& f, oop v) {
++  aot_leave(f);
++  f.stack->push((intptr_t) cast_from_oop<void*>(v));
++  return 0;
++}
++// An exception is pending and this method does not handle it: no result.
++inline int aot_return_exception(AotFrame& f) { aot_leave(f); return 0; }
++
++// The poll's fast path: a relaxed read of the thread's polling word. get_polling_word() is an acquire
++// load, which wasm compiles to a load and an atomic.fence (an mfence on x86): too dear for a back-edge.
++// The VM arms the word and waits, so a relaxed read sees it soon; should_process then reads it again
++// with acquire.
++inline bool aot_poll_armed(JavaThread* thread) {
++  return (thread->poll_data()->_polling_word & SafepointMechanism::poll_bit()) != 0;
++}
++
++// A safepoint (returns, back-edges): the state is the frame's already, written by the caller of this.
++inline bool aot_poll(AotFrame& f, int bci, intptr_t* tos) {
++  if (aot_poll_armed(f.thread) && SafepointMechanism::should_process(f.thread)) {
++    aot_set_bci(f, bci);
++    f.istate->set_stack(tos);
++    f.thread->set_last_Java_frame();
++    Aot::at_safepoint(f.thread);
++    f.thread->reset_last_Java_frame();
++    return !f.thread->has_pending_exception();
++  }
++  return true;
++}
++
++// invokestatic / invokespecial at bci: the callee, resolved through the constant-pool cache as the
++// interpreter does. nullptr if resolution threw.
++inline Method* aot_resolve_method(AotFrame& f, int bci, Bytecodes::Code code) {
++  address pc = f.method->code_base() + bci;
++  u2 index = Bytes::get_native_u2(pc + 1);
++  ConstantPoolCache* cp = f.istate->constants();
++  ResolvedMethodEntry* e = cp->resolved_method_entry_at(index);
++  if (!e->is_resolved(code)) {
++    f.istate->set_bcp(pc);
++    f.thread->set_last_Java_frame();
++    InterpreterRuntime::resolve_from_cache(f.thread, code);
++    f.thread->reset_last_Java_frame();
++    if (f.thread->has_pending_exception()) return nullptr;
++    e = cp->resolved_method_entry_at(index);
++  }
++  return e->method();
++}
++
++// A call: the arguments are on the frame's expression stack, below tos (new_tos is tos minus their
++// slots). Afterwards the result, if any, is at f.istate->stack() + 1. False if an exception is pending.
++inline bool aot_invoke(AotFrame& f, Method* callee, int bci, intptr_t* new_tos) {
++  aot_set_bci(f, bci);
++  f.istate->set_stack(new_tos);
++  f.stack->set_sp(new_tos + 1);
++  Interpreter::invoke_method(callee, callee->from_interpreted_entry(), f.thread);
++  f.istate->set_stack(f.stack->sp() - 1);
++  f.stack->set_sp(f.istate->stack_limit() + 1);
++  return !f.thread->has_pending_exception();
++}
++inline jint aot_result_int(AotFrame& f) { return *(jint*) (f.istate->stack() + 1); }
++inline jlong aot_result_long(AotFrame& f) { jlong v; memcpy(&v, f.istate->stack() + 1, 8); return v; }
++inline oop aot_result_oop(AotFrame& f) { return cast_to_oop((void*) f.istate->stack()[1]); }
++
++// ---------------------------------------------------------------------------------------------
++// What generated code needs beyond the gate's helpers. Each mirrors the interpreter's own case for the
++// bytecode (bytecodeInterpreter.cpp), so behaviour is the interpreter's. "_slow" helpers may GC: the
++// caller writes its oops to the frame before and reads them back after.
++
++// A VM call made from compiled code: the bcp says where, the last Java frame lets the VM walk the stack.
++#define AOT_VM(f, bci, call)                         \
++  do {                                               \
++    aot_set_bci(f, bci);                             \
++    (f).thread->set_last_Java_frame();               \
++    call;                                            \
++    (f).thread->reset_last_Java_frame();             \
++  } while (0)
++
++inline jfloat aot_float_bits(juint b) { jfloat v; memcpy(&v, &b, 4); return v; }
++inline jdouble aot_double_bits(julong b) { jdouble v; memcpy(&v, &b, 8); return v; }
++
++inline jint aot_load_int(intptr_t* p) { return *(jint*) p; }
++inline jfloat aot_load_float(intptr_t* p) { return *(jfloat*) p; }
++inline jlong aot_load_long(intptr_t* p) { jlong v; memcpy(&v, p, 8); return v; }
++inline jdouble aot_load_double(intptr_t* p) { jdouble v; memcpy(&v, p, 8); return v; }
++inline oop aot_load_oop(intptr_t* p) { return cast_to_oop((void*) *p); }
++inline void aot_store_int(intptr_t* p, jint v) { *(jint*) p = v; }
++inline void aot_store_float(intptr_t* p, jfloat v) { *(jfloat*) p = v; }
++inline void aot_store_long(intptr_t* p, jlong v) { memcpy(p, &v, 8); }
++inline void aot_store_double(intptr_t* p, jdouble v) { memcpy(p, &v, 8); }
++inline void aot_store_oop(intptr_t* p, oop v) { *p = (intptr_t) cast_from_oop<void*>(v); }
++
++// Bail-out: the frame holds the whole state (locals, the stack up to tos); the interpreter re-executes
++// the bytecode at bci (deopt_resume2) and finishes the method, its teardown included.
++inline int aot_bail(AotFrame& f, int bci, intptr_t* tos) {
++  Aot::count_bail(f.method, bci);
++  aot_set_bci(f, bci);
++  f.istate->set_stack(tos);
++  f.istate->set_msg(BytecodeInterpreter::deopt_resume2);
++  ZeroInterpreter::main_loop(0, f.thread);
++  return 0;
++}
++
++// Throwing, as VM_JAVA_ERROR does.
++inline void aot_throw(AotFrame& f, int bci, Symbol* name, const char* msg) {
++  aot_set_bci(f, bci);
++  f.thread->set_last_Java_frame();
++  {
++    ThreadInVMfromJava trans(f.thread);
++    Exceptions::_throw_msg(f.thread, __FILE__, __LINE__, name, msg);
++  }
++  f.thread->reset_last_Java_frame();
++}
++inline void aot_throw_npe(AotFrame& f, int bci) {
++  aot_throw(f, bci, vmSymbols::java_lang_NullPointerException(), nullptr);
++}
++inline void aot_throw_div0(AotFrame& f, int bci, bool is_long) {
++  aot_throw(f, bci, vmSymbols::java_lang_ArithmeticException(), is_long ? "/ by long zero" : "/ by zero");
++}
++inline void aot_throw_aioobe(AotFrame& f, int bci, jint index, jint length) {
++  char message[2 * jintAsStringSize + 33];
++  jio_snprintf(message, sizeof(message), "Index %d out of bounds for length %d", index, length);
++  aot_throw(f, bci, vmSymbols::java_lang_ArrayIndexOutOfBoundsException(), message);
++}
++inline void aot_throw_negative_size(AotFrame& f, int bci, jint size) {
++  // Not reached through here: newarray's runtime throws it. Kept for multianewarray, if ever.
++  aot_throw(f, bci, vmSymbols::java_lang_NegativeArraySizeException(), nullptr);
++}
++inline void aot_throw_cce(AotFrame& f, int bci, Klass* objKlass, Klass* klassOf) {
++  ResourceMark rm(f.thread);
++  char* message = SharedRuntime::generate_class_cast_message(objKlass, klassOf);
++  aot_throw(f, bci, vmSymbols::java_lang_ClassCastException(), message);
++}
++inline void aot_throw_ase(AotFrame& f, int bci) {
++  aot_throw(f, bci, vmSymbols::java_lang_ArrayStoreException(), "");
++}
++inline void aot_athrow(AotFrame& f, oop ex) { f.thread->set_pending_exception(ex, nullptr, 0); }
++
++// An exception is pending at bci: the handler's bci in this method, with the exception oop in *ex, or -1
++// (the exception stays pending). The expression stack is emptied, as handle_exception does.
++inline int aot_handler(AotFrame& f, int bci, oop* ex) {
++  JavaThread* THREAD = f.thread;
++  HandleMark hm(THREAD);
++  for (;;) {
++    Handle except_oop(THREAD, THREAD->pending_exception());
++    THREAD->clear_pending_exception();
++    f.istate->set_stack(f.istate->stack_base() - Interpreter::stackElementWords);
++    intptr_t continuation_bci;
++    AOT_VM(f, bci, continuation_bci = (intptr_t) InterpreterRuntime::exception_handler_for_exception(THREAD, except_oop()));
++    if (THREAD->has_pending_exception()) continue;  // the lookup threw: handle that one instead
++    oop e = THREAD->vm_result_oop();
++    THREAD->set_vm_result_oop(nullptr);
++    if (continuation_bci >= 0) { *ex = e; return (int) continuation_bci; }
++    THREAD->set_pending_exception(e, nullptr, 0);
++    return -1;
++  }
++}
++
++// Safepoint poll, slow path (aot_poll_armed was true): the frame's state is written by the caller.
++inline bool aot_poll_slow(AotFrame& f, int bci, intptr_t* tos) {
++  if (SafepointMechanism::should_process(f.thread)) {
++    aot_set_bci(f, bci);
++    f.istate->set_stack(tos);
++    f.thread->set_last_Java_frame();
++    Aot::at_safepoint(f.thread);
++    f.thread->reset_last_Java_frame();
++  }
++  return !f.thread->has_pending_exception();
++}
++
++// Fields. Fast: the entry if it is resolved, else nullptr. Slow: resolve (may GC, may throw: nullptr).
++inline ResolvedFieldEntry* aot_field_fast(AotFrame& f, int bci, Bytecodes::Code code) {
++  u2 index = Bytes::get_native_u2(f.method->code_base() + bci + 1);
++  ResolvedFieldEntry* e = f.istate->constants()->resolved_field_entry_at(index);
++  return e->is_resolved(code) ? e : nullptr;
++}
++// A field of an inlined callee: its entry in the callee's own constant pool cache, if resolved.
++inline ResolvedFieldEntry* aot_callee_field(Method* m, int bci, Bytecodes::Code code) {
++  u2 index = Bytes::get_native_u2(m->code_base() + bci + 1);
++  ResolvedFieldEntry* e = m->constants()->resolved_field_entry_at(index);
++  return e->is_resolved(code) ? e : nullptr;
++}
++// -Daot.inline=false turns every inlined call back into a real call (same binary, for comparisons).
++extern bool aot_inline_on;
++
++inline ResolvedFieldEntry* aot_field_slow(AotFrame& f, int bci, Bytecodes::Code code) {
++  AOT_VM(f, bci, InterpreterRuntime::resolve_from_cache(f.thread, code));
++  if (f.thread->has_pending_exception()) return nullptr;
++  u2 index = Bytes::get_native_u2(f.method->code_base() + bci + 1);
++  return f.istate->constants()->resolved_field_entry_at(index);
++}
++
++// Methods, the same way.
++inline ResolvedMethodEntry* aot_method_fast(AotFrame& f, int bci, Bytecodes::Code code) {
++  u2 index = Bytes::get_native_u2(f.method->code_base() + bci + 1);
++  ResolvedMethodEntry* e = f.istate->constants()->resolved_method_entry_at(index);
++  return e->is_resolved(code) ? e : nullptr;
++}
++inline ResolvedMethodEntry* aot_method_slow(AotFrame& f, int bci, Bytecodes::Code code) {
++  AOT_VM(f, bci, InterpreterRuntime::resolve_from_cache(f.thread, code));
++  if (f.thread->has_pending_exception()) return nullptr;
++  u2 index = Bytes::get_native_u2(f.method->code_base() + bci + 1);
++  return f.istate->constants()->resolved_method_entry_at(index);
++}
++
++// invokevirtual's callee for a non-null receiver.
++inline Method* aot_virtual_callee(ResolvedMethodEntry* e, oop rcvr) {
++  if (e->is_vfinal()) return e->method();
++  return (Method*) rcvr->klass()->method_at_vtable(e->table_index());
++}
++
++// invokeinterface's callee; nullptr with an exception pending (the receiver is null-checked here).
++inline Method* aot_interface_callee(AotFrame& f, int bci, ResolvedMethodEntry* entry, oop rcvr) {
++  if (rcvr == nullptr) { aot_throw_npe(f, bci); return nullptr; }
++  if (entry->is_forced_virtual()) {
++    if (entry->is_vfinal()) return entry->method();
++    return (Method*) rcvr->klass()->method_at_vtable(entry->table_index());
++  }
++  if (entry->is_vfinal()) {
++    Klass* recv_klass = rcvr->klass();
++    Klass* resolved_klass = entry->interface_klass();
++    if (!recv_klass->is_subtype_of(resolved_klass)) {
++      ResourceMark rm(f.thread);
++      char buf[200];
++      jio_snprintf(buf, sizeof(buf), "Class %s does not implement the requested interface %s",
++                   recv_klass->external_name(), resolved_klass->external_name());
++      aot_throw(f, bci, vmSymbols::java_lang_IncompatibleClassChangeError(), buf);
++      return nullptr;
++    }
++    return entry->method();
++  }
++  Method* interface_method = entry->method();
++  InstanceKlass* iclass = interface_method->method_holder();
++  InstanceKlass* int2 = (InstanceKlass*) rcvr->klass();
++  {
++    Klass* refc = entry->interface_klass();
++    itableOffsetEntry* scan;
++    for (scan = (itableOffsetEntry*) int2->start_of_itable(); scan->interface_klass() != nullptr; scan++) {
++      if (scan->interface_klass() == refc) break;
++    }
++    if (scan->interface_klass() == nullptr) {
++      aot_throw(f, bci, vmSymbols::java_lang_IncompatibleClassChangeError(), "");
++      return nullptr;
++    }
++  }
++  itableOffsetEntry* ki = (itableOffsetEntry*) int2->start_of_itable();
++  int i;
++  for (i = 0; i < int2->itable_length(); i++, ki++) {
++    if (ki->interface_klass() == iclass) break;
++  }
++  if (i == int2->itable_length()) {
++    AOT_VM(f, bci, InterpreterRuntime::throw_IncompatibleClassChangeErrorVerbose(f.thread, rcvr->klass(), iclass));
++    return nullptr;
++  }
++  int mindex = interface_method->itable_index();
++  itableMethodEntry* im = ki->first_method_entry(rcvr->klass());
++  Method* callee = im[mindex].method();
++  if (callee == nullptr) {
++    AOT_VM(f, bci, InterpreterRuntime::throw_AbstractMethodErrorVerbose(f.thread, rcvr->klass(), interface_method));
++    return nullptr;
++  }
++  return callee;
++}
++
++// new: the TLAB fast path (nullptr when it does not apply), then the runtime.
++inline oop aot_new_fast(AotFrame& f, int cp_index) {
++  ConstantPool* constants = f.method->constants();
++  if (UseTLAB && !constants->tag_at(cp_index).is_unresolved_klass()) {
++    InstanceKlass* ik = InstanceKlass::cast(constants->resolved_klass_at(cp_index));
++    if (ik->is_initialized() && ik->can_be_fastpath_allocated()) {
++      size_t obj_size = ik->size_helper();
++      HeapWord* result = f.thread->tlab().allocate(obj_size);
++      if (result != nullptr) {
++        if (!ZeroTLAB) {
++          size_t hdr_size = oopDesc::header_size();
++          Copy::fill_to_words(result + hdr_size, obj_size - hdr_size, 0);
++        }
++        if (UseCompactObjectHeaders) {
++          oopDesc::release_set_mark(result, ik->prototype_header());
++        } else {
++          oopDesc::set_mark(result, markWord::prototype());
++          if (oopDesc::has_klass_gap()) oopDesc::set_klass_gap(result, 0);
++          oopDesc::release_set_klass(result, ik);
++        }
++        OrderAccess::storestore();
++        return cast_to_oop(result);
++      }
++    }
++  }
++  return nullptr;
++}
++inline oop aot_vm_result(AotFrame& f) {
++  if (f.thread->has_pending_exception()) return nullptr;
++  OrderAccess::storestore();
++  oop r = f.thread->vm_result_oop();
++  f.thread->set_vm_result_oop(nullptr);
++  return r;
++}
++inline oop aot_new_slow(AotFrame& f, int bci, int cp_index) {
++  AOT_VM(f, bci, InterpreterRuntime::_new(f.thread, f.method->constants(), cp_index));
++  return aot_vm_result(f);
++}
++inline oop aot_newarray(AotFrame& f, int bci, BasicType t, jint size) {
++  AOT_VM(f, bci, InterpreterRuntime::newarray(f.thread, t, size));
++  return aot_vm_result(f);
++}
++inline oop aot_anewarray(AotFrame& f, int bci, int cp_index, jint size) {
++  AOT_VM(f, bci, InterpreterRuntime::anewarray(f.thread, f.method->constants(), cp_index, size));
++  return aot_vm_result(f);
++}
++
++// checkcast / instanceof: the class, nullptr when unresolved (then _slow resolves it; may GC).
++inline Klass* aot_klass_fast(AotFrame& f, int cp_index) {
++  ConstantPool* constants = f.method->constants();
++  if (constants->tag_at(cp_index).is_unresolved_klass()) return nullptr;
++  return constants->resolved_klass_at(cp_index);
++}
++inline Klass* aot_klass_slow(AotFrame& f, int bci, int cp_index) {
++  AOT_VM(f, bci, InterpreterRuntime::quicken_io_cc(f.thread));
++  if (f.thread->has_pending_exception()) return nullptr;
++  return f.method->constants()->resolved_klass_at(cp_index);
++}
++inline bool aot_is_subtype(oop obj, Klass* k) {
++  Klass* ok = obj->klass();
++  return ok == k || ok->is_subtype_of(k);
++}
++
++// ldc of a String or a Class. Fast: nullptr when it needs the VM.
++inline oop aot_ldc_fast(AotFrame& f, int bci) {
++  address pc = f.method->code_base() + bci;
++  Bytecodes::Code op = Bytecodes::code_at(f.method, pc);
++  ConstantPool* constants = f.method->constants();
++  if (op == Bytecodes::_fast_aldc || op == Bytecodes::_fast_aldc_w) {
++    int index = op == Bytecodes::_fast_aldc ? pc[1] : Bytes::get_native_u2(pc + 1);
++    oop r = constants->resolved_reference_at(index);
++    return r == Universe::the_null_sentinel() ? nullptr : r;
++  }
++  int index = op == Bytecodes::_ldc ? pc[1] : Bytes::get_Java_u2(pc + 1);
++  if (constants->tag_at(index).value() == JVM_CONSTANT_Class) return constants->resolved_klass_at(index)->java_mirror();
++  return nullptr;
++}
++inline oop aot_ldc_slow(AotFrame& f, int bci) {
++  address pc = f.method->code_base() + bci;
++  Bytecodes::Code op = Bytecodes::code_at(f.method, pc);
++  if (op == Bytecodes::_fast_aldc || op == Bytecodes::_fast_aldc_w) {
++    AOT_VM(f, bci, InterpreterRuntime::resolve_ldc(f.thread, op));
++  } else {
++    AOT_VM(f, bci, InterpreterRuntime::ldc(f.thread, op != Bytecodes::_ldc));
++  }
++  oop r = aot_vm_result(f);
++  return r == Universe::the_null_sentinel() ? nullptr : r;
++}
++
++// Field access by the field's declared type; volatile ones as the interpreter does them.
++#define AOT_GET(kind, obj, e)  ((e)->is_volatile() ? (obj)->kind##_field_acquire((e)->field_offset()) : (obj)->kind##_field((e)->field_offset()))
++#define AOT_PUT(kind, obj, e, v)                                                          \
++  do {                                                                                    \
++    if ((e)->is_volatile()) { (obj)->release_##kind##_field_put((e)->field_offset(), v); OrderAccess::storeload(); } \
++    else (obj)->kind##_field_put((e)->field_offset(), v);                                 \
++  } while (0)
++inline oop aot_get_oop(oop obj, ResolvedFieldEntry* e) {
++  return e->is_volatile() ? obj->obj_field_acquire(e->field_offset()) : obj->obj_field(e->field_offset());
++}
++inline void aot_put_oop_field(oop obj, ResolvedFieldEntry* e, oop v) {
++  if (e->is_volatile()) { obj->release_obj_field_put(e->field_offset(), v); OrderAccess::storeload(); }
++  else obj->obj_field_put(e->field_offset(), v);
++}
++inline oop aot_static_base(ResolvedFieldEntry* e) { return e->field_holder()->java_mirror(); }
++
++// Arrays.
++template <typename T> inline T* aot_array_addr(oop arr, BasicType t, jint i) {
++  return (T*) (((address) ((arrayOop) arr)->base(t)) + (size_t) i * sizeof(T));
++}
++inline jint aot_array_length(oop arr) { return ((arrayOop) arr)->length(); }
++inline bool aot_index_ok(oop arr, jint i) { return (uint32_t) i < (uint32_t) ((arrayOop) arr)->length(); }
++inline bool aot_store_check(oop arr, oop v) {
++  if (v == nullptr) return true;
++  Klass* rhsKlass = v->klass();
++  Klass* elemKlass = ObjArrayKlass::cast(arr->klass())->element_klass();
++  return rhsKlass == elemKlass || rhsKlass->is_subtype_of(elemKlass);
++}
++inline jint aot_bastore_value(oop arr, jint v) { return arr->klass() == Universe::boolArrayKlass() ? (v & 1) : v; }
++
++// invokedynamic and invokehandle (a signature-polymorphic invokevirtual, rewritten at link time): the
++// adapter method, and the appendix the interpreter pushes after the arguments when there is one.
++inline ResolvedIndyEntry* aot_indy_fast(AotFrame& f, int bci) {
++  u4 index = Bytes::get_native_u4(f.method->code_base() + bci + 1);
++  ResolvedIndyEntry* e = f.istate->constants()->resolved_indy_entry_at(index);
++  return e->is_resolved() ? e : nullptr;
++}
++inline ResolvedIndyEntry* aot_indy_slow(AotFrame& f, int bci) {
++  AOT_VM(f, bci, InterpreterRuntime::resolve_from_cache(f.thread, Bytecodes::_invokedynamic));
++  if (f.thread->has_pending_exception()) return nullptr;
++  u4 index = Bytes::get_native_u4(f.method->code_base() + bci + 1);
++  return f.istate->constants()->resolved_indy_entry_at(index);
++}
++inline oop aot_indy_appendix(AotFrame& f, int bci) {
++  u4 index = Bytes::get_native_u4(f.method->code_base() + bci + 1);
++  return f.method->constants()->resolved_reference_from_indy(index);
++}
++inline oop aot_handle_appendix(AotFrame& f, ResolvedMethodEntry* e) {
++  return f.istate->constants()->appendix_if_resolved(e);
++}
++
++// Monitors. A method with monitorenter gets its monitor slots at entry, as the interpreter's
++// more_monitors would add them (the expression stack is empty then, so nothing moves).
++inline bool aot_add_monitors(AotFrame& f, int count) {
++  int words = frame::interpreter_frame_monitor_size() * count;
++  f.stack->overflow_check(words, f.thread);
++  if (f.thread->has_pending_exception()) return false;
++  f.stack->alloc(words * wordSize);
++  f.istate->set_stack_limit(f.istate->stack_limit() - words);
++  f.istate->set_stack(f.istate->stack() - words);
++  f.istate->set_stack_base(f.istate->stack_base() - words);
++  for (int i = 0; i < count; i++) {
++    ((BasicObjectLock*) (f.istate->stack_base() + i * frame::interpreter_frame_monitor_size()))->set_obj(nullptr);
++  }
++  return true;
++}
++// 0: locked; 1: an exception is pending; 2: no free slot (bail out: the interpreter adds one).
++inline int aot_monitorenter(AotFrame& f, int bci, oop lockee) {
++  BasicObjectLock* limit = f.istate->monitor_base();
++  BasicObjectLock* most_recent = (BasicObjectLock*) f.istate->stack_base();
++  BasicObjectLock* entry = nullptr;
++  while (most_recent != limit) {
++    if (most_recent->obj() == nullptr) entry = most_recent;
++    else if (most_recent->obj() == lockee) break;
++    most_recent++;
++  }
++  if (entry == nullptr) return 2;
++  entry->set_obj(lockee);
++  AOT_VM(f, bci, InterpreterRuntime::monitorenter(f.thread, entry));
++  return f.thread->has_pending_exception() ? 1 : 0;
++}
++// True when unlocked; false with an exception pending (not locked here: IllegalMonitorStateException).
++inline bool aot_monitorexit(AotFrame& f, int bci, oop lockee) {
++  BasicObjectLock* limit = f.istate->monitor_base();
++  BasicObjectLock* most_recent = (BasicObjectLock*) f.istate->stack_base();
++  while (most_recent != limit) {
++    if (most_recent->obj() == lockee) {
++      InterpreterRuntime::monitorexit(most_recent);
++      return true;
++    }
++    most_recent++;
++  }
++  AOT_VM(f, bci, InterpreterRuntime::throw_illegal_monitor_state_exception(f.thread));
++  return false;
++}
++
++#endif // CPU_ZERO_AOT_ZERO_HPP
+--- /dev/null
++++ b/src/hotspot/cpu/zero/aot_zero.cpp
+@@ -0,0 +1,330 @@
++/*
++ * Ahead-of-time compiled methods for Zero: the registry, the profiler, and the hand-written methods
++ * of gate 1 (spikes/wasm-jvm/AOT.md, aot/probe/AotProbe.java). See aot_zero.hpp for the contract.
++ */
++
++#include "aot_zero.hpp"
++#include "classfile/symbolTable.hpp"
++#include "memory/resourceArea.hpp"
++#include "runtime/arguments.hpp"
++#include "runtime/interfaceSupport.inline.hpp"
++#include "runtime/os.hpp"
++
++#include <stdio.h>
++#include <stdlib.h>
++
++// Generated code (the compiler's output, linked into java.wasm) defines these; without it, none.
++extern "C" {
++  __attribute__((weak)) extern const AotMethod aot_generated_methods[];
++  __attribute__((weak)) extern const int aot_generated_count;
++}
++
++JRT_ENTRY(void, aot_at_safepoint_entry(JavaThread* current)) {}
++JRT_END
++
++void Aot::at_safepoint(JavaThread* current) { aot_at_safepoint_entry(current); }
++
++// ---------------------------------------------------------------------------------------------
++// Gate 1: AotProbe's methods, compiled by hand.
++
++// static int fib(int n) { if (n < 2) return check(n); return fib(n - 1) + fib(n - 2); }
++//   0 iload_0  1 iconst_2  2 if_icmpge 10  5 iload_0  6 invokestatic check  9 ireturn
++//  10 iload_0 11 iconst_1 12 isub 13 invokestatic fib 16 iload_0 17 iconst_2 18 isub
++//  19 invokestatic fib 22 iadd 23 ireturn
++static int AotProbe_fib(Method* m, intptr_t, JavaThread* thread) {
++  AotFrame f;
++  if (!aot_enter(f, m, thread)) return 0;
++  intptr_t* tos = f.istate->stack();
++  jint n = aot_local_int(f, 0);
++  if (n < 2) {
++    Method* check = aot_resolve_method(f, 6, Bytecodes::_invokestatic);
++    if (check == nullptr) return aot_return_exception(f);
++    aot_put_int(tos, n);
++    if (!aot_invoke(f, check, 6, tos - 1)) return aot_return_exception(f);
++    jint r = aot_result_int(f);
++    aot_put_int(tos, r);
++    if (!aot_poll(f, 9, tos - 1)) return aot_return_exception(f);
++    return aot_return_int(f, r);
++  }
++  Method* fib = aot_resolve_method(f, 13, Bytecodes::_invokestatic);
++  if (fib == nullptr) return aot_return_exception(f);
++  aot_put_int(tos, n - 1);
++  if (!aot_invoke(f, fib, 13, tos - 1)) return aot_return_exception(f);
++  jint a = aot_result_int(f);
++  fib = aot_resolve_method(f, 19, Bytecodes::_invokestatic);
++  if (fib == nullptr) return aot_return_exception(f);
++  aot_put_int(tos, a);            // the interpreter's stack at 19: [a, n - 2]
++  aot_put_int(tos - 1, n - 2);
++  if (!aot_invoke(f, fib, 19, tos - 2)) return aot_return_exception(f);
++  jint b = aot_result_int(f);
++  aot_put_int(tos, a + b);
++  if (!aot_poll(f, 23, tos - 1)) return aot_return_exception(f);
++  return aot_return_int(f, a + b);
++}
++
++// static long loop(int n) { long s = 0; for (int i = 0; i < n; i++) s += i ^ (i >>> 3); return s; }
++//   locals: n 0, s 1-2, i 3. Back-edge: 21 goto 4. Return: 25 lreturn.
++static int AotProbe_loop(Method* m, intptr_t, JavaThread* thread) {
++  AotFrame f;
++  if (!aot_enter(f, m, thread)) return 0;
++  intptr_t* tos = f.istate->stack();
++  jint n = aot_local_int(f, 0);
++  jlong s = 0;
++  jint i = 0;
++  while (i < n) {
++    s += (jlong) (i ^ (jint) ((juint) i >> 3));
++    i++;
++    if (aot_poll_armed(thread)) {  // decache, poll (no oops here, nothing to recache)
++      aot_set_local_long(f, 1, s);
++      aot_set_local_int(f, 3, i);
++      if (!aot_poll(f, 21, tos)) return aot_return_exception(f);
++    }
++  }
++  aot_put_long(tos, s);
++  if (!aot_poll(f, 25, tos - 2)) return aot_return_exception(f);
++  return aot_return_long(f, s);
++}
++
++static const AotMethod gate_methods[] = {
++  { "AotProbe", "fib", "(I)I", AotProbe_fib, 0, 0, 0, 0 },
++  { "AotProbe", "loop", "(I)J", AotProbe_loop, 0, 0, 0, 0 },
++};
++
++// ---------------------------------------------------------------------------------------------
++// The registry: the gate's methods and the generated ones, in a hash table by holder, name, signature.
++// -Daot.off=true: install nothing. -Daot.max=N: only the first N generated methods (to bisect).
++// -Daot.log=true: report each installation and each guard that did not match.
++
++static int aot_state = -1;  // -1 not yet known, 0 off, 1 on
++static int aot_max = INT_MAX;
++bool aot_inline_on = true;  // -Daot.inline=false: inlined calls take the real call
++static bool aot_log = false;
++static const AotMethod** aot_table = nullptr;
++static uint32_t aot_mask = 0;
++static volatile int aot_installed = 0, aot_rejected = 0;
++
++static uint32_t fnv(uint32_t h, const u1* p, int n) {
++  for (int i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
++  return h;
++}
++static uint32_t key_hash(const char* holder, const char* name, const char* sig) {
++  uint32_t h = 2166136261u;
++  h = fnv(h, (const u1*) holder, (int) strlen(holder)); h = fnv(h, (const u1*) "\n", 1);
++  h = fnv(h, (const u1*) name, (int) strlen(name)); h = fnv(h, (const u1*) "\n", 1);
++  return fnv(h, (const u1*) sig, (int) strlen(sig));
++}
++// A hidden class (LambdaForm$MH+0x..., Foo$$Lambda+0x...) is known by its name before the '+': its
++// compiled code is found by content (the guard), any class with the same bytecode will do.
++static int holder_length(Method* m) {
++  Symbol* k = m->klass_name();
++  if (!m->method_holder()->is_hidden()) return k->utf8_length();
++  for (int i = 0; i < k->utf8_length(); i++) if (k->char_at(i) == '+') return i;
++  return k->utf8_length();
++}
++static bool holder_equals(Method* m, const char* holder) {
++  int n = holder_length(m);
++  return (int) strlen(holder) == n && strncmp((const char*) m->klass_name()->bytes(), holder, n) == 0;
++}
++static uint32_t key_hash(Method* m) {
++  Symbol* k = m->klass_name();
++  uint32_t h = 2166136261u;
++  h = fnv(h, k->bytes(), holder_length(m)); h = fnv(h, (const u1*) "\n", 1);
++  h = fnv(h, m->name()->bytes(), m->name()->utf8_length()); h = fnv(h, (const u1*) "\n", 1);
++  return fnv(h, m->signature()->bytes(), m->signature()->utf8_length());
++}
++
++// The guard's hash: each bytecode as the class file has it (java_code undoes the rewriter's opcodes),
++// with the operands the rewriter does not touch. aot/compiler computes the same from the class file.
++static bool stable_operands(Bytecodes::Code c) {
++  switch (c) {
++    case Bytecodes::_bipush: case Bytecodes::_sipush: case Bytecodes::_newarray:
++    case Bytecodes::_iload: case Bytecodes::_lload: case Bytecodes::_fload: case Bytecodes::_dload: case Bytecodes::_aload:
++    case Bytecodes::_istore: case Bytecodes::_lstore: case Bytecodes::_fstore: case Bytecodes::_dstore: case Bytecodes::_astore:
++    case Bytecodes::_iinc: case Bytecodes::_ret: case Bytecodes::_wide:
++    case Bytecodes::_tableswitch: case Bytecodes::_lookupswitch:
++    case Bytecodes::_goto: case Bytecodes::_goto_w: case Bytecodes::_jsr: case Bytecodes::_jsr_w:
++    case Bytecodes::_ifeq: case Bytecodes::_ifne: case Bytecodes::_iflt: case Bytecodes::_ifge: case Bytecodes::_ifgt: case Bytecodes::_ifle:
++    case Bytecodes::_if_icmpeq: case Bytecodes::_if_icmpne: case Bytecodes::_if_icmplt: case Bytecodes::_if_icmpge:
++    case Bytecodes::_if_icmpgt: case Bytecodes::_if_icmple: case Bytecodes::_if_acmpeq: case Bytecodes::_if_acmpne:
++    case Bytecodes::_ifnull: case Bytecodes::_ifnonnull:
++    case Bytecodes::_checkcast: case Bytecodes::_instanceof: case Bytecodes::_new: case Bytecodes::_anewarray:
++    case Bytecodes::_multianewarray:
++      return true;
++    default:
++      return false;
++  }
++}
++
++unsigned int Aot::bytecode_hash(Method* m) {
++  uint32_t h = 2166136261u;
++  address base = m->code_base(), end = base + m->code_size();
++  for (address bcp = base; bcp < end; ) {
++    Bytecodes::Code c = Bytecodes::java_code(Bytecodes::code_at(m, bcp));
++    int len = Bytecodes::length_for_code_at(c, bcp);
++    if (len <= 0) return 0;
++    u1 op = (u1) c;
++    h = fnv(h, &op, 1);
++    // ldc of a number or a class keeps its operand (strings and the like become fast_aldc)
++    Bytecodes::Code raw = Bytecodes::code_at(m, bcp);
++    bool ldc = raw == Bytecodes::_ldc || raw == Bytecodes::_ldc_w || raw == Bytecodes::_ldc2_w;
++    if (stable_operands(c) || ldc) h = fnv(h, bcp + 1, len - 1);
++    bcp += len;
++  }
++  return h;
++}
++
++static void table_add(const AotMethod* a) {
++  uint32_t i = key_hash(a->holder, a->name, a->signature) & aot_mask;
++  while (aot_table[i] != nullptr) i = (i + 1) & aot_mask;
++  aot_table[i] = a;
++}
++
++static void build_table() {
++  int gen = &aot_generated_count != nullptr ? aot_generated_count : 0;
++  if (gen > aot_max) gen = aot_max;
++  int n = (int) (sizeof(gate_methods) / sizeof(gate_methods[0])) + gen;
++  uint32_t size = 16;
++  while (size < (uint32_t) n * 2) size <<= 1;
++  aot_mask = size - 1;
++  aot_table = (const AotMethod**) calloc(size, sizeof(AotMethod*));
++  for (size_t i = 0; i < sizeof(gate_methods) / sizeof(gate_methods[0]); i++) table_add(&gate_methods[i]);
++  for (int i = 0; i < gen; i++) table_add(&aot_generated_methods[i]);
++}
++
++address Aot::entry_for(Method* m) {
++  if (aot_state < 0) {
++    const char* off = Arguments::get_property("aot.off");
++    const char* max = Arguments::get_property("aot.max");
++    const char* log = Arguments::get_property("aot.log");
++    if (max != nullptr) aot_max = atoi(max);
++    aot_log = log != nullptr && strcmp(log, "true") == 0;
++    const char* inl = Arguments::get_property("aot.inline");
++    aot_inline_on = !(inl != nullptr && strcmp(inl, "false") == 0);
++    aot_state = (off != nullptr && strcmp(off, "true") == 0) ? 0 : 1;
++    if (aot_state == 1) build_table();
++  }
++  if (aot_state == 0 || m->is_native() || m->is_abstract()) return nullptr;
++  uint32_t i = key_hash(m) & aot_mask;
++  const AotMethod* mismatch = nullptr;
++  unsigned int hash = 0;
++  for (const AotMethod* a; (a = aot_table[i]) != nullptr; i = (i + 1) & aot_mask) {
++    if (!m->name()->equals(a->name) || !m->signature()->equals(a->signature) || !holder_equals(m, a->holder)) continue;
++    if (a->code_size != 0) {
++      if (hash == 0) hash = bytecode_hash(m);
++      if (a->code_size != m->code_size() || a->max_locals != m->max_locals() || a->max_stack != m->verifier_max_stack() ||
++          a->hash != hash) {
++        mismatch = a;
++        continue;  // another candidate (hidden classes) may match
++      }
++    }
++    aot_installed++;
++    if (aot_log) fprintf(stderr, "[aot] installed %s.%s%s\n", a->holder, a->name, a->signature);
++    ZeroEntry* e = (ZeroEntry*) os::malloc(sizeof(ZeroEntry), mtCode);
++    e->set_entry_point((address) a->code);
++    return (address) e;
++  }
++  if (mismatch != nullptr) {
++    aot_rejected++;
++    if (aot_log) fprintf(stderr, "[aot] guard mismatch: %s.%s%s (size %d/%d, hash %08x/%08x)\n", mismatch->holder, mismatch->name,
++                         mismatch->signature, mismatch->code_size, m->code_size(), mismatch->hash, hash);
++  }
++  return nullptr;
++}
++
++// ---------------------------------------------------------------------------------------------
++// The profiler: an open-addressing table keyed by Method*. Racy by design (counts, not facts).
++
++// The name is taken when a method is first counted: at exit the Method* may be gone (its loader unloaded).
++struct ProfileSlot { Method* method; char* name; uint32_t entries; uint32_t backedges; };
++
++// Bail-outs, per method and bci, reported at exit (-Daot.log=true or a profile file).
++struct BailSlot { Method* method; int bci; char* name; uint32_t count; };
++static const int bail_bits = 12;
++static BailSlot bail_table[1 << bail_bits];
++
++static char* profile_name(Method* m) {
++  char holder[512], name[256], sig[1024];
++  m->klass_name()->as_C_string(holder, sizeof(holder));
++  m->name()->as_C_string(name, sizeof(name));
++  m->signature()->as_C_string(sig, sizeof(sig));
++  size_t n = strlen(holder) + strlen(name) + strlen(sig) + 48;
++  char* s = (char*) malloc(n);
++  if (s == nullptr) return s;
++  if (m->method_holder()->is_hidden()) {
++    // known by content: the guard's hash and the dimensions follow the name
++    char* plus = strchr(holder, '+');
++    if (plus != nullptr) *plus = 0;
++    snprintf(s, n, "%s.%s%s#%08x/%d/%d %d", holder, name, sig, Aot::bytecode_hash(m), m->max_locals(), m->verifier_max_stack(),
++             m->code_size());
++  } else {
++    snprintf(s, n, "%s.%s%s %d", holder, name, sig, m->code_size());
++  }
++  return s;
++}
++static const int profile_bits = 17;
++static ProfileSlot* profile_table = nullptr;
++static const char* profile_file = nullptr;
++int Aot::profile_state = -1;
++
++void Aot::profile_count(Method* m, bool backedge) {
++  if (profile_state < 0) {
++    profile_file = Arguments::get_property("zero.profile");
++    if (profile_file != nullptr) {
++      profile_table = (ProfileSlot*) calloc((size_t) 1 << profile_bits, sizeof(ProfileSlot));
++    }
++    profile_state = profile_table != nullptr ? 1 : 0;
++    if (profile_state == 0) return;
++  }
++  uint32_t mask = (1u << profile_bits) - 1;
++  uint32_t h = (uint32_t) (((uintptr_t) m >> 3) * 2654435761u) & mask;
++  for (uint32_t i = 0; i < 64; i++) {
++    ProfileSlot& s = profile_table[(h + i) & mask];
++    if (s.method == m || s.method == nullptr) {
++      if (s.method == nullptr) { s.method = m; s.name = profile_name(m); }
++      if (backedge) s.backedges++; else s.entries++;
++      return;
++    }
++  }
++}
++
++static int by_weight(const void* a, const void* b) {
++  const ProfileSlot* x = (const ProfileSlot*) a;
++  const ProfileSlot* y = (const ProfileSlot*) b;
++  uint64_t wx = (uint64_t) x->entries + x->backedges, wy = (uint64_t) y->entries + y->backedges;
++  return wx < wy ? 1 : (wx > wy ? -1 : 0);
++}
++
++void Aot::count_bail(Method* m, int bci) {
++  uint32_t mask = (1u << bail_bits) - 1;
++  uint32_t h = (uint32_t) ((((uintptr_t) m >> 3) ^ (uint32_t) bci * 31u) * 2654435761u) & mask;
++  for (uint32_t i = 0; i < 64; i++) {
++    BailSlot& s = bail_table[(h + i) & mask];
++    if (s.method == m && s.bci == bci) { s.count++; return; }
++    if (s.method == nullptr) { s.method = m; s.bci = bci; s.name = profile_name(m); s.count = 1; return; }
++  }
++}
++
++static void bail_dump(FILE* out) {
++  fprintf(out, "# aot: %d installed, %d guard mismatches; bail-outs (count method bci):\n", aot_installed, aot_rejected);
++  for (int i = 0; i < (1 << bail_bits); i++) {
++    if (bail_table[i].name != nullptr) fprintf(out, "# bail %u %s @%d\n", bail_table[i].count, bail_table[i].name, bail_table[i].bci);
++  }
++}
++
++void Aot::profile_dump() {
++  if (aot_log) bail_dump(stderr);
++  if (profile_state != 1) return;
++  int n = 1 << profile_bits, used = 0;
++  ProfileSlot* sorted = (ProfileSlot*) calloc(n, sizeof(ProfileSlot));
++  for (int i = 0; i < n; i++) if (profile_table[i].name != nullptr) sorted[used++] = profile_table[i];
++  qsort(sorted, used, sizeof(ProfileSlot), by_weight);
++  FILE* out = fopen(profile_file, "w");
++  if (out == nullptr) { free(sorted); return; }
++  bail_dump(out);
++  fprintf(out, "# entries backedges method bytecode-size (zero.profile; %d methods)\n", used);
++  for (int i = 0; i < used; i++) {
++    fprintf(out, "%u %u %s\n", sorted[i].entries, sorted[i].backedges, sorted[i].name);
++  }
++  fclose(out);
++  free(sorted);
++}

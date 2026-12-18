@@ -1,0 +1,426 @@
+// The browser side of the spike: runs the wasm JDK on this page, snapshots it
+// into IndexedDB when Java calls Snap.take(), or restores such a snapshot.
+// The same steps as snap/jvm-node.js, with the browser's storage and fetch.
+"use strict";
+(async function () {
+  const q = new URLSearchParams(location.search);
+  const mode = q.get("mode") || "run";
+  const site = q.get("site") || "../../out/snap";
+  const key = q.get("key") || "default";
+  const main = q.get("main") || "SnapProbe";
+  const args = (q.get("args") || "").split(" ").filter(Boolean);
+  const flags = (q.get("flags") || "-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=64m -XX:MaxMetaspaceSize=128m -Xmx128m -Xms16m --enable-native-access=ALL-UNNAMED").split(" ").filter(Boolean);
+  const classes = (q.get("classes") || "Snap SnapProbe SnapProbe$Loaded Steps Taker ThreadList").split(" ").filter(Boolean);
+  // mode=restore with &snap=<url>: a snapshot file written by snap/jvm-node.js (gzip if it ends in .gz)
+  // instead of IndexedDB; &files=<url>: host files it needs (robo/pack-reads.js); &script=<url>: NRP
+  // messages fed to standard input after the restore, one per answer (as JVM_SCRIPT in jvm-node.js).
+  const snapUrl = q.get("snap"), filesUrl = q.get("files"), scriptUrl = q.get("script");
+
+  const PAGE = 65536, WORK = "/work", APP = WORK + "/app", JAVA_HOME = "/jdk";
+  const spike = (window.__spike = { mode, done: false, code: null, lines: [], marks: {}, info: {} });
+  const mark = (name) => { spike.marks[name] = Math.round(performance.now()); };
+  const status = (s) => { document.getElementById("status").textContent = s; };
+  const outEl = document.getElementById("out");
+  let onNrp = null;
+  const line = (s) => {
+    spike.lines.push(s); outEl.textContent += s + "\n";
+    if (!spike.marks.firstLine) mark("firstLine");
+    if (onNrp && s.startsWith("NRP ")) { try { onNrp(JSON.parse(s.slice(4))); } catch (e) { console.error(e); } }
+  };
+  const finish = (code, error) => {
+    spike.code = code; spike.error = error || null; spike.done = true; mark("done");
+    status(`${mode}: ${error ? "error: " + error : "exit " + code} — ` + Object.entries(spike.marks).map(([k, v]) => `${k} ${v} ms`).join(", "));
+  };
+  window.addEventListener("error", (e) => { if (!spike.done) finish(-1, String(e.message)); });
+  window.addEventListener("unhandledrejection", (e) => { if (!spike.done) finish(-1, e.reason && e.reason.errno !== undefined ? `ErrnoError ${e.reason.errno}` : String(e.reason && e.reason.stack || e.reason)); });
+
+  if (!crossOriginIsolated) { finish(-1, "page is not cross-origin isolated"); return; }
+
+  // IndexedDB: one store, snapshot records by key.
+  const db = await new Promise((res, rej) => {
+    const r = indexedDB.open("wasm-jvm-snap", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("snaps");
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  const idb = (op, ...a) => new Promise((res, rej) => {
+    const tx = db.transaction("snaps", op === "get" ? "readonly" : "readwrite");
+    const r = tx.objectStore("snaps")[op](...a);
+    tx.oncomplete = () => res(r.result);
+    tx.onerror = () => rej(tx.error);
+  });
+
+  async function fetchBytes(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(url + ": " + r.status);
+    spike.info.downloaded = (spike.info.downloaded || 0) + Number(r.headers.get("content-length") || 0);
+    const body = url.endsWith(".gz") ? r.body.pipeThrough(new DecompressionStream("gzip")) : r.body;
+    return new Uint8Array(await new Response(body).arrayBuffer());
+  }
+  function parseHead(bytes, magic) {
+    const m = String.fromCharCode(...bytes.subarray(0, 4));
+    if (m !== magic) throw new Error("not a " + magic + " file");
+    const len = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true);
+    return { header: JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len))), data: bytes.subarray(8 + len) };
+  }
+  // The Node snapshot format: JS-side files are base64.
+  function fromNodeSnapshot(bytes) {
+    const { header, data } = parseHead(bytes, "SNAP");
+    const dec = (files) => files.map(([p, b64]) => [p, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]);
+    return { byteLength: header.byteLength, pages: header.pages, data, js: Object.assign({}, header.js, { work: dec(header.js.work), tmp: dec(header.js.tmp) }) };
+  }
+  // Each packed file at its full size, backed by the pages a recorded restore read (as Emscripten's
+  // createLazyFile builds a node). A page the pack lacks is fetched then, synchronously, from the
+  // server's /host/ route (file reads are proxied to this, the page's main thread, where a synchronous
+  // request is still allowed), 64 KB at a time. Failing it instead (EIO) is not safe: a class loader
+  // that meets an I/O error may treat the class as absent and go on, and the renderer then misbehaves
+  // with no exception at all (Phase 5: Chrome's `frames` benchmark, restored with the `after` pack).
+  const HOST = q.get("host") || "/host"; // &host=<url prefix>: where /host/<path> pages are served
+  const CHUNK = 16; // pages of 4 KB per request
+  spike.info.missedPages = 0; spike.info.missFetches = 0; spike.info.missMs = 0;
+  function fetchPages(path, size, first) {
+    const t = performance.now();
+    const start = first * 4096, end = Math.min(size, start + CHUNK * 4096) - 1;
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", HOST + path, false);
+    xhr.setRequestHeader("Range", `bytes=${start}-${end}`);
+    xhr.overrideMimeType("text/plain; charset=x-user-defined");
+    xhr.send(null);
+    if (xhr.status !== 206 && xhr.status !== 200) throw new Error(`HTTP ${xhr.status}`);
+    const text = xhr.responseText, skip = xhr.status === 200 ? start : 0;
+    const bytes = new Uint8Array(end - start + 1);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(skip + i) & 0xff;
+    spike.info.missFetches++; spike.info.missMs += performance.now() - t;
+    return bytes;
+  }
+  // A host file at its full size, backed by `pages` (page number -> 4 KB) and filled on demand.
+  function sparseFile(FS, f, pages) {
+    const dir = f.path.slice(0, f.path.lastIndexOf("/"));
+    mkdirp(FS, dir);
+    const node = FS.createFile(dir, f.path.slice(dir.length + 1), { isDevice: false }, true, false);
+    node.contents = { length: f.size, sparse: true };
+    Object.defineProperties(node, { usedBytes: { get: () => f.size } });
+    const ops = Object.assign({}, node.stream_ops);
+    ops.read = (stream, buffer, offset, length, position) => {
+      const end = Math.min(f.size, position + length);
+      for (let p = position; p < end;) {
+        const pg = Math.floor(p / 4096);
+        let page = pages.get(pg);
+        if (!page) {
+          let bytes;
+          try { bytes = fetchPages(f.path, f.size, pg); } catch (e) {
+            console.error(`page ${pg} of ${f.path}: ${e.message}`);
+            throw new FS.ErrnoError(29 /* EIO */);
+          }
+          for (let i = 0; i * 4096 < bytes.length; i++) {
+            if (!pages.has(pg + i)) { pages.set(pg + i, bytes.subarray(i * 4096, (i + 1) * 4096)); spike.info.missedPages++; }
+          }
+          page = pages.get(pg);
+        }
+        const from = p - pg * 4096, n = Math.min(4096 - from, end - p);
+        buffer.set(page.subarray(from, from + n), offset + (p - position));
+        p += n;
+      }
+      return Math.max(0, end - position);
+    };
+    node.stream_ops = ops;
+    return node;
+  }
+  function writePackedFiles(FS, pack) {
+    let at = 0;
+    for (const f of pack.header) {
+      const pages = new Map();
+      for (const pg of f.pages) { pages.set(pg, pack.data.subarray(at, at + 4096)); at += 4096; }
+      if (FS.analyzePath(f.path).exists) { console.warn("packed file already there: " + f.path); continue; }
+      creating++;
+      try { sparseFile(FS, f, pages); } finally { creating--; }
+    }
+  }
+  // Files the pack does not have at all (a class directory's .class never opened before the snapshot):
+  // a lookup that finds nothing below a mounted directory asks the server (/host-stat/) and creates the
+  // file (no pages yet) or the directory. Answers are remembered, absent ones too (class loaders probe
+  // many paths that do not exist).
+  let creating = 0, hostMounts = [];
+  const statCache = new Map();
+  function hostStat(path) {
+    if (statCache.has(path)) return statCache.get(path);
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", "/host-stat" + path, false);
+    xhr.send(null);
+    const r = xhr.status === 200 ? JSON.parse(xhr.responseText) : null;
+    statCache.set(path, r);
+    (spike.info.statPaths = spike.info.statPaths || []).push(path + (r ? "" : " (none)"));
+    spike.info.hostStats = (spike.info.hostStats || 0) + 1;
+    return r;
+  }
+  // A directory below a mounted one is filled in from the host's listing the first time it is listed
+  // or a lookup in it fails: a class loader may list a directory instead of looking a name up, and
+  // a directory made for packed files holds only those.
+  const expanded = new Set();
+  const dbgRe = q.get("debugPaths") ? new RegExp(q.get("debugPaths")) : null;
+  const underMount = (p) => hostMounts.some((m) => p === m || p.startsWith(m + "/"));
+  function expand(FS, path) {
+    if (expanded.has(path) || !underMount(path)) return;
+    expanded.add(path);
+    const st = hostStat(path);
+    if (!st || !st.dir) return;
+    creating++;
+    try {
+      for (const e of st.entries) {
+        const child = path + "/" + e.name;
+        if (FS.analyzePath(child).exists) continue;
+        if (e.dir) FS.mkdir(child); else sparseFile(FS, { path: child, size: e.size }, new Map());
+        spike.info.hostFiles = (spike.info.hostFiles || 0) + 1;
+      }
+    } finally { creating--; }
+  }
+  function hookHostLookups(FS) {
+    if (q.get("debugPaths")) {
+      // Debugging aid: every stat/open/lstat whose path matches &debugPaths=<regexp>, with its outcome.
+      const re = new RegExp(q.get("debugPaths"));
+      for (const fn of ["stat", "lstat", "open", "readdir", "lookupPath"]) {
+        const orig = FS[fn];
+        FS[fn] = function (p, ...rest) {
+          const show = typeof p === "string" && re.test(p);
+          try { const r = orig.call(this, p, ...rest); if (show) (spike.info.paths = spike.info.paths || []).push(fn + " " + p + " ok"); return r; }
+          catch (e) { if (show) (spike.info.paths = spike.info.paths || []).push(fn + " " + p + " errno " + e.errno); throw e; }
+        };
+      }
+    }
+    const dirOps = FS.lookupPath("/").node.node_ops;
+    const lookup = dirOps.lookup, readdir = dirOps.readdir;
+    dirOps.readdir = function (node) {
+      if (!creating) expand(FS, FS.getPath(node));
+      return readdir.call(this, node);
+    };
+    dirOps.lookup = function (parent, name) {
+      try { return lookup.call(this, parent, name); } catch (e) {
+        if (creating || !(e instanceof FS.ErrnoError) || e.errno !== 44 /* ENOENT */) throw e;
+        const dir = FS.getPath(parent), path = (dir + "/" + name).replace(/^\/\//, "/");
+        if (q.get("debugLookups")) (spike.info.enoent = spike.info.enoent || []).push(path);
+        if (dbgRe && dbgRe.test(path)) (spike.info.paths = spike.info.paths || []).push(`hook ${path}: under ${underMount(dir)} expanded ${expanded.has(dir)}`);
+        if (underMount(dir)) {
+          if (expanded.has(dir)) throw e; // listed already: it is not there
+          expand(FS, dir);
+        } else if (hostMounts.some((m) => m === path || m.startsWith(path + "/"))) {
+          // A directory on the way down to a mounted one (/mnt, /home/...).
+          creating++;
+          try { FS.mkdir(path); } finally { creating--; }
+        } else throw e;
+        // Through the name table: MEMFS's own lookup always throws, it finds nodes only there.
+        return FS.lookupNode(parent, name);
+      }
+    };
+  }
+
+
+
+  function loadScript(src) {
+    return new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = src; s.onload = res; s.onerror = () => rej(new Error("cannot load " + src));
+      document.head.appendChild(s);
+    });
+  }
+  const mkdirp = (FS, p) => { let at = ""; for (const part of p.split("/").filter(Boolean)) { at += "/" + part; if (!FS.analyzePath(at).exists) FS.mkdir(at); } };
+  const writeTree = (FS, dir, files) => { for (const [rel, data] of files) { const p = dir + "/" + rel; mkdirp(FS, p.slice(0, p.lastIndexOf("/"))); FS.writeFile(p, data, { canOwn: true }); } };
+  const readTree = (FS, dir) => {
+    const files = [];
+    (function walk(p, rel) {
+      if (!FS.analyzePath(p).exists) return;
+      for (const name of FS.readdir(p)) {
+        if (name === "." || name === "..") continue;
+        const full = p + "/" + name, sub = rel ? rel + "/" + name : name;
+        const m = FS.stat(full).mode;
+        if (FS.isDir(m)) walk(full, sub); else if (FS.isFile(m)) files.push([sub, FS.readFile(full)]);
+      }
+    })(dir, "");
+    return files;
+  };
+
+  // What Emscripten keeps in JS that the snapshot needs (see jvm-node.js).
+  function captureJsState(FS) {
+    const streams = [];
+    for (const s of FS.streams) if (s && s.fd > 2) streams.push({ fd: s.fd, path: s.path, flags: s.flags, position: s.position });
+    return { streams, work: readTree(FS, WORK), tmp: readTree(FS, "/tmp"), cwd: FS.cwd() };
+  }
+  function restoreJsState(FS, js) {
+    writeTree(FS, WORK, js.work);
+    writeTree(FS, "/tmp", js.tmp);
+    for (const { fd, path, flags, position } of js.streams) {
+      const s = FS.open(path, flags & ~(0o100 | 0o1000));
+      if (s.fd !== fd) { FS.closeStream(s.fd); s.fd = fd; FS.streams[fd] = s; }
+      s.position = position;
+    }
+    FS.chdir(js.cwd);
+  }
+
+  // Sparse memory: the non-zero 64 KB pages, packed.
+  function capturePages(memory) {
+    const words = new Int32Array(memory.buffer), bytes = new Uint8Array(memory.buffer);
+    const pages = [];
+    for (let p = 0, n = words.length / (PAGE / 4); p < n; p++) {
+      for (let w = p * (PAGE / 4), end = w + PAGE / 4; w < end; w++) if (words[w] !== 0) { pages.push(p); break; }
+    }
+    const data = new Uint8Array(pages.length * PAGE);
+    pages.forEach((p, i) => data.set(bytes.subarray(p * PAGE, (p + 1) * PAGE), i * PAGE));
+    return { byteLength: bytes.length, pages, data };
+  }
+
+  try {
+    mark("start");
+    let snap = null;
+    const loads = [
+      JvmHost.fetchBundle(site + "/jdk.bundle.gz"),
+      WebAssembly.compileStreaming(fetch(site + "/java.wasm")),
+      loadScript(site + "/java.js"),
+    ];
+    if (mode === "restore") loads.push(snapUrl ? fetchBytes(snapUrl).then(fromNodeSnapshot) : idb("get", key));
+    loads.push(filesUrl ? fetchBytes(filesUrl).then((b) => parseHead(b, "FILS")) : null);
+    const mountsLoad = filesUrl ? fetch("/host-mounts").then((r) => r.json()).then((m) => { hostMounts = m; }) : null;
+    loads.push(scriptUrl ? fetch(scriptUrl).then((r) => r.text()) : null);
+    const [jdk, wasmModule, , stored, pack, scriptText] = await Promise.all(loads);
+    await mountsLoad;
+    mark("loaded");
+    if (mode === "restore") {
+      if (!stored) throw new Error("no snapshot named " + key);
+      snap = stored;
+      spike.info.snapshotBytes = snap.data.byteLength;
+      spike.info.memoryMB = Math.round(snap.byteLength / 1048576);
+    }
+    const script = scriptText ? scriptText.split("\n").filter((l) => l.trim() && !l.startsWith("!")) : [];
+    const appFiles = mode === "restore" || !classes.length || q.get("classes") === "" ? [] : await Promise.all(classes.map(async (c) => {
+      const r = await fetch("../../probes/classes/" + encodeURIComponent(c) + ".class");
+      if (!r.ok) throw new Error("class " + c + ": " + r.status);
+      return [c + ".class", new Uint8Array(await r.arrayBuffer())];
+    }));
+    mark("classes");
+
+    const Module = {
+      arguments: [...flags, main, ...args],
+      thisProgram: JAVA_HOME + "/bin/java",
+      print: line,
+      printErr: (s) => { line(s); console.warn(s); },
+      preRun: [() => {
+        const FS = Module.FS;
+        writeTree(FS, JAVA_HOME, jdk);
+        mkdirp(FS, JAVA_HOME + "/bin");
+        FS.writeFile(Module.thisProgram, "");
+        FS.chmod(Module.thisProgram, 0o755);
+        mkdirp(FS, APP);
+        writeTree(FS, APP, appFiles);
+        FS.chdir(APP);
+        mkdirp(FS, "/home/java");
+        Object.assign(Module.ENV, { HOME: "/home/java", USER: "java", LANG: "C.UTF-8" });
+        if (pack) { writePackedFiles(FS, pack); hookHostLookups(FS); }
+        if (snap) { mkdirp(FS, snap.js.cwd); restoreJsState(FS, snap.js); }
+        if (script.length) {
+          // Live standard input (browser-jvm's stdin shim), FIONREAD answered from it. The standard
+          // streams exist once FS.init has run (default devices: print and printErr still apply).
+          if (!FS.getStream(0)) FS.init();
+          const s0 = FS.getStream(0), tty = s0.stream_ops;
+          s0.stream_ops = Object.assign({}, tty, {
+            ioctl(stream, cmd, argp) {
+              if (cmd === 0x541b) { new DataView(Module.wasmMemory.buffer).setInt32(argp, Module._jvm_stdin_available(), true); return 0; }
+              return tty.ioctl(stream, cmd, argp);
+            },
+          });
+          if (!snap) Module._jvm_stdin_attach();
+        }
+      }],
+      onExit: (code) => finish(code),
+      onAbort: (what) => finish(-1, "abort: " + what),
+    };
+
+    if (mode === "snapshot") {
+      Module.onSnapshot = async () => {
+        mark("snapshotTaken");
+        const t = performance.now();
+        const mem = capturePages(Module.wasmMemory);
+        spike.info.scanMs = Math.round(performance.now() - t);
+        const js = captureJsState(Module.FS);
+        await idb("put", { byteLength: mem.byteLength, pages: mem.pages, data: mem.data, js }, key);
+        spike.info.memoryMB = Math.round(mem.byteLength / 1048576);
+        spike.info.storedMB = +(mem.data.byteLength / 1048576).toFixed(1);
+        mark("snapshotStored");
+        if (q.get("continue")) Module.snapContinue();
+        else finish(0);
+      };
+    }
+
+    if (mode === "restore") {
+      Module.noInitialRun = true;
+      Module.instantiateWasm = (imports, done) => {
+        const memory = Object.values(imports).flatMap((m) => Object.values(m)).find((v) => v instanceof WebAssembly.Memory);
+        const grow = snap.byteLength / PAGE - memory.buffer.byteLength / PAGE;
+        if (grow > 0) memory.grow(grow);
+        const mem = new Uint8Array(memory.buffer);
+        snap.pages.forEach((p, i) => mem.set(snap.data.subarray(i * PAGE, (i + 1) * PAGE), p * PAGE));
+        snap.data = null; // in linear memory now: let the copy go
+        mark("memoryFilled");
+        WebAssembly.instantiate(wasmModule, imports).then((instance) => {
+          done({ exports: Object.assign({}, instance.exports, { __wasm_call_ctors: () => Module.snapRestoreRuntime() }) }, wasmModule);
+        });
+        return {};
+      };
+      Module.onRuntimeInitialized = () => {
+        spike.info.threads = Module.snapResumeThreads();
+        mark("resumed");
+        if (script.length) {
+          // One message at a time: the next once the renderer has answered (mark "seq<n>").
+          let at = 0, waiting = null;
+          spike.answers = [];
+          const push = (text) => {
+            const bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox();
+            new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
+            Module._jvm_stdin_push(bytes.length);
+          };
+          const next = () => {
+            if (at >= script.length) return;
+            const l = script[at++];
+            waiting = JSON.parse(l).seq;
+            push(l + "\n");
+          };
+          onNrp = (m) => {
+            if (m.seq !== waiting) return;
+            mark("seq" + m.seq);
+            spike.answers.push(m);
+            waiting = null;
+            if (m.semantics) line("SEMANTICS seq " + m.seq + ": " + m.semantics.text.replace(/\n/g, " | "));
+            if (m.png) {
+              // Phase 4: the frame Skia drew (CPU raster, PNG in the reply) onto the page's canvas; mark
+              // "frame<n>" once it is on screen, and hash the canvas pixels so restores compare by what shows.
+              const seq = m.seq, png = m.png;
+              delete m.png;
+              (async () => {
+                const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+                const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+                const canvas = document.getElementById("frame");
+                canvas.width = bmp.width; canvas.height = bmp.height;
+                const ctx = canvas.getContext("2d", { willReadFrequently: true });
+                ctx.drawImage(bmp, 0, 0);
+                await new Promise(requestAnimationFrame);
+                mark("frame" + seq);
+                const px = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+                const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", px)), (b) => b.toString(16).padStart(2, "0")).join("");
+                (spike.frames = spike.frames || []).push({ seq, width: bmp.width, height: bmp.height, pngSha256: m.pngSha256, canvasSha256: sha });
+              })().catch((e) => console.error(e));
+            }
+            next();
+          };
+          next();
+        }
+      };
+    } else {
+      Module.instantiateWasm = (imports, done) => {
+        WebAssembly.instantiate(wasmModule, imports).then((instance) => done(instance, wasmModule));
+        return {};
+      };
+    }
+    status(mode + ": running");
+    await createJava(Module);
+  } catch (e) {
+    console.error(e);
+    finish(-1, e && e.errno !== undefined ? `ErrnoError ${e.errno} ${new Error().stack}` : String(e && e.stack || e));
+  }
+})();

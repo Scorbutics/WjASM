@@ -1,0 +1,227 @@
+// JS half of snap.c, linked with --js-library. Overrides Emscripten's
+// invokeEntryPoint, which every pthread's worker runs its entry point
+// through, so that a thread can unwind out of it (parked) or be rewound
+// into it (restored).
+//
+// snap_thread layout (wasm32), from snap.h:
+//   0 state  4 taker  8 thread  12 start  16 arg  20 tls  24 sp
+//   28 wait_addr  32 data
+// snap_registry: 0 magic  4 requested  8 parked  12 generation  16 t[]
+// States: SNAP_RUNNING = 1, SNAP_PARKED = 3 (inlined: library scope is not emitted).
+
+addToLibrary({
+  $Snap__deps: ['$wasmTable'],
+  $Snap: {
+    unwinding: 0,
+    rewinding: false,
+    debug: null,  // read at run time: a library object's fields are evaluated at link time
+    log(e, what) {
+      var d = HEAPU32[(e + 32) >> 2];
+      err(`snap: ${what} table=${wasmTable.length} thread=${HEAPU32[(e + 8) >> 2]} start=${HEAPU32[(e + 12) >> 2]} arg=${HEAPU32[(e + 16) >> 2]} tls=${HEAPU32[(e + 20) >> 2]} sp=${HEAPU32[(e + 24) >> 2]} buf=${HEAPU32[d >> 2] - d - 8}B`);
+    },
+  },
+
+  snap_unwind__deps: ['$Snap'],
+  snap_unwind: (e) => {
+    if (Snap.rewinding) {
+      // The rewind reached the call that unwound: it returns from here.
+      Snap.rewinding = false;
+      wasmExports['asyncify_stop_rewind']();
+      if (Snap.debug) Snap.log(e, 'rewound');
+      return;
+    }
+    if (Snap.debug ??= typeof process == 'object' && !!process.env.SNAP_DEBUG) {
+      // Asyncify cannot unwind through a JS frame: one between this thread's wasm frames (an invoke_*
+      // trampoline, libffi's JS call) makes the stack impossible to rewind. List the stack as it parks.
+      var old = Error.stackTraceLimit;
+      Error.stackTraceLimit = 1000;
+      var frames = new Error().stack.split('\n').slice(2).map((l) => l.trim().replace(/^at /, ''));
+      Error.stackTraceLimit = old;
+      var firstWasm = frames.findIndex((f) => f.includes('wasm://')), lastWasm = frames.findLastIndex((f) => f.includes('wasm://'));
+      var js = frames.slice(firstWasm, lastWasm + 1).filter((f) => !f.includes('wasm://'));
+      var names = frames.filter((f) => f.includes('wasm://')).map((f) => f.replace(/ \(wasm:.*$/, '').replace(/^java\.wasm\./, ''));
+      var squeezed = names.filter((n, i) => !(/main_loop|normal_entry/.test(n) && /main_loop|normal_entry/.test(names[i - 1] || '')));
+      Snap.log(e, `parking: ${names.length} wasm frames${js.length ? ', JS FRAMES BETWEEN: ' + js.join(' | ') : ''} :: ${squeezed.slice(0, 40).join(' < ')}`);
+    }
+    Snap.unwinding = e;
+    wasmExports['asyncify_start_unwind'](HEAPU32[(e + 32) >> 2]);
+  },
+
+  // Emscripten points a new thread's stack pointer at the top of its stack
+  // and runs C there (TLS, mailbox) before the entry point. A restored
+  // thread's top of stack holds its outermost live frames, so it starts
+  // below them, at the stack pointer it parked with.
+  $establishStackSpace__deps: ['emscripten_stack_set_limits', '$stackRestore', 'snap_registry_addr'],
+  $establishStackSpace: (pthread_ptr) => {
+    var stackHigh = {{{ makeGetValue('pthread_ptr', C_STRUCTS.pthread.stack, '*') }}};
+    var stackSize = {{{ makeGetValue('pthread_ptr', C_STRUCTS.pthread.stack_size, '*') }}};
+    _emscripten_stack_set_limits(stackHigh, stackHigh - stackSize);
+    var sp = stackHigh;
+    var reg = _snap_registry_addr();
+    for (var i = 0; i < 64; i++) {
+      var e = reg + 16 + i * 36;
+      if (HEAP32[e >> 2] === 3 && HEAPU32[(e + 8) >> 2] === pthread_ptr) sp = HEAPU32[(e + 24) >> 2];
+    }
+    stackRestore(sp);
+  },
+
+  // Debug: which thread's data is freed.
+  $cleanupThread__deps: ['$PThread', '$Snap'],
+  $cleanupThread: (pthread_ptr) => {
+    if (Snap.debug ??= typeof process == 'object' && !!process.env.SNAP_DEBUG) err(`snap: cleanupThread ${pthread_ptr}`);
+    PThread.returnWorkerToPool(PThread.pthreads[pthread_ptr]);
+  },
+
+  // Rewinds a parked thread on the worker that runs it: the stack is in its
+  // Asyncify buffer, its TLS and shadow stack where they were.
+  $snapRewind__deps: ['$wasmTable', '$Snap', '$stackRestore', 'snap_set_tls_base'],
+  $snapRewind: (e, entry, arg) => {
+    if (Snap.debug ??= typeof process == 'object' && !!process.env.SNAP_DEBUG) Snap.log(e, 'resume');
+    _snap_set_tls_base(HEAPU32[(e + 20) >> 2]);
+    stackRestore(HEAPU32[(e + 24) >> 2]);
+    Atomics.store(HEAP32, e >> 2, 1);
+    Snap.rewinding = true;
+    wasmExports['asyncify_start_rewind'](HEAPU32[(e + 32) >> 2]);
+    try {
+      return entry(arg);
+    } catch (x) {
+      if (Snap.debug) Snap.log(e, `threw ${x} ${x?.stack?.split('\n').slice(0, 12).join(' | ')}`);
+      throw x;
+    }
+  },
+
+  $invokeEntryPoint__deps: ['_emscripten_thread_exit', '$runtimeKeepalivePop', '$Snap', '$stackRestore', '$CMD_CALL_HANDLER', '$snapRewind',
+    'snap_entry_self', 'snap_register', 'snap_unregister', 'snap_set_tls_base', 'snap_live_count'],
+  $invokeEntryPoint: (ptr, arg) => {
+    runtimeKeepaliveCounter = 0;
+    noExitRuntime = 0;
+    var entry = getWasmTableEntry(ptr);
+    var e = _snap_entry_self();
+    var result;
+    if (e && Atomics.load(HEAP32, e >> 2) === 3) {
+      // A thread of the snapshot, started again in a restored instance.
+      // Debug (SNAP_BARRIER): rewind only once every restored thread is here.
+      if (typeof process == 'object' && process.env.SNAP_BARRIER) {
+        var reg0 = _snap_registry_addr();
+        Atomics.add(HEAP32, (reg0 + 8) >> 2, 1);
+        Atomics.notify(HEAP32, (reg0 + 8) >> 2);
+        var want = Number(process.env.SNAP_BARRIER);
+        while (Atomics.load(HEAP32, (reg0 + 8) >> 2) < want) Atomics.wait(HEAP32, (reg0 + 8) >> 2, Atomics.load(HEAP32, (reg0 + 8) >> 2), 100);
+      }
+      result = snapRewind(e, entry, arg);
+    } else {
+      e = _snap_register(ptr, arg);
+      result = entry(arg);
+    }
+    if (Snap.unwinding) {
+      // Parked: the wasm stack is in the buffer; this worker stays idle.
+      wasmExports['asyncify_stop_unwind']();
+      Snap.unwinding = 0;
+      Atomics.store(HEAP32, e >> 2, 3);
+      if (Snap.debug ??= typeof process == 'object' && !!process.env.SNAP_DEBUG) Snap.log(e, 'parked');
+      var reg = _snap_registry_addr();
+      Atomics.add(HEAP32, (reg + 8) >> 2, 1);
+      Atomics.notify(HEAP32, (reg + 8) >> 2);
+      if (HEAP32[(e + 4) >> 2]) {
+        // The taker parks last: wait for the others, then hand memory over.
+        var live = _snap_live_count();
+        for (;;) {
+          var n = Atomics.load(HEAP32, (reg + 8) >> 2);
+          if (n >= live) break;
+          Atomics.wait(HEAP32, (reg + 8) >> 2, n, 1000);
+        }
+        postMessage({ cmd: CMD_CALL_HANDLER, handler: 'onSnapshot', args: [] });
+      }
+      // Resumed in this same process when the host bumps the generation.
+      var gen = Atomics.load(HEAP32, (reg + 12) >> 2);
+      Atomics.waitAsync(HEAP32, (reg + 12) >> 2, gen).value.then(() => {
+        runtimeKeepalivePop();
+        var r = snapRewind(e, entry, arg);
+        if (Snap.unwinding) throw new Error('snap: a second snapshot in one process is not supported yet');
+        if (Snap.debug) Snap.log(e, `exit result=${r}`);
+        _snap_unregister(e);
+        __emscripten_thread_exit(r);
+      });
+      runtimeKeepalivePush();
+      return;
+    }
+    if (Snap.debug) Snap.log(e, `exit result=${result} rewinding=${Snap.rewinding}`);
+    _snap_unregister(e);
+    if (keepRuntimeAlive()) {
+      EXITSTATUS = result;
+      return;
+    }
+    __emscripten_thread_exit(result);
+  },
+
+  // Replaces __wasm_call_ctors in a restored instance: memory already holds
+  // every constructed object; only the runtime thread's wasm globals and
+  // mailbox need setting, then the snapshot's threads start again.
+  $snapRestoreRuntime__deps: ['_emscripten_init_main_thread_js', '_emscripten_thread_mailbox_await',
+    'emscripten_main_runtime_thread_id', '$spawnThread', 'snap_registry_addr'],
+  $snapRestoreRuntime: () => {
+    var main = _emscripten_main_runtime_thread_id();
+    if (Module.snapDebug) err(`snap: main=${main} self=${HEAPU32[main >> 2]} mem=${HEAP8.length}`);
+    __emscripten_init_main_thread_js(main);
+    __emscripten_thread_mailbox_await(main);
+  },
+
+  // Emscripten's proxyToMainThread, counted: while a thread waits for a call it proxied to the main
+  // runtime thread (a system call, a JS library function), its stack holds JS frames that Asyncify
+  // cannot unwind, so it must not park there (__wrap_emscripten_futex_wait reads the count).
+  $proxyToMainThread__deps: ['_emscripten_run_js_on_main_thread', '$serializeProxiedArgs', '$withStackSave', 'snap_js_depth_addr'],
+  $proxyToMainThread: (funcIndex, emAsmAddr, proxyMode, ...callArgs) => withStackSave(() => {
+    var [bufPtr, bufSize] = serializeProxiedArgs(callArgs);
+    var depth = _snap_js_depth_addr() >> 2;
+    HEAP32[depth]++;
+    try {
+      return __emscripten_run_js_on_main_thread(funcIndex, emAsmAddr, bufSize, bufPtr, proxyMode);
+    } finally {
+      HEAP32[depth]--;
+    }
+  }),
+
+  // A snapshot asked by the host: every thread parks at its next wait (snap_request in snap.c).
+  // snapCounts() tells when all have: { live, parked }.
+  $snapRequest__deps: ['snap_request'],
+  $snapRequest: () => _snap_request(),
+  $snapFfiLast__deps: ['snap_ffi_last_addr'],
+  $snapFfiLast: () => { const a = _snap_ffi_last_addr() >> 2; return { fn: HEAP32[a], key: HEAP32[a + 1] }; },
+  $snapCounts__deps: ['snap_live_count', 'snap_parked_count'],
+  $snapCounts: () => ({ live: _snap_live_count(), parked: _snap_parked_count() }),
+
+  // Resumes the snapshot's threads in the process that took it.
+  $snapContinue__deps: ['snap_registry_addr'],
+  $snapContinue: () => {
+    var reg = _snap_registry_addr();
+    HEAP32[(reg + 4) >> 2] = 0;
+    HEAP32[(reg + 8) >> 2] = 0;
+    Atomics.add(HEAP32, (reg + 12) >> 2, 1);
+    Atomics.notify(HEAP32, (reg + 12) >> 2);
+  },
+
+  $snapResumeThreads__deps: ['$spawnThread', 'snap_registry_addr', 'snap_debug_addr', '_emscripten_thread_set_strongref', '$runtimeKeepalivePush'],
+  $snapResumeThreads: () => {
+    if (typeof process == 'object' && process.env.SNAP_DEBUG) HEAP32[_snap_debug_addr() >> 2] = 1;
+    // As callMain does for PROXY_TO_PTHREAD: the runtime lives until the
+    // proxied main calls exit.
+    runtimeKeepalivePush();
+    var reg = _snap_registry_addr();
+    HEAP32[(reg + 4) >> 2] = 0;            // requested
+    HEAP32[(reg + 8) >> 2] = 0;            // parked
+    HEAP32[(reg + 12) >> 2] += 1;          // generation
+    var resumed = 0;
+    for (var i = 0; i < 64; i++) {
+      var e = reg + 16 + i * 36;
+      if (HEAP32[e >> 2] !== 3) continue;
+      var rc = spawnThread({ pthread_ptr: HEAPU32[(e + 8) >> 2], startRoutine: HEAPU32[(e + 12) >> 2], arg: HEAPU32[(e + 16) >> 2] });
+      if (rc) throw new Error('snap: no worker for a parked thread: ' + rc);
+      // The original workers were referenced as their threads required
+      // (the proxied main strongly); keep each restored one referenced.
+      __emscripten_thread_set_strongref(HEAPU32[(e + 8) >> 2]);
+      resumed++;
+    }
+    return resumed;
+  },
+});
+

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Skia on WebGL2 — the ripple</title></head>
+<body>
+  <h1>Android's ripple shader: Skia on WebGL2 vs Skia on the CPU, in wasm</h1>
+  <canvas id="surface" width="720" height="1280" style="width:360px;height:640px;border:1px solid #ccc"></canvas>
+  <pre id="out">running…</pre>
+  <script type="module">
+    import Bench from './bench.mjs';
+    const m = await Bench();
+    const frames = Number(new URLSearchParams(location.search).get('frames') ?? 120);
+    const json = m.UTF8ToString(m._motu_skia_gl_bench(720, 1280, frames));
+    window.result = JSON.parse(json);
+    document.getElementById('out').textContent = JSON.stringify(window.result, null, 2);
+  </script>
+</body>
+</html>
