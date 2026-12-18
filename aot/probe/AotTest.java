@@ -33,6 +33,7 @@ public class AotTest {
 
     // Inlining (step 3): small leaf callees, and every way an inlined body must fall back to the real call.
     static class Pt {
+        void checkedSet(int v) { if (v < 0) throw new IllegalArgumentException("neg " + v); x = v; }
         int x, y; long w; boolean on; Object tag; Pt next; int[] arr;
         Pt(int x, int y) { this.x = x; this.y = y; }
         int x() { return x; }
@@ -82,8 +83,15 @@ public class AotTest {
         b.append(',').append(new Fin(8).v).append(',').append(Lazy.base());
         for (int k = 0; k < 3; k++) Lazy.hit();
         b.append(',').append(Lazy.hits).append(',').append(cmp(1, 2)).append(cmp(2, 2)).append(cmp(3, 2)).append(',').append(shifts(-12345, 7));
+        // guarded leaves: the throwing path goes through the real call
+        b.append(',').append(caught(() -> nn(null))).append(',').append(nn("ok"));
+        b.append(',').append(caught(() -> idx(5, 3))).append(',').append(idx(2, 3)).append(',').append(caught(() -> idx(-1, 3)));
+        b.append(',').append(caught(() -> r.checkedSet(-4))).append(',').append(r.x);
+        r.checkedSet(6); b.append(',').append(r.x);
         return b.toString();
     }
+    static Object nn(Object o) { if (o == null) throw new NullPointerException("nn"); return o; }
+    static int idx(int i, int n) { if (i < 0 || i >= n) throw new IndexOutOfBoundsException("idx " + i); return i; }
     static long inlineLoop(int n) {
         Pt[] ps = new Pt[64];
         for (int i = 0; i < ps.length; i++) ps[i] = (i & 3) == 0 ? new Pt3(i, -i) : new Pt(i, i * 2);

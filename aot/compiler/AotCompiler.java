@@ -400,6 +400,7 @@ public class AotCompiler {
     // ---- the method
 
     String compile() throws Rejected, AnalyzerException {
+      if (rc.code.length > MAX_BYTES) throw new Rejected("larger than --max-bytes");
       if ((mn.access & (Opcodes.ACC_SYNCHRONIZED | Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT)) != 0) throw new Rejected("synchronized, native or abstract");
       if (owner.equals("java/lang/Object") && mn.name.equals("<init>")) throw new Rejected("Object.<init> (finalizer registration)");
       for (AbstractInsnNode n : mn.instructions) {
@@ -425,7 +426,10 @@ public class AotCompiler {
       StringBuilder fnText = new StringBuilder();
       fnText.append("// ").append(owner).append('.').append(mn.name).append(mn.desc).append('\n');
       fnText.append("static int ").append(fn).append("(Method* m, intptr_t, JavaThread* thread) {\n");
-      fnText.append("  AotFrame f;\n  if (!aot_enter(f, m, thread)) return 0;\n");
+      int params = (mn.access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
+      for (Type t : Type.getArgumentTypes(mn.desc)) params += t.getSize();
+      fnText.append("  AotFrame f;\n  if (!aot_enter_k(f, m, thread, ").append(rc.maxLocals - params).append(", ").append(rc.maxLocals)
+          .append(", ").append(rc.maxStack).append(")) return 0;\n");
       int monitors = 0;
       for (AbstractInsnNode x : mn.instructions) if (x.getOpcode() == Opcodes.MONITORENTER) monitors++;
       if (monitors > 0) fnText.append("  if (!aot_add_monitors(f, ").append(Math.min(monitors, 4)).append(")) return aot_return_exception(f);\n");
@@ -906,7 +910,9 @@ public class AotCompiler {
         default -> b.append(" Method* callee = aot_interface_callee(f, ").append(bci).append(", e, ").append(rcvr).append("); if (callee == nullptr) ")
             .append(raise(bci));
       }
-      b.append(" if (!aot_invoke(f, callee, ").append(bci).append(", tos0 - ").append(D).append(")) ").append(raise(bci));
+      String direct = op == Opcodes.INVOKEINTERFACE || !INLINE ? null : resolveFn(n.owner, n.name + n.desc, op);
+      if (direct != null) b.append(" if (!aot_invoke_k(f, callee, ").append(bci).append(", tos0 - ").append(D).append(", ").append(direct).append(")) ").append(raise(bci));
+      else b.append(" if (!aot_invoke(f, callee, ").append(bci).append(", tos0 - ").append(D).append(")) ").append(raise(bci));
       b.append(restoreAfter);
       if (rk != 'v') {
         b.append(' ').append(slot(base, rk)).append(" = aot_load_").append(suffix(rk)).append("(f.istate->stack() + 1);");
@@ -947,7 +953,19 @@ public class AotCompiler {
   }
 
   static boolean INLINE = false;
+  // --max-bytes N: leave methods with more bytecode interpreted (their code is large, and V8's tier-up of
+  // one huge function holds back the rest under dynamic tiering).
+  static int MAX_BYTES = Integer.MAX_VALUE;
   static java.util.function.Function<String, String> SUPER_OF = c -> null;
+
+  // The compiled method a call most likely lands on (as resolveLeaf): its function, or null.
+  static String resolveFn(String owner, String nameDesc, int op) {
+    for (String c = owner; c != null; c = op == Opcodes.INVOKESTATIC ? null : SUPER_OF.apply(c)) {
+      String fn = COMPILED_FN.get(c + "." + nameDesc);
+      if (fn != null) return fn;
+    }
+    return null;
+  }
 
   // The leaf a call resolves to: the named method in the named class or, for a virtual or special call,
   // in its first superclass that has it compiled. A wrong guess only costs a failed guard.
@@ -970,6 +988,8 @@ public class AotCompiler {
 
   record Leaf(String owner, MethodNode mn, RawCode rc, String fn) {}
   static final Map<String, Leaf> LEAVES = new HashMap<>();
+  static boolean ESCAPE = !"false".equals(System.getProperty("aot.escape"));
+  static final Map<String, String> COMPILED_FN = new HashMap<>();  // holder.name+desc -> aot_N (pass 0)
   static final Map<String, String> SUPER = new HashMap<>();   // class -> superclass, for resolution
   static int inlinedSites;
 
@@ -994,6 +1014,33 @@ public class AotCompiler {
   static final int LEAF_MAX_BYTES = 35;
 
   // Whether a compiled method may be inlined; null if it may.
+  // Ops a leaf may contain only on a path that throws, before any store: the inlined body jumps to the
+  // real call there, which runs the callee from the start (nothing it did is visible) and throws.
+  static final Set<Integer> ESCAPE_OPS = Set.of(Opcodes.NEW, Opcodes.ATHROW, Opcodes.INVOKEVIRTUAL, Opcodes.INVOKESTATIC,
+      Opcodes.INVOKESPECIAL, Opcodes.INVOKEINTERFACE, Opcodes.INVOKEDYNAMIC, Opcodes.LDC, Opcodes.CHECKCAST, Opcodes.INSTANCEOF,
+      Opcodes.ANEWARRAY, Opcodes.NEWARRAY, Opcodes.MULTIANEWARRAY, Opcodes.MONITORENTER, Opcodes.MONITOREXIT);
+  static boolean escapes(AbstractInsnNode n, boolean thisStable) {
+    int op = n.getOpcode();
+    if (!ESCAPE_OPS.contains(op)) return false;
+    if (op == Opcodes.LDC) return !(((LdcInsnNode) n).cst instanceof Number);
+    if (op == Opcodes.INVOKESPECIAL) {
+      MethodInsnNode m = (MethodInsnNode) n;
+      return !(m.owner.equals("java/lang/Object") && m.name.equals("<init>") && thisStable);
+    }
+    return true;
+  }
+  // Whether straight-line code from instruction i reaches athrow (no jump, return or switch first).
+  static boolean throwPath(MethodNode mn, int i) {
+    for (int j = i; j < mn.instructions.size(); j++) {
+      AbstractInsnNode n = mn.instructions.get(j);
+      int op = n.getOpcode();
+      if (op == Opcodes.ATHROW) return true;
+      if (n instanceof JumpInsnNode || n instanceof TableSwitchInsnNode || n instanceof LookupSwitchInsnNode) return false;
+      if (op >= Opcodes.IRETURN && op <= Opcodes.RETURN) return false;
+    }
+    return false;
+  }
+
   static String leafRefusal(String owner, MethodNode mn, RawCode rc) {
     if (rc.code.length > LEAF_MAX_BYTES) return "size";
     if ((mn.access & (Opcodes.ACC_SYNCHRONIZED | Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT)) != 0) return "flags";
@@ -1009,6 +1056,12 @@ public class AotCompiler {
       AbstractInsnNode n = mn.instructions.get(i);
       int op = n.getOpcode();
       if (op < 0) continue;
+      if (ESCAPE && escapes(n, thisStable)) {
+        if (stored) return "throws after a store";
+        if (!throwPath(mn, i)) return op == Opcodes.INVOKEVIRTUAL || op == Opcodes.INVOKESTATIC || op == Opcodes.INVOKESPECIAL
+            || op == Opcodes.INVOKEINTERFACE ? "call" : "op " + op;
+        continue;
+      }
       if (!LEAF_OPS.contains(op)) return "op " + op;
       if (n instanceof JumpInsnNode j && index.get(j.label) <= i) return "loop";
       if (op == Opcodes.INVOKESPECIAL) {
@@ -1069,14 +1122,16 @@ public class AotCompiler {
       for (String[] a : args) { body.append(l(n, a[1].charAt(0))).append(" = ").append(a[0]).append("; "); n += MethodCompiler.size(a[1].charAt(0)); }
       // per-stack-entry "is the unchanged this" flags, by simulation over the (forward-only) code
       int real = 0;
+      boolean dead = false;  // after a jump to the slow path, up to the next label
       for (int i = 0; i < mn.instructions.size(); i++) {
         AbstractInsnNode x = mn.instructions.get(i);
-        if (x instanceof LabelNode) body.append(tag).append("I").append(i).append(": ; ");
+        if (x instanceof LabelNode) { body.append(tag).append("I").append(i).append(": ; "); dead = false; }
         int op = x.getOpcode();
         if (op < 0) continue;
         int bci = leaf.rc.bcis[real++];
         Frame<BasicValue> fr = frames[i];
-        if (fr == null) continue;  // unreachable
+        if (fr == null || dead) continue;  // unreachable
+        if (ESCAPE && escapes(x, thisStable)) { body.append("goto ").append(slow).append("; "); dead = true; continue; }
         int d = fr.getStackSize();
         java.util.function.IntFunction<String> top = k -> { BasicValue v = fr.getStack(d - 1 - k); return s(d - 1 - k, MethodCompiler.kind(v)); };
         java.util.function.IntFunction<Character> topK = k -> MethodCompiler.kind(fr.getStack(d - 1 - k));
@@ -1282,6 +1337,7 @@ public class AotCompiler {
         case "--out" -> outDir = args[++i];
         case "--per-file" -> perFile = Integer.parseInt(args[++i]);
         case "--limit" -> limit = Integer.parseInt(args[++i]);
+        case "--max-bytes" -> MAX_BYTES = Integer.parseInt(args[++i]);
         case "--classes-dir" -> classesDir = args[++i];
         default -> throw new IllegalArgumentException(args[i]);
       }
@@ -1339,6 +1395,55 @@ public class AotCompiler {
       } catch (IOException e) { return ""; }
     }).isEmpty() ? null : superOf.get(c);
     boolean inlineWanted = !"false".equals(System.getProperty("aot.inline"));
+    if (inlineWanted && !"false".equals(System.getProperty("aot.leafclosure"))) {
+      // Leaf callees of the listed methods are compiled too (appended after the list, so -Daot.max
+      // prefixes keep the list first): a call is inlined only where the callee's entry is its own
+      // compiled function.
+      java.util.function.Function<String, ClassNode> load = h -> {
+        if (!nodes.containsKey(h)) {
+          ClassNode c = null;
+          try {
+            byte[] by = classes.read(h);
+            if (by != null) {
+              c = new ClassNode();
+              new ClassReader(capVersion(by)).accept(c, ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+              raws.put(h, rawCode(by));
+            }
+          } catch (IOException e) { c = null; }
+          nodes.put(h, c);
+        }
+        return nodes.get(h);
+      };
+      Set<String> have = new HashSet<>();
+      for (Want w : wants) if (w.name != null) have.add(w.holder + "." + w.name + w.desc);
+      List<Want> extra = new ArrayList<>();
+      for (Want w : new ArrayList<>(wants)) {
+        if (w.holder.contains("#")) continue;
+        ClassNode cn = load.apply(w.holder);
+        if (cn == null) continue;
+        for (MethodNode mn : cn.methods) {
+          if (w.name != null && !(mn.name.equals(w.name) && mn.desc.equals(w.desc))) continue;
+          for (AbstractInsnNode x : mn.instructions) {
+            if (!(x instanceof MethodInsnNode m) || x.getOpcode() == Opcodes.INVOKEINTERFACE) continue;
+            for (String c = m.owner; c != null && !c.startsWith("["); c = x.getOpcode() == Opcodes.INVOKESTATIC ? null : SUPER_OF.apply(c)) {
+              ClassNode cc = load.apply(c);
+              if (cc == null) break;
+              MethodNode target = null;
+              for (MethodNode t : cc.methods) if (t.name.equals(m.name) && t.desc.equals(m.desc)) target = t;
+              if (target == null) continue;
+              String key = c + "." + m.name + m.desc;
+              if (have.add(key)) {
+                RawCode rc = raws.get(c).get(m.name + m.desc);
+                if (rc != null && leafRefusal(c, target, rc) == null) extra.add(new Want(c, m.name, m.desc));
+              }
+              break;
+            }
+          }
+        }
+      }
+      wants.addAll(extra);
+      System.out.println("leaf closure: " + extra.size() + " leaf callees added");
+    }
     PrintWriter finalReport = report;
     Map<String, Integer> leafRefusals = new TreeMap<>();
     for (int pass = inlineWanted ? 0 : 1; pass < 2; pass++) {
@@ -1388,6 +1493,7 @@ public class AotCompiler {
         try {
           MethodCompiler mc = new MethodCompiler(cn.name, mn, rc, fn);
           functions.add(mc.compile());
+          if (pass == 0 && !w.holder.contains("#")) COMPILED_FN.put(cn.name + "." + mn.name + mn.desc, fn);
           if (pass == 0 && !w.holder.contains("#")) {
             String why = leafRefusal(cn.name, mn, rc);
             if (why == null) LEAVES.put(cn.name + "." + mn.name + mn.desc, new Leaf(cn.name, mn, rc, fn));
@@ -1414,7 +1520,7 @@ public class AotCompiler {
         w.print(head);
         Set<String> refs = new TreeSet<>();
         for (int j = i; j < Math.min(i + perFile, functions.size()); j++) {
-          var mt = java.util.regex.Pattern.compile("\\(address\\) (aot_\\d+)\\)").matcher(functions.get(j));
+          var mt = java.util.regex.Pattern.compile("(?:\\(address\\) |, )(aot_\\d+)\\)").matcher(functions.get(j));
           while (mt.find()) refs.add(mt.group(1));
         }
         for (String r : refs) w.println("int " + r + "(Method*, intptr_t, JavaThread*);");

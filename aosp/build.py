@@ -252,6 +252,10 @@ class Build:
         # Werror and warnings off; drop flags emcc rejects.
         fl = [f for f in fl if not f.startswith(("-Werror", "-Wall", "-Wextra", "-mfpu", "-march", "-msse",
                                                 "-mavx", "-mssse", "-flto", "-fwhole-program"))]
+        # SPIKE (wasm JVM): SIMD_MODULES=libskia,... builds those with wasm SIMD, SSE4.1 intrinsics
+        # translated by Emscripten: Skia's blitters and raster pipeline take their SSE paths.
+        if name in os.environ.get("SIMD_MODULES", "").split(","):
+            fl += ["-msimd128", "-msse4.1"]
         # Exceptions are wasm's own (-fwasm-exceptions), never emscripten's JS ones: those route every
         # call inside a try through a JS `invoke_*` import, which JSPI then treats as suspending — and
         # a suspension through Skia's global constructors has no WebAssembly.promising to land in.
@@ -301,6 +305,8 @@ class Build:
                 actual = patched if os.path.exists(patched) else src
                 obj = os.path.join(self.out, "obj", name, rel + ".o")
                 flags = self.flags(name, p, cxx)
+                if src.endswith("skcms.cc"):  # SIMD through clang vectors; __SSE__ would pull in AVX headers
+                    flags = [f for f in flags if f != "-msse4.1"]
                 if actual != src:  # a patched copy still resolves "quoted" includes beside the original
                     flags = ["-iquote", os.path.dirname(src)] + flags
                 if not cxx:
