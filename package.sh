@@ -17,4 +17,11 @@ rm -rf "$IMG"
   --add-modules "$MODULES" --strip-debug --no-man-pages --no-header-files --include-locales=en \
   --output "$IMG"
 python3 "$S/browser-jvm/port/pack_jdk.py" "$IMG" "$OUT/jdk.bundle.gz"
+# Checksums (snap/integrity.js), then read back from disk, not the page cache: files written when the
+# disk was full read back fine from the cache and damaged from disk later.
+(cd "$OUT" && sha256sum java.js java.wasm jdk.bundle.gz > SHA256SUMS && sync java.js java.wasm jdk.bundle.gz SHA256SUMS)
+python3 -c 'import os,sys
+for f in sys.argv[1:]:
+    fd=os.open(f,os.O_RDONLY); os.posix_fadvise(fd,0,0,os.POSIX_FADV_DONTNEED); os.close(fd)' "$OUT"/java.js "$OUT"/java.wasm "$OUT"/jdk.bundle.gz
+(cd "$OUT" && sha256sum --quiet -c SHA256SUMS) || { echo "package.sh: $OUT does not read back as written (disk?)" >&2; exit 1; }
 ls -la "$OUT"

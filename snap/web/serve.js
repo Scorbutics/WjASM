@@ -8,6 +8,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const integrity = require("../integrity.js");
 
 const ROOT = path.resolve(__dirname, "../..");
 const PORT = Number(process.argv[2] || 8870);
@@ -46,6 +47,9 @@ http.createServer((req, res) => {
   if (host ? !MOUNTS.some((m) => file.startsWith(m)) : !file.startsWith(ROOT)) { res.writeHead(403).end(); return; }
   fs.stat(file, (e, st) => {
     if (e || !st.isFile()) { res.writeHead(404).end(); return; }
+    // A site file or snapshot damaged on disk is refused, not served (snap/integrity.js).
+    const bad = !host && integrity.checkServedFile(file);
+    if (bad) { console.error(`[serve] refused: ${bad}`); res.writeHead(500, { "Content-Type": "text/plain" }).end(bad); return; }
     const headers = {
       "Content-Type": TYPES[path.extname(file)] || "application/octet-stream",
       "Accept-Ranges": "bytes",
@@ -59,6 +63,19 @@ http.createServer((req, res) => {
       if (start > end) { res.writeHead(416, { "Content-Range": `bytes */${st.size}` }).end(); return; }
       res.writeHead(206, Object.assign(headers, { "Content-Length": end - start + 1, "Content-Range": `bytes ${start}-${end}/${st.size}` }));
       fs.createReadStream(file, { start, end }).pipe(res);
+      return;
+    }
+    // A precompressed copy beside the file (aot/compress-site.js: <file>.br, .zst; brotli first, the smaller over a network), when the browser takes
+    // it and it is not older: sent with Content-Encoding. SERVE_ENC: the order tried ("none": never).
+    const accept = String(req.headers["accept-encoding"] || "");
+    for (const e of (process.env.SERVE_ENC || "br,zst").split(",")) {
+      const name = { zst: "zstd", br: "br" }[e];
+      if (!name || !accept.includes(name) || host) continue;
+      let cst;
+      try { cst = fs.statSync(`${file}.${e}`); } catch { continue; }
+      if (cst.mtimeMs < st.mtimeMs) continue;
+      res.writeHead(200, Object.assign(headers, { "Content-Length": cst.size, "Content-Encoding": name, Vary: "Accept-Encoding" }));
+      fs.createReadStream(`${file}.${e}`).pipe(res);
       return;
     }
     res.writeHead(200, Object.assign(headers, { "Content-Length": st.size }));

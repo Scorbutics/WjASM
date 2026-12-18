@@ -25,8 +25,16 @@ ALL=$HOME/.m2/repository/org/robolectric/android-all-instrumented/15-robolectric
 if [[ "${DIRECT:-0}" == 1 ]]; then
   ALL=$S/build/direct-deps
   CP="$S/build/robo-direct.jar:$CP"
+  # robo/build-direct.sh: keep the class attributes MotuClassFix drops for CheerpJ (teardown needs them).
+  EXTRA_PROPS="-Dmotu.classfix.inner=false ${EXTRA_PROPS:-}"
+  # The whole heap committed from the start: in wasm the reservation is linear memory anyway, and a heap
+  # that never shrinks leaves no given-back pages with old bytes in them, so the zeroing below reaches
+  # every free page (snapshot 430 -> 251 MB stored).
+  XMS=${XMS:-512m}
+  # A snapshot first collects and zeroes the free heap (robo/direct-patches MotuSnapGc): SNAP_GC=0 keeps it as it is.
+  if [[ "$MODE" == snapshot && "${SNAP_GC:-1}" == 1 ]]; then EXTRA_PROPS="-Dmotu.snapgc=true $EXTRA_PROPS"; export SNAP_GC=1; fi
 fi
-VM="-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=128m -XX:MaxMetaspaceSize=256m -Xmx${XMX:-512m} -Xms64m --enable-native-access=ALL-UNNAMED"
+VM="-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=128m -XX:MaxMetaspaceSize=256m -Xmx${XMX:-512m} -Xms${XMS:-64m} --enable-native-access=ALL-UNNAMED"
 PROPS="-Djava.awt.headless=true -Drobolectric.graphicsMode=$GRAPHICS -Drobolectric.sqliteMode=LEGACY -Drobolectric.offline=true -Drobolectric.dependency.dir=$ALL -Dmotu.transport=stdio -Dmotu.renderer= -Dmotu.phases=false -Dmotu.witness=false -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en --add-opens=java.base/java.io=ALL-UNNAMED ${EXTRA_PROPS:-}"
 export JVM_MOUNTS=/mnt/dev/motu,/mnt/dev/motu-wasm-jvm,$HOME/.gradle,$HOME/.m2 JVM_CWD=${JVM_CWD:-$APP/app}
 # The script is fed live (one message per answer; "!snapshot" lines take the snapshot), see jvm-node.js.

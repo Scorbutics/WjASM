@@ -1468,7 +1468,9 @@ public class AotCompiler {
       List<MethodNode> todo = new ArrayList<>();
       for (MethodNode mn : cn.methods) {
         RawCode r = raws.get(w.holder).get(mn.name + mn.desc);
-        if (w.holder.contains("#") && !HIDDEN.isEmpty()) {
+        // A dumped class is compiled whole only without a list; with one, only the hidden methods it
+        // names (none named: none compiled — it used to compile every dumped class whole then).
+        if (w.holder.contains("#") && list != null) {
           if (r == null) continue;
           String h = String.format("%08x", bytecodeHash(r));
           for (String nm : HIDDEN_NAMES.getOrDefault(hiddenShape(cn.name, mn.name + mn.desc, h), Set.of())) {

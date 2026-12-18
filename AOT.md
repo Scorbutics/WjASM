@@ -123,7 +123,8 @@ Zero interpreting.
 (Each gate and step adds its result here, failures included.)
 
 Machine: Intel i7-9750H, Linux 7.0, Node 24.18, emsdk 7.0.1. Date:
-2026-12-18. Base commit 3427bc2; nothing committed, the HotSpot changes
+2026-12-18. Base commit 3427bc2. The spike is committed on branch
+`spike/wasm-jvm-snapshot` (f7f0c42, d20f2f0 and later); the HotSpot changes
 are in `deps/jdksrc` (originals in `aot/hotspot-orig/`, the whole change as `aot/hotspot-aot.patch`). Build:
 `out/snap-aot`, the release java.wasm with the AOSP runtime, as
 `out/snap-native`.
@@ -497,18 +498,12 @@ AotTest bench improved, 1,800 → 1,381 ms. Frames: unchanged.
   `getDeclaredMethod` scans (about 4,800 `String.equals`) per frame.
   It is the same Java code in CheerpJ.
 
-**Open problems.**
-- Not a JVM problem: a snapshot that restored fine for an hour and a
-  half, then failed, had lost data. The disk filled up at about 01:30
-  (ENOSPC). Files written just before it, still waiting to be written,
-  were silently left with runs of zeros:
-  - that snapshot;
-  - `snap-f`'s `jdk.bundle.gz`;
-  - its staged image.
-  The failure showed only once their pages left the page cache. Keep
-  /mnt/dev below full.
+**Open problems, since resolved (step 6).**
+- Snapshots that failed after restoring fine for a while: not the JVM,
+  and not only the disk filling up. See step 6, item 1.
 - With `--classes-dir` and no hidden entries in the list, the compiler
-  compiles every dumped class whole (9,138 methods instead of 1,106).
+  compiled every dumped class whole (9,138 methods instead of 1,106).
+  Fixed in step 6, item 4.
 
 ### Step 5: the fence in every call — CheerpJ matched (2026-12-19)
 
@@ -589,3 +584,174 @@ loosening.**
   cannot reliably learn the CPU architecture. Reverted: wasm keeps
   fences for the standalone barriers. The acquire loads and release
   stores (step 5) were the barriers that cost.
+
+### Step 6: the follow-ups (2026-12-19)
+
+**1. The snapshot that stopped restoring: the machine's storage, now
+checked on every restore.**
+- **What failed:** restores of a snapshot that had worked, with
+  different errors each time: `BootstrapMethodError`, "null function or
+  function signature mismatch", out-of-bounds, a `java.wasm` that no
+  longer compiled, or a bundle with a bad gzip checksum.
+- **What it was:** files that read back with wrong bytes, with no I/O
+  error and no mtime change:
+  - `snap-k`'s `java.wasm` and `jdk.bundle.gz`;
+  - the link output in `build/wasm`;
+  - a snapshot fsynced a minute earlier.
+  One of them (`build/wasm`'s `java.wasm`) later read back correct
+  again, unchanged. A snapshot read correctly in one run failed its
+  checksum in the next.
+- **Where:** /mnt/dev is an ext4 image in a file on an exFAT partition,
+  mounted through a loop device without direct I/O, so every block is
+  cached twice. The machine was under heavy memory pressure (14 GB of
+  RAM, its 16 GB swap file full). Files written and read back cold in
+  tests (300 MB, one write or 64 KB writes from a SharedArrayBuffer)
+  stayed intact, and no live file shares blocks with a damaged one. The
+  damage came while another session's Swift build wrote on the same
+  filesystem.
+- **Caught in the act:** a 293 MB canary file, written once and never
+  touched again, was checked cold every 2 minutes. At 07:13 the first
+  3,584 bytes of one of its 4 KB blocks (7 of its 8 sectors of 512
+  bytes) read as zeros, with no I/O error and no mtime change. ext4
+  writes whole 4 KB blocks, so the damage is below it: the exFAT file,
+  the loop device or the disk.
+- **Not fixable from here.** That needs root: direct I/O on the loop
+  device, or a native partition.
+- **What the spike now does (`snap/integrity.js`):**
+  - `package.sh` writes `<site>/SHA256SUMS` and reads the files back
+    from disk, not the page cache, before it succeeds.
+  - A snapshot is written beside and renamed into place, fsynced. It
+    ends with a SHA-256 trailer of everything before it, and its header
+    names the site it was taken on.
+  - It records the size and mtime of every host file it holds open: a
+    jar the JVM has open is mapped in its memory, so replacing it under
+    a snapshot also breaks a restore.
+  - `jvm-node.js` checks all of this before running, and `serve.js`
+    checks before serving. A damaged or mismatched file is refused,
+    with a message naming it. Each was tested: a flipped byte, a
+    snapshot on another site, a replaced jar, a device file.
+  - Cost per restore in Node: about 0.2 s for the site and 0.85 s for a
+    430 MB snapshot (`SNAP_CHECK=0` skips both). The server checks once
+    per file version.
+
+**2. A second screen, same hot list: still ahead of CheerpJ.**
+- **The list is already shared:** the 1,100-method set holds no app
+  code. It is 952 JDK methods, 109 Android framework and Compose, and
+  the rest Robolectric, Kotlin and libraries.
+- **The second screen:** `ExpenseForm`, the app's "ready to save"
+  evidence scenario (text fields, chips, checkboxes). The list was never
+  profiled on it.
+- **Method:** `aot/screens-bench.sh 5 r1`. Chrome 158 on an i7-9750H,
+  pinned to cores 6–11, on 2026-12-19 at commit d20f2f0 plus this step.
+  Each run is a fresh page, alternating CheerpJ and ours for each
+  screen. Draw and recompose come from the second pass of 30 frames;
+  "steady" is the median of 5 more draw passes of 60. Medians of 5 runs.
+- **Load warning:** another session's Swift builds kept the load average
+  at 4–17 (normally 2–3). Two of our expense runs jumped between 10 and
+  22 ms from one pass to the next. Absolute numbers are about 25% above
+  step 5's, but the order held in every run.
+
+| Median of 5 (ms) | draw, 1st pass | draw | recompose | steady draw |
+| :-- | --: | --: | --: | --: |
+| People list, CheerpJ | 17.4 | 10.7 | 21.9 | 10.1 |
+| People list, ours | 13.2 | 9.2 | 13.9 | 9.0 |
+| Expense form, CheerpJ | 15.8 | 10.6 | 19.0 | 9.7 |
+| Expense form, ours | 15.4 | 11.0 | 16.9 | 8.9 |
+
+- **Reading:** on the new screen we are ahead in steady draw (8.9 vs
+  9.7 ms) and recompose (16.9 vs 19.0 ms). The second-pass draw is
+  even, because two runs were disturbed. A shared JDK, framework and
+  Compose list carries over to a screen it was not profiled on.
+- **Next:** rerun on a quiet machine.
+
+**3. Download size and time to the first frame.**
+- **Compression** (`aot/compress-site.js`): brotli at quality 9 with a
+  16 MB window, zstd at level 15. `serve.js` serves the precompressed
+  copy when the browser accepts it.
+
+| What a first visit downloads | raw | brotli | zstd | gzip -9 |
+| :-- | --: | --: | --: | --: |
+| java.wasm | 38.6 MB | 6.6 MB | 6.8 MB | 9.4 MB |
+| jdk.bundle.gz (already gzip) | 23.3 MB | 23.1 MB | 23.2 MB | 23.2 MB |
+| snapshot (non-zero pages) | 430.5 MB | 77.8 MB | 83.4 MB | 104.3 MB |
+| files pack (people) | 2.7 MB | 2.1 MB | 2.1 MB | 2.1 MB |
+| **total** | **495 MB** | **110 MB** | **116 MB** | **139 MB** |
+
+Decoding the snapshot in Node takes 2.2 s for brotli, 0.8 s for zstd
+and 1.2 s for gzip.
+
+- **First visit:** `aot/startup-bench.js`, Chrome 158, a fresh context
+  with the cache off, the network throttled through CDP (Mbps /
+  latency), medians of 3. "First frame" is the page's first answer: one
+  drawn frame of the restored people list. CheerpJ's figure is from
+  `cheerpj-bench.mjs` with `NET`: boot, mount and one frame. Its staged
+  page downloads 93.5 MB.
+
+| Time to the first frame | localhost | 100 Mbps / 20 ms | 25 Mbps / 40 ms |
+| :-- | --: | --: | --: |
+| ours, brotli (110 MB) | 6.7 s | 15.9 s | 46.4 s |
+| ours, uncompressed (495 MB) | 8.0 s | 50.2 s | — |
+| CheerpJ (93.5 MB) | 30.8 s | 37.2 s | 76.7 s (63–101) |
+
+- **Where our time goes, localhost:** downloading and decoding take
+  2.4 s and the restore 0.55 s. Then 3.6 s pass before the first frame:
+  the restored JVM's first work, with wasm still in its baseline tier.
+  On a network, the download dominates.
+- **Verdict:** compressed, we reach the first frame well ahead of
+  CheerpJ on every connection measured: 2.3 times sooner at 100 Mbps
+  and 1.65 times at 25 Mbps. Uncompressed, the 430 MB snapshot would
+  lose at 100 Mbps.
+- **Still to gain:**
+  - About 160 MB of the snapshot is likely the young generation's dead
+    objects. A young GC and zeroing the free heap before the snapshot
+    should bring it back to the ~272 MB seen when a snapshot fell right
+    after a collection. This needs a native hook to run the GC.
+  - Fetch the snapshot's pages lazily.
+  - Cache for repeat visits: `serve.js` sends no-cache.
+
+**5. The snapshot, shrunk from 430 to 250 MB.**
+- **Why it was big:** a snapshot stores every non-zero 64 KB page, and
+  dead objects keep their bytes. A heap that shrinks gives pages back
+  without clearing them either.
+- **The fix, in two parts:**
+  - `MotuSnapGc` (`robo/direct-patches`), asked by `jvm-node.js`
+    (`SNAP_GC=1`) through a file in the JVM's `/tmp` before the threads
+    park. It runs a full GC, allocates arrays over the old and young
+    generations' free space (Java zero-fills them), drops them and
+    collects again. It takes about 0.7 s.
+  - `-Xms512m` in DIRECT runs (`XMS`): in wasm the heap's reservation is
+    linear memory anyway, so committing all of it costs nothing. The heap
+    then never gives pages back, and the zeroing reaches every free
+    page.
+- **Without `-Xms`**, the result varied with the heap's history: 231 to
+  389 MB.
+- **Result:** 250.3–250.7 MB stored, over three takes. Brotli brings it
+  to 59.9 MB (from 77.8), so a first visit downloads about 92 MB, less
+  than CheerpJ's 93.5 MB. Frames are pixel-identical and runs end with
+  `OK`.
+- **What remains:** about 60 MB of live heap, 64 MB of metaspace,
+  native memory (Skia, fonts, AOSP), and the survivor spaces (2 × 17 MB,
+  which Java cannot fill).
+
+**Kept in the spike now:** the list in use (`aot/lists/hot-1100.list`)
+and the helpers (`aot/tools/`: `frames.py`, `hotset.py`, `pnghash.py`,
+`wasmnames.py`, `evict.py`).
+
+**4. The two smaller items.**
+- **The teardown error with direct calls** ("did not recognize
+  serviceFetcher class name android.app.SystemServiceRegistry$44"):
+  - MotuClassFix's CheerpJ workaround drops an anonymous class's
+    InnerClasses self-entry and its EnclosingMethod. Robolectric's reset
+    walks up to the first class with a canonical name, and finds `$44`
+    itself.
+  - The workaround runs twice: at run time, and ahead of time, when
+    MotuPrefix stages the framework jar.
+  - The spike keeps a copy (`robo/direct-patches`, `robo/direct-tools`)
+    gated by `-Dmotu.classfix.inner=false`, and `robo/build-direct.sh`
+    restages the jar with it. motu's packages are unchanged.
+  - Result: the run ends with `OK (1 test)`, exit 0, and the frame is
+    identical (PNG hash `d4d4af7e`).
+- **The compiler:** dumped classes are compiled whole only without a
+  list. A list with no hidden entries now gives 1,144 methods (1,009
+  listed plus 135 leaf callees).
+

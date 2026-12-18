@@ -21,10 +21,11 @@ const median = (a) => { const s = [...a].sort((x, y) => x - y); const m = s.leng
     await page.waitForFunction(() => window.__spike && (window.__spike.done || window.__spike.error), null, { timeout: 600000 });
     const r = await page.evaluate(() => ({ marks: window.__spike.marks, error: window.__spike.error,
       answers: (window.__spike.answers || []).map((a) => ({ seq: a.seq, anim: a.anim, javaMs: a.javaMs })) }));
-    const pass = (seq) => { const a = r.answers.find((x) => x.seq === seq); return a && a.javaMs ? +median(a.javaMs.slice(2)).toFixed(1) : null; };
+    // The frames answers in order (a script may mount another screen first): draw, recompose, draw, recompose, then more.
     const passes = r.answers.filter((a) => a.javaMs).map((a) => ({ anim: a.anim, ms: +median(a.javaMs.slice(2)).toFixed(1) }));
+    const pass = (i) => (passes[i] ? passes[i].ms : null);
     const draws = passes.filter((p) => p.anim === "draw").map((p) => p.ms);
-    const row = { run: i, resumedMs: r.marks.resumed, draw1: pass(3), recompose1: pass(4), draw: pass(5), recompose: pass(6), error: r.error,
+    const row = { run: i, resumedMs: r.marks.resumed, draw1: pass(0), recompose1: pass(1), draw: pass(2), recompose: pass(3), error: r.error,
       steady: draws.length >= 6 ? +median(draws.slice(-5)).toFixed(1) : null, passes: draws.join(" ") };
     console.log(JSON.stringify(row));
     rows.push(row);

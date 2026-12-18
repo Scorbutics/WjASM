@@ -14,6 +14,8 @@ const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 const { parseBundle } = require("../browser-jvm/web/jvm-host.js");
+const integrity = require("./integrity.js");
+const VERIFY = process.env.SNAP_CHECK !== "0"; // SNAP_CHECK=0: skip the integrity checks (snap/integrity.js)
 
 const JAVA_HOME = "/jdk", WORK = "/work";
 const T0 = performance.now();
@@ -52,9 +54,18 @@ function readTree(FS, dir, skip) {
 }
 
 function loadSite(site) {
+  const t = performance.now();
   const gz = fs.readFileSync(path.join(site, "jdk.bundle.gz"));
+  const sums = integrity.siteSums(site);
+  if (VERIFY && sums) {
+    integrity.checkSiteFile(site, "jdk.bundle.gz", gz, sums);
+    integrity.checkSiteFile(site, "java.wasm", fs.readFileSync(path.join(site, "java.wasm")), sums);
+    integrity.checkSiteFile(site, "java.js", fs.readFileSync(path.join(site, "java.js")), sums);
+    console.error(`[jvm-node] site verified (${sums.id}) in ${(performance.now() - t).toFixed(0)} ms`);
+  } else if (!sums) console.error(`[jvm-node] ${site} has no SHA256SUMS: not verified`);
   const bundle = zlib.gunzipSync(gz);
   return {
+    siteId: sums ? sums.id : null,
     jdk: parseBundle(bundle.buffer.slice(bundle.byteOffset, bundle.byteOffset + bundle.byteLength)),
     factory: require(path.resolve(site, "java.js")),
     wasmFile: path.resolve(site, "java.wasm"),
@@ -67,7 +78,9 @@ function captureJsState(Module) {
   const streams = [];
   for (const s of FS.streams) {
     if (!s || s.fd <= 2) continue;
-    streams.push({ fd: s.fd, path: s.path, flags: s.flags, position: s.position });
+    let st = hostFile(s.path) ? FS.stat(s.path) : null;
+    if (st && !FS.isFile(st.mode)) st = null; // devices (/dev/urandom): nothing to compare
+    streams.push({ fd: s.fd, path: s.path, flags: s.flags, position: s.position, size: st ? st.size : undefined, mtime: st ? +st.mtime : undefined });
   }
   const enc = (files) => files.map(([p, d]) => [p, Buffer.from(d).toString("base64")]);
   return {
@@ -78,8 +91,22 @@ function captureJsState(Module) {
   };
 }
 
+// A host file (a mounted directory: jars, fonts, the app) that the snapshot holds open. The JVM keeps
+// its own view of it in memory (a jar's central directory, offsets), so it must not have changed.
+const hostFile = (p) => !p.startsWith("/tmp/") && !p.startsWith(JAVA_HOME + "/") && (!p.startsWith(WORK + "/") || p.startsWith(WORK + "/host/"));
+
 function restoreJsState(Module, js) {
   const FS = Module.FS;
+  const changed = [];
+  for (const { path: p, size, mtime } of js.streams) {
+    if (size === undefined) continue;
+    let st = null;
+    try { st = FS.stat(p); } catch { /* gone */ }
+    if (!st || st.size !== size || +st.mtime !== mtime) changed.push(`${p} (${st ? `${st.size} bytes, ${new Date(+st.mtime).toISOString()}` : "missing"}; was ${size} bytes, ${new Date(mtime).toISOString()})`);
+  }
+  if (changed.length && process.env.SNAP_CHECK !== "0") {
+    throw new Error(`host files the snapshot holds open have changed since it was taken: take it again\n  ${changed.join("\n  ")}`);
+  }
   const dec = (files) => files.map(([p, b]) => [p, new Uint8Array(Buffer.from(b, "base64"))]);
   writeTree(FS, WORK, dec(js.work));
   writeTree(FS, "/tmp", dec(js.tmp));
@@ -102,7 +129,7 @@ function restoreJsState(Module, js) {
 const PAGE = 65536;
 const ZERO_PAGE = Buffer.alloc(PAGE);
 
-function writeSnapshot(file, memory, js) {
+function writeSnapshot(file, memory, js, siteId) {
   const t = performance.now();
   const mem = new Uint8Array(memory.buffer);
   // memcmp against a zero page: a JS word loop over 3.8 GB takes seconds.
@@ -112,23 +139,40 @@ function writeSnapshot(file, memory, js) {
     if (!all.subarray(p * PAGE, (p + 1) * PAGE).equals(ZERO_PAGE)) pages.push(p);
   }
   const scanMs = performance.now() - t;
-  const header = Buffer.from(JSON.stringify({ byteLength: mem.length, pages, js }));
+  const header = Buffer.from(JSON.stringify({ byteLength: mem.length, pages, siteId, js }));
   const head = Buffer.alloc(8);
   head.write("SNAP", 0);
   head.writeUInt32LE(header.length, 4);
-  const fd = fs.openSync(file, "w");
-  fs.writeSync(fd, head);
-  fs.writeSync(fd, header);
-  for (const p of pages) fs.writeSync(fd, mem.subarray(p * PAGE, (p + 1) * PAGE));
+  // Written beside, then renamed: a snapshot cut short (disk full, a kill) never replaces a good one.
+  const tmp = file + ".part";
+  const fd = fs.openSync(tmp, "w");
+  const hash = require("crypto").createHash("sha256");
+  const put = (b) => { hash.update(b); fs.writeSync(fd, b); };
+  put(head);
+  put(header);
+  for (const p of pages) put(mem.subarray(p * PAGE, (p + 1) * PAGE));
+  fs.writeSync(fd, Buffer.concat([Buffer.from("SUMS"), hash.digest()]));
+  fs.fsyncSync(fd);
   fs.closeSync(fd);
+  fs.renameSync(tmp, file);
   return { ms: performance.now() - t, scanMs, bytes: mem.length, stored: pages.length * PAGE };
 }
 
-function readSnapshot(file) {
+function readSnapshot(file, siteId) {
+  const t = performance.now();
   const buf = fs.readFileSync(file);
   if (buf.toString("latin1", 0, 4) !== "SNAP") throw new Error("not a snapshot");
   const len = buf.readUInt32LE(4);
-  return { header: JSON.parse(buf.toString("utf8", 8, 8 + len)), data: buf.subarray(8 + len) };
+  const header = JSON.parse(buf.toString("utf8", 8, 8 + len));
+  const body = 8 + len + header.pages.length * PAGE;
+  if (VERIFY) {
+    const r = integrity.checkSnapshot(buf, file, body);
+    console.error(`[jvm-node] snapshot ${r.verified ? "verified" : "has no checksum: not verified"} in ${(performance.now() - t).toFixed(0)} ms`);
+    if (header.siteId && siteId && header.siteId !== siteId) {
+      throw new Error(`${file} was taken on site ${header.siteId}, this site is ${siteId}: take the snapshot again on this build`);
+    }
+  }
+  return { header, data: buf.subarray(8 + len, body) };
 }
 
 // Debug: does the file hold exactly the memory as it is now (threads still
@@ -156,10 +200,10 @@ async function main() {
   const [mode, site, cwd, ...rest] = process.argv.slice(2);
   // JVM_EXIT_AFTER=<ms>: exit then (with node --cpu-prof, the profiles of every thread are written).
   if (process.env.JVM_EXIT_AFTER) setTimeout(() => { console.error(`[jvm-node] exit after ${process.env.JVM_EXIT_AFTER} ms`); process.exit(3); }, +process.env.JVM_EXIT_AFTER).unref();
-  const { jdk, factory, wasmFile } = loadSite(site);
+  const { jdk, factory, wasmFile, siteId } = loadSite(site);
   let file = null, args = rest, snap = null;
   if (mode === "snapshot" || mode === "restore") [file, ...args] = rest;
-  if (mode === "restore") snap = readSnapshot(file);
+  if (mode === "restore") snap = readSnapshot(file, siteId);
 
   // JVM_STDIN=<file>: standard input, read from that file (then end of file).
   const stdinBytes = process.env.JVM_STDIN ? fs.readFileSync(process.env.JVM_STDIN) : null;
@@ -305,12 +349,32 @@ async function main() {
       };
       poll();
     });
+    // SNAP_GC=1: before parking, ask the JVM to collect and zero its free heap (MotuSnapGc, started with
+    // -Dmotu.snapgc=true), through a file in its /tmp; both files are gone again before the snapshot.
+    const collectBeforeSnapshot = () => new Promise((resolve, reject) => {
+      const FS = Module.FS, ask = "/tmp/motu-snapgc", done = ask + ".done", t = performance.now();
+      FS.writeFile(ask, "");
+      const poll = () => {
+        if (FS.analyzePath(done).exists) {
+          const answer = new TextDecoder().decode(FS.readFile(done)).trim();
+          FS.unlink(ask); FS.unlink(done);
+          if (answer.startsWith("error")) return reject(new Error(`snapshot GC: ${answer}`));
+          const [zeroed, javaMs, ...pools] = answer.split(" ");
+          console.error(`[jvm-node] collected before the snapshot: ${(zeroed / 1048576).toFixed(0)} MB of free heap zeroed, ${javaMs} ms in Java, ${(performance.now() - t).toFixed(0)} ms in all; pools used/committed:${pools.map((x) => " " + x).join("")}`);
+          return resolve();
+        }
+        if (performance.now() - t > 120000) return reject(new Error("snapshot GC: no answer after 120 s (is -Dmotu.snapgc=true set?)"));
+        setTimeout(poll, 20);
+      };
+      poll();
+    });
     const next = async () => {
       while (at < script.length) {
         const line = script[at++];
         if (line.startsWith("!snapshot")) {
+          if (process.env.SNAP_GC === "1") await collectBeforeSnapshot();
           const parkMs = await takeSnapshot();
-          const r = writeSnapshot(file, Module.wasmMemory, captureJsState(Module));
+          const r = writeSnapshot(file, Module.wasmMemory, captureJsState(Module), siteId);
           console.error(`[jvm-node] snapshot at ${ms()} ms: ${Module.snapCounts().parked} threads parked in ${parkMs.toFixed(0)} ms; memory ${(r.bytes / 1048576).toFixed(0)} MB, stored ${(r.stored / 1048576).toFixed(1)} MB, written in ${r.ms.toFixed(0)} ms`);
           // SNAP_CONTINUE=<script>: resume the same workers in place and go on with that script.
           if (!process.env.SNAP_CONTINUE) process.exit(0);
@@ -342,7 +406,7 @@ async function main() {
 
   if (mode === "snapshot") {
     Module.onSnapshot = () => {
-      const r = writeSnapshot(file, Module.wasmMemory, captureJsState(Module));
+      const r = writeSnapshot(file, Module.wasmMemory, captureJsState(Module), siteId);
       console.error(`[jvm-node] snapshot at ${ms()} ms: memory ${(r.bytes / 1048576).toFixed(0)} MB, stored ${(r.stored / 1048576).toFixed(1)} MB, written in ${r.ms.toFixed(0)} ms (scan ${r.scanMs.toFixed(0)} ms)`);
       if (process.env.SNAP_VERIFY) verifySnapshot(file, Module.wasmMemory);
       if (process.env.SNAP_CONTINUE) setTimeout(() => Module.snapContinue(), Number(process.env.SNAP_CONTINUE_DELAY_MS || 0));
