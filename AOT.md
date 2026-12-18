@@ -572,3 +572,20 @@ CheerpJ's last pass gets down to 7.5–7.7 ms; its trend is checked over
 - Frames are unchanged by the fix: every draw and recompose frame's PNG
   hash from `snap-q` equals `snap-k`'s (`9ab9cc2e…` draw, `87c5db90…`
   recompose).
+
+**The remaining barriers (allocation and others) are not worth
+loosening.**
+- Standalone `OrderAccess` barriers (`storestore` on every allocation,
+  `loadload`, `acquire()`, `release()`) are still `atomic.fence`, an
+  `mfence` on x86.
+- Experiment `snap-r`: those light barriers as compiler barriers only,
+  which is HotSpot's x86 choice. Correct on x86 hosts, NOT on ARM hosts
+  (Chrome on Apple silicon).
+- Node, alternating with `snap-q`, 3 rounds, load about 3: last draw
+  passes 6.8–7.2 against 6.9–7.3 ms, i.e. 0.1–0.3 ms (2–4%), about the
+  noise.
+- AotTest bench: equal (899/889, 991/988 ms).
+- A safe version would need a host-architecture switch, and the page
+  cannot reliably learn the CPU architecture. Reverted: wasm keeps
+  fences for the standalone barriers. The acquire loads and release
+  stores (step 5) were the barriers that cost.
