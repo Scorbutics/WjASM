@@ -14,10 +14,20 @@ How should those libraries run there?
   This is how AOSP's own graphics natives already run (`aosp/`).
 - **B. Translate the arm64 binary at run time:** use the engine of **unkernel** (npm `unkernel`), which
   already runs arm64 Linux, and therefore arm64 `.so` files, in WebAssembly.
+- **C. Translate the arm64 binary to wasm, without a kernel** (added 2026-12-19, after the first
+  results): lift the `.so`'s machine code to wasm, ahead of time or at load, and run it inside
+  `java.wasm`'s own memory and threads. Its system-library calls (libc, liblog, libandroid, GLES…) and
+  its `JNIEnv` go to WjASM's implementations through ABI thunks, as Box64 does for x86 programs on arm64.
+  Nothing else is emulated: no kernel, no second machine. This is the option for libraries that must
+  load without their source, proprietary ones included.
 
-Answer with measurements: which one should WjASM favour, and is the other worth keeping as a fallback?
-The current leaning is A first, with B kept for libraries that have no source. Your numbers decide; do
+Answer with measurements: which one should WjASM favour, and are the others worth keeping as a
+fallback? The current leaning is A when there is source, C when there is none. Your numbers decide; do
 not argue from the leaning.
+
+B was measured first and rejected (`docs/native-libs-results.md`): a second machine, a GPL kernel, 26×
+slower floats, and no shared pointers. That result says nothing about C, which shares the JVM's memory
+and needs no kernel.
 
 ## What already exists
 
@@ -131,6 +141,48 @@ Paths:
    - snapshot and restore: does a library loaded before the snapshot still work after restore, and what
      does it cost?
 5. **Effort and licences** for each path: per library, per app, and what must be shipped.
+6. **Translation, for C.** Base it on an existing open-source translator (candidates below) and find out:
+   - **Shared objects:** the candidates translate static executables. A `.so` needs:
+     - its functions found without a symbol table: `.dynsym`, call targets, and the `R_*_RELATIVE`
+       targets (a `JNINativeMethod` table's `fnPtr`s are relocations);
+     - its relocations applied;
+     - its imports bound to thunks.
+   - **Memory:** load the `.so`'s segments into `java.wasm`'s memory, with the guest address equal to the
+     wasm address (high 32 bits zero). Then a `jobject`, a `JNIEnv*` or a pixel pointer means the same on
+     both sides, and a guest memory access is a plain wasm load. Find what breaks.
+   - **The ABI boundary:**
+     - **struct layouts:** a 64-bit pointer field in a guest struct is 4 bytes in WjASM's, so each
+       thunked API that passes structs needs a layout conversion;
+     - **`JNIEnv`:** the guest needs a function table in its own layout (8-byte entries) whose entries
+       reach the real one;
+     - **libc:** decide between translating bionic's `libc.so` with the library (faithful, and only
+       system calls cross) and thunking libc to Emscripten's musl (faster, but every `FILE`, `stat` and
+       `pthread` type crosses).
+   - **Threads:** one guest CPU state per Java thread that calls in (`tpidr_el0`, the stack), and
+     `pthread_create` from the library thunked to a WjASM thread.
+   - **Floating point:** arm64 `fmadd` is fused; scalar wasm has no fma. Measure correctness against the
+     shipped arm64 binary's own results (the spike's checksums), and the cost.
+   - **Snapshots:** the translated code is a fixed wasm module (link it like A, or load it, with A's
+     `dlopen` problem). Its guest state must live in linear memory, and Asyncify must instrument it
+     wherever it can call back into Java.
+   - **Speed:** the same workloads as A and B, on the same libraries.
+
+### Candidates for C (surveyed 2026-12-19)
+
+| Project | Licence | What it does | Fit for C |
+| :-- | :-- | :-- | :-- |
+| [elfconv](https://github.com/yomaytk/elfconv) (NTT Labs; Apache-2.0, 451 stars, last push 2026-10) | Apache-2.0 | AOT: AArch64 ELF → LLVM IR (a modified [remill](https://github.com/lifting-bits/remill)) → wasm with Emscripten. Its README puts the output at 78–96% of the speed of the same program built from source with Emscripten. | **The base to start from.** Static executables only, no threads (`clone` unimplemented), guest memory in its own arena (`TranslateVMA`: arena + offset, which can be set to identity), indirect branches through a runtime address → function table. Permissive licence, so it can sit in `java.wasm` next to a proprietary library. |
+| [remill](https://github.com/lifting-bits/remill) (Trail of Bits) | Apache-2.0 | The lifter elfconv uses: AArch64 and x86-64 machine code → LLVM bitcode | The layer below elfconv. Use it directly only if elfconv's runtime gets in the way. |
+| [a64port](https://github.com/erhan-/a64port) | GPL-2.0 | AOT: AArch64 ELF → portable C, plus a runtime with threads, signals and dynamic linking (runs the guest's own `ld.so`); checked against qemu-aarch64 with SQLite, Lua and zlib | Covers the most ground: dynamic linking, threads, TLS, atomics. But it is GPL-2.0 and has one maintainer. A design reference, not a dependency. |
+| [gex](https://github.com/HeyPuter/gex) / [gex-warp](https://github.com/MercuryWorkshop/gex-warp) | AGPL-3.0 | arm64/x86 → wasm (JIT or AOT) on a Linux kernel ABI written in Rust; dynamic ELF, threads | AGPL and a whole kernel ABI: B's shape again. Reference only. |
+| [QEMU's wasm TCG backend](https://patchew.org/QEMU/cover.1769407033.git.ktokunaga.mail@gmail.com) (patches, v4 in 2026) | GPL-2.0 | A run-time JIT to wasm; needs wasm64 | GPL, needs wasm64 (WjASM is wasm32), a JIT (per-worker code), no user mode in a browser yet. No. |
+| [unicorn.js](https://alexaltea.github.io/unicorn.js) | GPL-2.0 | Unicorn (QEMU's CPU) built with Emscripten, interpreted | GPL, old, an interpreter. No. |
+| [elfwasm](https://github.com/mgkvibez/elfwasm) | MIT | User-mode ELF → wasm, x86-64 integer subset first | Too early (Stage 2). Watch it. |
+| [Box64](https://github.com/ptitSeb/box64) | MIT | x86-64 → arm64 with "wrapped" native libraries | The opposite direction, but the model for C's thunks: guest code translated, system libraries replaced by host ones through per-API wrappers. |
+
+Licences matter for C more than for A: the translator's runtime ends up in the same `java.wasm` as the
+JDK (GPL-2.0 with the Classpath exception), AOSP (Apache-2.0) and possibly a proprietary library. GPL
+or AGPL runtimes (a64port, gex, QEMU, Unicorn) are therefore references, not dependencies.
 
 ## Rules
 
@@ -151,12 +203,12 @@ Paths:
 - **Commits:** only when the user asks. End commit messages with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - **Private information:** the user's personal details never go to an external service.
-- **No run-time CPU emulation for the whole app:** B is about one native library only. If the numbers
-  show it only works by emulating much more than the library, report that, and stop.
+- **No run-time CPU emulation for the whole app:** B and C are about native libraries only. If the
+  numbers show one only works by emulating much more than the library, report that, and stop.
 
 ## What to hand back
 
 A write-up in this repository (`docs/native-libs-results.md`) containing:
-- a table with A and B side by side, for each library you got through;
+- a table with A, B and C side by side, for each library you got through;
 - what blocked you where you stopped;
-- a recommendation: what WjASM should do by default, and when (if ever) to fall back to the other.
+- a recommendation: what WjASM should do by default, and when (if ever) to fall back to the others.
