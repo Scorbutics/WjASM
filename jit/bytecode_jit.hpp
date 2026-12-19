@@ -7,7 +7,8 @@
 //               at locals - 4(n + 1)
 //   stack_base  the expression stack's base: the entry at word depth w at stack_base - 4(w + 1), a long or
 //               double at depth w in the 8 bytes at stack_base - 4(w + 2)
-//   async       the thread's Asyncify state, as snap.js keeps it: 0, 1 unwinding, 2 rewinding
+//   async       the thread's Asyncify state, as snap.js keeps it: 0, 1 unwinding, 2 rewinding; the word
+//               after it is set when compiled code unwinds (the thread parks with compiled frames)
 // The result: an int (sign-extended), a float's or double's bits, a long, an oop, or 0 for void. 0 too
 // when the code returns with an exception pending, or after a bail-out (the interpreter has finished the
 // method then): the caller tells those apart.
@@ -43,12 +44,16 @@ struct Layout {
   int base_b = 12, base_c = 12, base_s = 12, base_i = 12, base_j = 16, base_f = 12, base_d = 16, base_a = 12;
   int klass = 4;  // oopDesc::klass_offset_in_bytes(); -1: no inline bastore (the helper masks booleans)
   uint32_t bool_array_klass = 0;
-  // the JitFrame's resume fields (jit_zero.cpp): which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail),
-  // the bci and the top of stack the interpreter resumes with
+  // the JitFrame's resume fields (jit_zero.cpp): the site that unwound (an index into Translated::sites)
+  // and the bci of the exception being dispatched (for a handler lookup)
   int resume_kind = 28, resume_bci = 32, resume_tos = 36;
 };
 
 struct Handler { int start, end, handler; };
+
+// A call that may unwind: which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail), the bci the interpreter
+// resumes at (-1: the exception's, in the frame), and its top of stack, in words below stack_base.
+struct Site { int kind, bci, tos_words; };
 
 struct MethodIn {
   const uint8_t* code = nullptr;  // as javac wrote it: Java opcodes (operands may be the rewriter's)
@@ -72,6 +77,7 @@ struct MethodIn {
   uint32_t bail = 0;     // (frame, bci, tos) -> (): the interpreter finishes the method from bci
   uint32_t fmod = 0;     // (f64, f64) -> f64
   uint32_t resume = 0;   // (frame, the helper's result) -> (): the interpreter finishes the method (rewound)
+  uint32_t site_kind = 0;  // (frame) -> i32: the kind of the site that unwound (from the method's table)
 };
 
 struct Translated {
@@ -81,6 +87,7 @@ struct Translated {
   std::vector<ValType> locals;  // beyond the parameters
   Bytes body;                   // ends with `end`
   int monitors = 0;             // monitor slots the entry must add (one per monitorenter)
+  std::vector<Site> sites;      // the calls that may unwind, by index
 };
 
 Translated translate(const MethodIn& m);

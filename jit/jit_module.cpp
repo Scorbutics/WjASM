@@ -6,7 +6,8 @@
 
 using namespace wjit;
 
-extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* monitors, char* why, int why_size) {
+extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* monitors, int** sites, int* site_count,
+                                        char* why, int why_size) {
   Module mod;
   MethodIn m;
   m.code = w->code;
@@ -32,6 +33,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   m.bail = mod.import_func("env", "jit_bail", FuncType{{I32, I32, I32}, {}});
   m.fmod = mod.import_func("env", "jit_fmod", FuncType{{F64, F64}, {F64}});
   m.resume = mod.import_func("env", "jit_resume", FuncType{{I32, I32}, {}});
+  m.site_kind = mod.import_func("env", "jit_site_kind", FuncType{{I32}, {I32}});
   mod.import_memory("env", "memory", 1, 65536, true);
   Translated t = translate(m);
   if (!t.ok) {
@@ -45,5 +47,10 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   memcpy(out, bytes.data(), bytes.size());
   *len = (int) bytes.size();
   *monitors = t.monitors;
+  *site_count = (int) t.sites.size();
+  *sites = (int*) malloc(3 * sizeof(int) * (t.sites.size() + 1));
+  for (size_t i = 0; i < t.sites.size(); i++) {
+    (*sites)[3 * i] = t.sites[i].kind; (*sites)[3 * i + 1] = t.sites[i].bci; (*sites)[3 * i + 2] = t.sites[i].tos_words;
+  }
   return out;
 }

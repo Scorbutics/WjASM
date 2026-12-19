@@ -126,10 +126,12 @@ int main(int argc, char** argv) {
             m.array_length = 8; m.base_b = m.base_c = m.base_s = m.base_i = m.base_f = m.base_a = 12; m.base_j = m.base_d = 16;
             m.klass = 4; m.bool_array_klass = 0x1234;
             m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
-            int mlen = 0, monitors = 0;
+            int mlen = 0, monitors = 0, nsites = 0;
+            int* sites = nullptr;
             char why[300];
             all++;
-            uint8_t* w = wjit_compile_module(&m, &mlen, &monitors, why, sizeof why);
+            uint8_t* w = wjit_compile_module(&m, &mlen, &monitors, &sites, &nsites, why, sizeof why);
+            free(sites);
             if (w) {
               ok++;
               bytes += mlen;

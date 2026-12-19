@@ -33,11 +33,15 @@ int jit_table_size();
 
 // The frame the compiled code gets: the AOT tier's, whether the interpreter finished the method, and
 // what to resume with when Asyncify unwound the code (bytecode_jit.hpp, SNAPSHOTS).
-struct JitFrame { AotFrame f; int bailed; int resume_kind; int resume_bci; intptr_t* resume_tos; };
+struct JitFrame { AotFrame f; int bailed; int resume_site; int resume_exc_bci; int unused; };
+struct JitEntry;
+static const int* jit_sites_of(Method* m);
 
-// This thread's Asyncify state, written by snap.js (0, 1 unwinding, 2 rewinding).
-static THREAD_LOCAL int jit_async = 0;
-extern "C" EMSCRIPTEN_KEEPALIVE int* jit_async_addr() { return &jit_async; }
+// This thread's Asyncify state, written by snap.js (0, 1 unwinding, 2 rewinding), and whether compiled
+// code unwound on it (it parked with compiled frames: they must be in its table before it rewinds).
+struct JitAsync { int state; int parked; };
+static THREAD_LOCAL JitAsync jit_async = {0, 0};
+extern "C" EMSCRIPTEN_KEEPALIVE int* jit_async_addr() { return &jit_async.state; }
 
 // ---------------------------------------------------------------------------------------------
 // What the compiled code imports (env.jit_*): exported by name. tos: the frame's next free stack word,
@@ -92,15 +96,24 @@ static void jit_interpret(JitFrame* jf, int bci, intptr_t* tos, bool after) {
 
 // Rewound into compiled code: the helper it had called is done (r: its result); the rest is the
 // interpreter's.
+// The site that unwound (bytecode_jit.hpp's Site): its kind, for the code being rewound (a leaf: safe
+// to call while Asyncify rewinds).
+extern "C" EMSCRIPTEN_KEEPALIVE int jit_site_kind(AotFrame* f) {
+  return jit_sites_of(f->method)[3 * ((JitFrame*) f)->resume_site];
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_resume(AotFrame* f, int r) {
   JitFrame* jf = (JitFrame*) f;
-  switch (jf->resume_kind) {
+  const int* site = jit_sites_of(f->method) + 3 * jf->resume_site;
+  int bci = site[1] < 0 ? jf->resume_exc_bci : site[1];
+  intptr_t* tos = f->istate->stack_base() - site[2];
+  switch (site[0]) {
     case 1:  // op: done (1), threw (0), or a monitorenter with no free slot (2: run it again)
-      if (r == 2) jit_interpret(jf, jf->resume_bci, jf->resume_tos - 1, false);
-      else jit_interpret(jf, jf->resume_bci, jf->resume_tos, true);
+      if (r == 2) jit_interpret(jf, bci, tos - 1, false);
+      else jit_interpret(jf, bci, tos, true);
       break;
-    case 2: jit_interpret(jf, jf->resume_bci, jf->resume_tos, false); break;  // poll: at the branch's target
-    case 3: jit_interpret(jf, jf->resume_bci, jf->resume_tos, false); break;  // throw: pending
+    case 2: jit_interpret(jf, bci, tos, false); break;  // poll: at the branch's target
+    case 3: jit_interpret(jf, bci, tos, false); break;  // throw: pending
     case 4:  // handler: found (r, the exception on the stack) or not (pending, the caller's)
       if (r >= 0) jit_interpret(jf, r, f->istate->stack(), false);
       break;
@@ -304,11 +317,13 @@ static inline void jit_catch_up() {
 }
 
 // A thread of a restored snapshot, before snap.js rewinds it: its table holds what this JS instance
-// instantiated (nothing, in a new process), whatever jit_seen in memory says.
+// instantiated (nothing, in a new process), whatever jit_seen in memory says. A thread with compiled
+// frames needs them now; the others catch up when they next enter compiled code (jit_entry).
 extern "C" int jit_instance_seen();
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_restore_thread() {
   jit_seen = jit_instance_seen();
-  jit_catch_up();
+  if (jit_async.parked) jit_catch_up();
+  jit_async.parked = 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -316,18 +331,20 @@ extern "C" EMSCRIPTEN_KEEPALIVE void jit_restore_thread() {
 // second argument), the compiled function's table index, its result kind and its monitor slots.
 
 typedef jlong (*JitFn)(AotFrame* frame, intptr_t* locals, volatile uintptr_t* polling_word, intptr_t* stack_base, int* async);
-struct JitEntry { ZeroEntry zero; JitFn fn; char ret; int monitors; };
+struct JitEntry { ZeroEntry zero; JitFn fn; char ret; int monitors; int* sites; };
+
+static const int* jit_sites_of(Method* m) { return ((JitEntry*) m->from_interpreted_entry())->sites; }
 
 static int jit_entry(Method* m, intptr_t base, JavaThread* thread) {
   jit_catch_up();
   JitEntry* e = (JitEntry*) base;
   JitFrame jf;
   jf.bailed = 0;
-  jf.resume_kind = 0;
+  jf.resume_site = 0;
   AotFrame& f = jf.f;
   if (!aot_enter(f, m, thread)) return 0;
   if (e->monitors > 0 && !aot_add_monitors(f, e->monitors)) return aot_return_exception(f);
-  jlong r = e->fn(&f, f.locals, &thread->poll_data()->_polling_word, f.istate->stack_base(), &jit_async);
+  jlong r = e->fn(&f, f.locals, &thread->poll_data()->_polling_word, f.istate->stack_base(), &jit_async.state);
   if (jf.bailed) return 0;  // the interpreter finished the method
   if (thread->has_pending_exception()) return aot_return_exception(f);
   switch (e->ret) {
@@ -487,12 +504,13 @@ static address jit_compile(Method* m) {
   Klass* bool_array = Universe::boolArrayKlass();
   w.klass = UseCompactObjectHeaders || bool_array == nullptr ? -1 : oopDesc::klass_offset_in_bytes();
   w.bool_array_klass = (uint32_t) (uintptr_t) bool_array;
-  w.resume_kind = (int) offset_of(JitFrame, resume_kind);
-  w.resume_bci = (int) offset_of(JitFrame, resume_bci);
-  w.resume_tos = (int) offset_of(JitFrame, resume_tos);
+  w.resume_kind = (int) offset_of(JitFrame, resume_site);
+  w.resume_bci = (int) offset_of(JitFrame, resume_exc_bci);
+  w.resume_tos = (int) offset_of(JitFrame, unused);
   char why[300];
-  int module_len = 0, monitors = 0;
-  uint8_t* module = wjit_compile_module(&w, &module_len, &monitors, why, sizeof why);
+  int module_len = 0, monitors = 0, site_count = 0;
+  int* sites = nullptr;
+  uint8_t* module = wjit_compile_module(&w, &module_len, &monitors, &sites, &site_count, why, sizeof why);
   if (module == nullptr) {
     if (jit_log) fprintf(stderr, "[jit] left %s.%s%s: %s\n", holder, m->name()->as_C_string(), sig, why);
     return nullptr;
@@ -501,13 +519,14 @@ static address jit_compile(Method* m) {
   pthread_mutex_lock(&jit_lock);
   if (jit_batches == nullptr) jit_batches = (JitBatch*) calloc(jit_max_batches, sizeof(JitBatch));
   int n = jit_published;
-  if (n >= jit_max_batches) { pthread_mutex_unlock(&jit_lock); free(module); return nullptr; }
+  if (n >= jit_max_batches) { pthread_mutex_unlock(&jit_lock); free(module); free(sites); return nullptr; }
   jit_catch_up();
   int index = jit_table_size();
   if (!jit_instantiate(module, module_len, index)) {
     pthread_mutex_unlock(&jit_lock);
     fprintf(stderr, "[jit] could not instantiate %s.%s%s\n", holder, m->name()->as_C_string(), sig);
     free(module);
+    free(sites);
     return nullptr;
   }
   jit_batches[n] = { module, module_len, index };
@@ -521,6 +540,7 @@ static address jit_compile(Method* m) {
   const char* r = strchr(sig, ')') + 1;
   e->ret = *r == 'L' || *r == '[' ? 'A' : *r == 'Z' || *r == 'B' || *r == 'C' || *r == 'S' ? 'I' : *r;
   e->monitors = monitors;
+  e->sites = sites;
   jit_compiled++;
   if (jit_log) fprintf(stderr, "[jit] compiled %s.%s%s: %d bytes of wasm, table index %d\n", holder, m->name()->as_C_string(), sig, module_len, index);
   return (address) e;

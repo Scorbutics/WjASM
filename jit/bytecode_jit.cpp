@@ -1,5 +1,6 @@
 // See bytecode_jit.hpp.
 #include "bytecode_jit.hpp"
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <set>
@@ -131,6 +132,7 @@ class Translator {
     t.locals = locals_;
     t.body = body_;
     t.monitors = monitors_;
+    t.sites = sites_;
     return t;
   }
 
@@ -422,7 +424,12 @@ class Translator {
   void open_if() { u8(op::if_); u8(op::void_); nest_++; }
   void close() { u8(op::end); nest_--; }
   void to_block(int b) { i32c(b); set(pc_); u8(op::br); body_.u32((uint32_t) (blocks_ - 1 - cur_ + nest_)); }
-  void exc(int bci) { i32c(bci); set(exc_bci_); to_block(exc_block_); }
+  void exc(int bci) {
+    // A method with handlers writes its locals to the frame here: the lookup (jit_handler) may unwind,
+    // and the exception block does not know which site's locals are live.
+    if (!m_.handlers.empty() && locals_now_ != nullptr) spill_locals(*locals_now_);
+    i32c(bci); set(exc_bci_); to_block(exc_block_);
+  }
   // A safepoint poll (back-edges): the polling word read relaxed, as aot_poll_armed; the helper does the rest.
   void poll(int bci, int target, const std::vector<char>& s) {
     get(P_POLL); mem(op::i32_load, 2, 0); i32c((int32_t) m_.poll_bit); u8(op::i32_and);
@@ -455,16 +462,34 @@ class Translator {
   const std::vector<char>* locals_now_ = nullptr;
   void unwound(int kind, int bci, const std::vector<char>& locals, const std::vector<char>& s, size_t n,
                const std::vector<char>& t, bool bci_in_local = false) {
+    // The site: an index into the method's site table (its bci and top of stack: jit_resume's); the
+    // spill, shared by every site with the same kinds, is emitted once after the loop.
+    int site = (int) sites_.size();
+    sites_.push_back({kind, bci_in_local ? -1 : bci, words(t, t.size()) + 1});
     get(P_ASYNC); mem(op::i32_load, 2, 0);
     open_if();
-    spill_locals(locals);
-    for (size_t x = 0; x < n && x < s.size(); x++) if (s[x] != 'A') { addr_stack(s, (int) x); get(slot((int) x, s[x])); mem(store_op(s[x]), 2, 0); }
-    get(P_FRAME); i32c(kind); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_kind);
-    get(P_FRAME); if (bci_in_local) get(exc_bci_); else i32c(bci); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_bci);
-    get(P_FRAME); tos(t); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_tos);
-    i64c(0); u8(op::return_);
+    std::string key;
+    for (char k : locals) key += k == 'A' ? 'T' : k;
+    key += '|';
+    for (size_t x = 0; x < n && x < s.size(); x++) key += s[x];
+    auto it = spill_of_.find(key);
+    int id;
+    if (it != spill_of_.end()) id = it->second;
+    else {
+      id = (int) spills_.size();
+      spill_of_[key] = id;
+      spills_.push_back({locals, std::vector<char>(s.begin(), s.begin() + (long) std::min(n, s.size()))});
+    }
+    site_spill_.push_back(id);
+    i32c(site); set(spill_id_);
+    u8(op::br); body_.u32((uint32_t) (blocks_ - cur_ + nest_));  // out of the loop, to the spills
     close();
   }
+  std::map<std::string, int> spill_of_;
+  std::vector<std::pair<std::vector<char>, std::vector<char>>> spills_;  // (locals, stack) to write
+  uint32_t spill_id_ = 0;  // the site, while unwinding
+  std::vector<Site> sites_;
+  std::vector<int> site_spill_;
   void spill_locals(const std::vector<char>& locals) {
     for (size_t n = 0; n < locals.size(); n++) {
       char k = locals[n];
@@ -478,7 +503,7 @@ class Translator {
     get(P_ASYNC); mem(op::i32_load, 2, 0); i32c(2); u8(op::i32_eq);
     open_if();
     i32c(0); set(r_);
-    get(P_FRAME); mem(op::i32_load, 2, (uint32_t) m_.layout.resume_kind); set(ti_);
+    get(P_FRAME); call(m_.site_kind); set(ti_);
     auto when = [&](int kind) { get(ti_); i32c(kind); u8(op::i32_eq); open_if(); };
     when(R_OP); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close();
     when(R_POLL); get(P_FRAME); i32c(0); i32c(0); call(m_.poll); set(r_); close();
@@ -537,7 +562,9 @@ class Translator {
       if (k != 'A') { addr_local(n, k); mem(load_op(k), 2, 0); set(local(n, k)); }
       n += size_of(k);
     }
-    // loop { block_{n-1} { ... block_0 { br_table pc } code_0 } ... code_{n-1} }
+    // block $spill { loop { block_{n-1} { ... block_0 { br_table pc } code_0 } ... code_{n-1} } } spills
+    spill_id_ = new_local(I32);
+    u8(op::block); u8(op::void_);
     u8(op::loop); u8(op::void_);
     for (int k = 0; k < blocks_; k++) { u8(op::block); u8(op::void_); }
     get(pc_);
@@ -560,6 +587,27 @@ class Translator {
     exceptions();
     u8(op::end);  // loop
     u8(op::unreachable);
+    u8(op::end);  // block $spill: unwinding, spill_id says what to write
+    int m = (int) spills_.size();
+    for (int k = 0; k < m; k++) { u8(op::block); u8(op::void_); }
+    if (m > 0) {
+      get(P_ASYNC); i32c(1); mem(op::i32_store, 2, 4);  // this thread parks with compiled frames
+      get(P_FRAME); get(spill_id_); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_kind);
+      get(P_FRAME); get(exc_bci_); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_bci);
+      get(spill_id_);
+      u8(op::br_table);
+      body_.u32((uint32_t) site_spill_.size());
+      for (int k : site_spill_) body_.u32((uint32_t) k);
+      body_.u32((uint32_t) (m - 1));
+    }
+    for (int k = 0; k < m; k++) {
+      u8(op::end);
+      spill_locals(spills_[k].first);
+      const std::vector<char>& st = spills_[k].second;
+      for (size_t x = 0; x < st.size(); x++) if (st[x] != 'A') { addr_stack(st, (int) x); get(slot((int) x, st[x])); mem(store_op(st[x]), 2, 0); }
+      i64c(0); u8(op::return_);
+    }
+    u8(op::unreachable);
     u8(op::end);  // function
     return true;
   }
@@ -570,18 +618,7 @@ class Translator {
     for (const Handler& h : m_.handlers) if (block_of_.count(h.handler)) hs.insert(h.handler);
     if (hs.empty()) { i64c(0); u8(op::return_); return; }
     get(P_FRAME); get(exc_bci_); call(m_.handler); set(r_);
-    // Unwinding in the lookup: the handlers' locals, where they agree (a slot some handler reads as a
-    // reference is left alone: references are in the frame already).
-    std::vector<char> merged(m_.max_locals, 0);
-    for (int h : hs) {
-      const std::vector<char>& l = pre_.at(h).locals;
-      for (size_t n = 0; n < l.size(); n++) {
-        if (l[n] == 'T') continue;
-        merged[n] = merged[n] == 0 || merged[n] == l[n] ? l[n] : 'A';
-      }
-    }
-    for (char& k : merged) if (k == 0) k = 'T';
-    unwound(R_HANDLER, 0, merged, {}, 0, {}, true);
+    unwound(R_HANDLER, 0, {}, {}, 0, {}, true);  // the locals are in the frame already (exc)
     get(r_); i32c(0); u8(op::i32_lt_s); open_if(); i64c(0); u8(op::return_); close();
     for (int h : hs) { get(r_); i32c(h); u8(op::i32_eq); open_if(); to_block(block_of_.at(h)); close(); }
     u8(op::unreachable);

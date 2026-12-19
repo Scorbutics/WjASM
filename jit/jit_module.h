@@ -25,9 +25,11 @@ typedef struct {
   int resume_kind, resume_bci, resume_tos;  // offsets in the JitFrame
 } WjitMethod;
 
-// A module importing env.memory and env.jit_{poll,op,throw,handler,bail,fmod,resume}, exporting "f". Its bytes
-// (malloc'd) and their length, the monitor slots its entry must add; nullptr and why when it is not one.
-uint8_t* wjit_compile_module(const WjitMethod* m, int* len, int* monitors, char* why, int why_size);
+// A module importing env.memory and env.jit_{poll,op,throw,handler,bail,fmod,resume,site_kind}, exporting
+// "f". Its bytes (malloc'd) and their length, the monitor slots its entry must add, and its sites (malloc'd
+// (kind, bci, tos_words) triples: bytecode_jit.hpp's Site); nullptr and why when it is not one.
+uint8_t* wjit_compile_module(const WjitMethod* m, int* len, int* monitors, int** sites, int* site_count, char* why,
+                             int why_size);
 
 #ifdef __cplusplus
 }

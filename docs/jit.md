@@ -19,10 +19,22 @@ Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/sn
   the JIT against 242 s on `snap-r` (boot 79 s against 148 s). Replaying the 445-answer lagoon session
   from each snapshot takes 44.6 s against 47.3 s. `snap-r`'s AOT list was profiled on that same
   session, so the JIT matches a per-app AOT build without one, and beats it slightly. `sumTo`: 30x.
-- **Limits**: a snapshot taken while a thread is inside the handler lookup (`jit_handler`) may
-  restore locals wrongly when two handlers use one slot with different types. Each unwind check
-  writes its own spill code, which doubles the code size. Every thread re-instantiates the modules
-  on restore (`ready` 665 ms against 239 ms).
+- **Browser** (Chrome, a quiet machine, dragging the expense list): the JIT lagoon and the `snap-r`
+  one are alike: 14 ms against 12 ms per answer, 7 ms of drawing, frames as fast as the pointer
+  moves (one every 47 against 44 ms). Drawing is 15% of a frame: GPU drawing is not worth it.
+- **Snapshot details**: a method with exception handlers writes its locals to the frame where it
+  throws, so the handler lookup may park too. Each call that may park costs about 15 bytes (its site
+  index; the spill code is shared, and jit_resume reads the site's bci and top of stack from the
+  method's table). After a restore, only the threads that parked inside compiled code instantiate
+  the modules before they rewind; the others do so when they next enter compiled code.
+
+## Next (not started)
+
+- **On-stack replacement**: a method already running (a long loop entered once) stays interpreted.
+- **Calls between compiled methods**: every call goes through `jit_op` and the interpreter's
+  `invoke_method`. A direct call when the callee is compiled, as the AOT tier's `aot_invoke_k` does,
+  is the biggest remaining gain.
+- **Fields inline** when their entry is resolved at compile time (with the policy, it mostly is).
 
 ## Why
 
