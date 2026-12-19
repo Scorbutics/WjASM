@@ -11,7 +11,7 @@ Prints, for a rebased .so and the function list funcs.py made of it:
   reentry ADDR    one of them
   restore FUNC    a function that loads all registers and returns to another address
                   (libunwind's __libunwind_Registers_arm64_jumpto)
-  switch FUNC     a function that loads SP from memory: a coroutine's change of stack, which wasm code cannot do;
+  switch FUNC     a function that loads SP from memory: a coroutine's change of stack (rt/fibers.inc);
                   the runtime stops the program if it returns with another SP than it was entered with
 usage: eh.py lib.so lib.funcs
 """
@@ -213,5 +213,5 @@ if __name__ == "__main__":
         print("restore %#x" % f)
     for f in r["switch"]:
         print("switch %#x" % f)
-        print("eh.py: %#x may change to another stack (coroutines): the program stops if it does" % f, file=sys.stderr)
+        print("eh.py: %#x changes to another stack (coroutines): needs JSPI" % f, file=sys.stderr)
     sys.exit(1 if r["split"] else 0)

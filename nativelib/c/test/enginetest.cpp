@@ -2,6 +2,7 @@
 // called through what it exports. Every line compares with an answer known from elsewhere (FIPS and RFC test vectors,
 // the host's own computation, Ruby's definition). Built and run by engine.sh.
 #include <emscripten.h>
+#include <emscripten/heap.h>
 
 #include <cmath>
 #include <cstdio>
@@ -95,7 +96,7 @@ static std::string ruby(const std::string &code) {
   }
   return (const char *) (uintptr_t) call("rb_string_value_cstr", {P(&v)});
 }
-static void ruby_tests(bool fibers) {
+static void ruby_tests() {
   static char a[4][24] = {"ruby", "--disable=gems", "-e", "nil"};
   static uint64_t gargs[] = {P(a[0]), P(a[1]), P(a[2]), P(a[3]), 0};
   static uint64_t argv = P(gargs);
@@ -127,19 +128,45 @@ static void ruby_tests(bool fibers) {
   check("classes", ruby("class Pt; attr_reader :x; def initialize(x) @x = x end; def <=>(o) x <=> o.x end; include Comparable end; "
                         "[Pt.new(3), Pt.new(9), Pt.new(5)].max.x"), "9");
   check("threads", ruby("q = Queue.new; t = Thread.new { 3.times { |i| q << i * i }; :done }; t.value.to_s + 3.times.map { q.pop }.inspect"), "done[0, 1, 4]");
-  if (fibers)  // not supported: the program stops, with a message
-    check("fibers", ruby("f = Fiber.new { 3.times { |i| Fiber.yield i }; :end }; 4.times.map { f.resume }.inspect"), "[0, 1, 2, :end]");
+  // Ruby's own coroutine_transfer, in assembly (rt/fibers.inc).
+  check("fibers", ruby("f = Fiber.new { 3.times { |i| Fiber.yield i }; :end }; 4.times.map { f.resume }.inspect"), "[0, 1, 2, :end]");
+  check("values both ways", ruby("f = Fiber.new { |x| loop { x = Fiber.yield(x * 2) } }; [f.resume(1), f.resume(5), f.resume(21)].inspect"), "[2, 10, 42]");
+  check("Enumerator#next", ruby("e = [3, 1, 2].each; r = []; loop { r << e.next }; r << :stop; r.inspect"), "[3, 1, 2, :stop]");
+  check("endless enumerator", ruby("e = Enumerator.new { |y| a, b = 0, 1; loop { y << a; a, b = b, a + b } }; e.next; e.lazy.select(&:even?).first(8).inspect"),
+        "[0, 2, 8, 34, 144, 610, 2584, 10946]");
+  check("an exception out of a fiber", ruby("require 'fiber'; f = Fiber.new { Fiber.yield 1; raise ArgumentError, 'inside' }; f.resume; begin; f.resume; rescue => e; \"#{e.class} #{e.message} #{f.alive?}\"; end"),
+        "ArgumentError inside false");
+  check("a dead fiber", ruby("f = Fiber.new {}; f.resume; begin; f.resume; rescue FiberError => e; e.class; end"), "FiberError");
+  check("500 fibers at once", ruby("fs = Array.new(500) { |i| Fiber.new { s = 'x' * i; Fiber.yield s.size; GC.start if i == 250; s.size * 2 } }; "
+                                   "[fs.sum(&:resume), fs.reverse.sum(&:resume)].inspect"), "[124750, 249500]");
+  check("20,000 fibers, half left suspended", ruby("n = 0; 20_000.times { |i| f = Fiber.new { Fiber.yield 1; 2 }; n += f.resume; n += f.resume if i.even?; GC.start if i % 500 == 0 }; n"), "40000");
+  printf("     (heap: %u MB)\n", (unsigned) (emscripten_get_heap_size() >> 20));
+  // As PSDK's map events do (024 Interpreter_1.rb, create_fiber): an ensure, a nested call that yields, one step a frame.
+  check("an event interpreter", ruby("class Ev; attr_reader :log; def initialize; @log = []; @f = Fiber.new { begin; instance_exec { 3.times { |i| @log << i; wait(2) } }; ensure; @f = nil; end }; end; "
+                                     "def wait(n) n.times { Fiber.yield(true) } end; def update; @f&.resume; @f ? true : false; end; end; "
+                                     "e = Ev.new; t = 0; t += 1 while e.update; [t, e.log].inspect"), "[6, [0, 1, 2]]");
+  check("fibers in a thread", ruby("3.times.map { |k| Thread.new { f = Fiber.new { 100.times { |i| Fiber.yield i * k; Thread.pass }; 0 }; 101.times.sum { f.resume } } }.map(&:value).inspect"),
+        "[0, 4950, 9900]");
+  check("stack overflow in a fiber", ruby("f = Fiber.new { begin; deep(0); rescue SystemStackError => e; e.class; end }; [f.resume, 1 + 1].inspect"), "[SystemStackError, 2]");
+  check("deep C calls in a fiber", ruby("f = Fiber.new { a = []; 200.times { a = [a] }; b = a.flatten; s = a.inspect; Fiber.yield s.size; [a].hash == [a].hash }; [f.resume, f.resume].inspect"), "[402, true]");
+  check("the thread's own overflow again", ruby("begin; deep(0); rescue SystemStackError => e; e.class; end"), "SystemStackError");
+  double t0 = emscripten_get_now();
+  check("100,000 resumes", ruby("f = Fiber.new { loop { Fiber.yield 1 } }; n = 0; 100_000.times { n += f.resume }; n"), "100000");
+  printf("     (%.1f us each)\n", (emscripten_get_now() - t0) / 100);
   check("ruby_cleanup", std::to_string((int) call("ruby_cleanup", {0})), "0");  // ends its timer thread
 }
 
-int main(int argc, char **argv) {
+int main() {
   ecv_load(&cxx_desc);
   lib = ecv_load(&ecv_rgss_runtime_desc);
   printf("loaded, %s\n", (const char *) (uintptr_t) call("OpenSSL_version", {0}));
   fflush(stdout);
   crypto();
   zlib();
-  ruby_tests(argc > 1 && !strcmp(argv[1], "fibers"));
+  // On a thread the runtime made, as the engine's own are: the first one cannot change stacks.
+  pthread_t t;
+  ecv_thread_create(&t, nullptr, [](void *) -> void * { return ruby_tests(), nullptr; }, nullptr);
+  pthread_join(t, nullptr);
   printf("%d failed\n", failed);
   fflush(stdout);
   emscripten_force_exit(failed != 0);  // _Exit from a worker leaves Node running while others live

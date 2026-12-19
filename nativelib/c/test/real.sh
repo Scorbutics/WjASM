@@ -33,11 +33,11 @@ arm64() { # OUTPUT [FILE]
   em++ -pthread $INC -DPREFIX="$prefix" -O2 -c "$N/test/real_translated.cpp" -o "$T/real-wasm.o"
   em++ -pthread -O1 -o "$T/test.js" "$T"/{test,real}-wasm.o "${objects[@]}" -sENVIRONMENT=node,worker -sEXIT_RUNTIME=1 \
     -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=256MB -sSTACK_SIZE=4MB -sPROXY_TO_PTHREAD -sPTHREAD_POOL_SIZE=6 \
-    -sPRINTF_LONG_DOUBLE=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
+    --js-library "$N/rt/fibers.js" -sPRINTF_LONG_DOUBLE=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
 ) & w=$!
 wait $a; wait $w
 rm -rf "$T/db"
-timeout 900 node "$T/test.js" - "$T/db" "$T/arm64.db" > "$T/wasm.txt"
+timeout 900 node --experimental-wasm-jspi "$T/test.js" - "$T/db" "$T/arm64.db" > "$T/wasm.txt"
 cp "$T/db/exchange.db" "$T/wasm.db"
 arm64 "$T/arm64.txt" "$T/wasm.db"
 if diff "$T/arm64.txt" "$T/wasm.txt"; then echo "identical to arm64 ($(wc -l < "$T/arm64.txt") lines)"; else echo "DIFFERS"; exit 1; fi

@@ -7,6 +7,10 @@
 // guest registers following AAPCS64 and writes its result back (call_host below).
 //
 // Build: -I<elfconv>/backend/remill/include -DECV_BRIDGES=\"bridges.inc\"
+#ifdef __wasm__
+#include <emscripten/stack.h>
+#endif
+
 #include "ecv.h"
 
 #include <algorithm>
@@ -71,6 +75,13 @@ static void die(const char *fmt, ...) {
   abort();
 }
 
+// The host's C stack is not the guest's: it must not run out unnoticed (a coroutine's is small).
+static inline void check_host_stack() {
+#ifdef __wasm__
+  if (__builtin_expect(emscripten_stack_get_free() < 8192, 0)) die("the host's C stack is full");
+#endif
+}
+
 // ---- threads: one State and one guest stack per host thread ----
 
 // A translated function that can be resumed in its middle (ecv_guard), or a call from the host that
@@ -84,6 +95,7 @@ struct Guard {
 #endif
 };
 
+struct Context;  // a parked stack (fibers.inc)
 struct Thread {
   State st;
   uint8_t *stack;
@@ -101,8 +113,12 @@ struct Thread {
   char name[16];                  // prctl(PR_SET_NAME)
   std::string dl_error, dl_shown;
   std::unordered_map<ecv_lib *, void *> tls_blocks;  // each library's thread_local variables, made on first use
+  std::vector<Context *> contexts;  // its stacks, if it has changed stack, and the one it is on
+  Context *context;
 };
 static void run_key_destructors(Thread *);
+static void drop_context(Context *);
+static void drop_contexts(Thread *, uint64_t from, uint64_t to);
 static thread_local Thread *self;
 static std::map<pthread_t, Thread *> threads;  // those that have run guest code
 static std::mutex threads_lock;
@@ -114,6 +130,8 @@ static void thread_exit(void *p) {
     threads.erase(pthread_self());
   }
   for (auto &b : self->tls_blocks) free(b.second);
+  for (Context *c : self->contexts)
+    if (c != self->context) drop_context(c);
   free(self->stack);
   self->~Thread();
   operator delete(self, std::align_val_t(16));
@@ -647,6 +665,7 @@ static void dispatch(uint8_t *arena, State &st, uint64_t addr, ecv_lib *from, bo
 static uint64_t call_guest(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx, const uint64_t *v, int nv,
                            uint64_t *v0, uint64_t x30) {
   Thread *t = thread();
+  check_host_stack();
   State saved;
   memcpy(&saved, &t->st, sizeof(State));  // a nested call (guest -> host -> guest) keeps the outer registers
   State &st = t->st;
@@ -727,6 +746,7 @@ extern "C" void ecv_throw(Guard *to);
 
 extern "C" void ecv_guard(EcvFunc body, uint8_t *arena, State *st, uint64_t pc, ecv_lib *l) {
   Thread *t = thread();
+  check_host_stack();
   Guard g;
   g.prev = t->guards, g.sp = st->gpr.sp.qword, g.host = false;
   t->guards = &g;
@@ -742,14 +762,7 @@ extern "C" void ecv_guard(EcvFunc body, uint8_t *arena, State *st, uint64_t pc, 
   t->guards = g.prev;
 }
 
-// A function that loads SP from memory (nativelib/c/eh.py): a frame of its own, or another coroutine's stack.
-extern "C" void ecv_same_stack(EcvFunc body, uint8_t *arena, State *st, uint64_t pc, ecv_lib *l) {
-  uint64_t sp = st->gpr.sp.qword;
-  body(arena, st, pc, l);
-  if (st->gpr.sp.qword != sp)
-    die("%s+0x%llx changes to another stack (coroutines, fibers): not supported", l ? l->d->name : "?",
-        (unsigned long long) (l ? pc - l->base : pc));
-}
+#include "fibers.inc"
 
 // The registers are loaded: continue at X30, in the frame whose SP is SP. That is the innermost guarded
 // call entered above SP (a function with a frame to come back to has moved SP since its entry).

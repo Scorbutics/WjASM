@@ -1180,7 +1180,7 @@ static void *start_thread(void *p) {
 }
 static int g_create(uint64_t *out, const GuestAttr *attr, uint64_t fn, uint64_t arg) {
   pthread_t t;
-  int r = pthread_create(&t, nullptr, start_thread, new Start{fn, arg, attr ? attr->stack_size : 0});
+  int r = ecv_thread_create(&t, nullptr, start_thread, new Start{fn, arg, attr ? attr->stack_size : 0});
   if (r) return r;
   *out = (uint64_t) (uintptr_t) t;
   if (attr && attr->detached) pthread_detach(t);

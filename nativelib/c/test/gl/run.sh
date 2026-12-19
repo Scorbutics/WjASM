@@ -17,7 +17,7 @@ em++ -pthread $INC -DECV_GLES -mexception-handling -O2 -c "$N/rt/ecv_rt.cpp" -o 
 em++ -pthread $INC -O2 -c "$G/run.cpp" -o "$T/run.o"
 em++ -pthread -O2 -o "$T/probe.js" "$T"/{run,rt,glprobe}.o -sENVIRONMENT=web,worker -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB \
   -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD -sPTHREAD_POOL_SIZE=2 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES2=1 -sGL_ENABLE_GET_PROC_ADDRESS=0 \
-  -sPRINTF_LONG_DOUBLE=1 -Wno-pthreads-mem-growth
+  --js-library "$N/rt/fibers.js" -sPRINTF_LONG_DOUBLE=1 -Wno-pthreads-mem-growth
 echo '<!doctype html><script>onerror=(m)=>fetch("/log",{method:"POST",body:"error: "+m});var Module={printErr:(m)=>fetch("/log",{method:"POST",body:"stderr: "+m})}</script><script src="probe.js"></script>' > "$T/index.html"
 rm -f "$T/frame.rgba"
 node "$G/serve.mjs" "$T" "${CHROME:-google-chrome}" "$@"

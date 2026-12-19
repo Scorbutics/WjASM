@@ -29,6 +29,6 @@ if [[ ${1:-} != native ]]; then
   em++ $RT_FLAGS -mexception-handling -c "$N/rt/ecv_rt.cpp" -o "$OUT/rt-wasm.o"
   emcc $H_FLAGS -c "$S/nativelib/harness/harness.c" -o "$OUT/h-wasm.o"
   em++ -O2 -o "$OUT/harness-c.js" "$OUT"/{h,rt,gpath,kdf}-wasm.o -sENVIRONMENT=node -sEXIT_RUNTIME=1 \
-    -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=2MB
+    -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=2MB --js-library "$N/rt/fibers.js"
 fi
 ls -la "$OUT"/harness-c*

@@ -363,8 +363,8 @@ def main():
         # Instructions the lifter could not decode: each became a warning call at its address.
         und, r["unreachable"], r["interpreted"] = undecoded(os.path.join(work, prefix + ".lib.bc"), os.path.join(work, prefix + ".so"))
         r["undecoded"] = und
-        # Coroutines written in assembly: wasm code cannot change its stack. Reported, not refused: a library may
-        # hold them (Ruby's fibers) and the app never use them; the program stops where one is entered.
+        # Coroutines written in assembly (Ruby's fibers): rt/fibers.inc, which needs JSPI. Reported, not refused: a
+        # library may hold them and the app never use them.
         r["stack_switches"] = [hex(f - link) for f in eh.analyse(
             os.path.join(work, prefix + ".so"), os.path.join(work, prefix + ".funcs"))["switch"]]
         if und and not allow_missing:
@@ -484,7 +484,7 @@ def main():
             print("  translated %-34s %s, entry %s, %d Java_* bound, %d imports" % (
                 r["library"], r["link"], r["entry"], r["java_exports_bound"], r["imports"]))
             if r["stack_switches"]:
-                print("             changes stacks by hand at +%s (coroutines, fibers): the program stops if it does" %
+                print("             changes stacks by hand at +%s (coroutines, fibers): needs JSPI in the browser" %
                       ", +".join(r["stack_switches"]))
         else:
             print("  refused    %-34s %s" % (r["library"], "; ".join(r["reasons"])))

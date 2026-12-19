@@ -41,6 +41,7 @@ static void line(const char *fmt, ...) {
 
 void eh_report(void (*line)(const char *fmt, ...));  // ehtest.cpp
 void posix_report(void (*line)(const char *fmt, ...));  // posixtest.cpp
+void fiber_report(void (*line)(const char *fmt, ...));  // fibertest.cpp
 
 static std::once_flag once;
 static int once_count;
@@ -194,6 +195,7 @@ extern "C" __attribute__((visibility("default"))) long cxx_test(char *out, long 
   line("math %.17g %.17g %.17g", std::sqrt(2.0), std::fmod(10.5, 3.0), std::ldexp(1.0, -3));
   eh_report(line);
   posix_report(line);
+  fiber_report(line);
   std::cout << "cout works " << 123 << std::endl;  // stdout through bionic's __sF
   long n = std::min<long>(size - 1, report.size());
   memcpy(out, report.data(), n);

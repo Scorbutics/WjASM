@@ -29,7 +29,7 @@ if [[ "$V" == app ]]; then
   mapfile -t EXTRA < "$APP/objects.txt"
   EXTRA+=("$@")
   # musl's printf rounds long double to double unless asked; the libraries' printf goes through it.
-  LINK_EXTRA=(-sPRINTF_LONG_DOUBLE=1)
+  LINK_EXTRA=(-sPRINTF_LONG_DOUBLE=1 --js-library "$CR/fibers.js")
 fi
 if [[ "$V" == c ]]; then
   # Option C: the shipped arm64 .so translated by nativelib/c/lift.sh (build/nativelib/c/work/gpath.lib.bc).

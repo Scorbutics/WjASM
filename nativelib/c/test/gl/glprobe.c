@@ -163,6 +163,36 @@ int gl_frame(int k, int sprites, unsigned char *out) {
   return (int) p_glGetError();
 }
 
+#ifndef HOST
+// The same frame drawn from a coroutine, which is left and entered again before each: PSDK's map events run in a
+// Ruby fiber and may draw. The switch is Ruby's (coroutine/arm64), cut down.
+void co_switch(void **save, void *const *load);
+__asm__(".text\n.globl co_switch\n.type co_switch, %function\n.p2align 2\nco_switch:\n"
+        "  sub sp, sp, #0x70\n  stp x19, x20, [sp]\n  stp x21, x22, [sp, #0x10]\n  stp x23, x24, [sp, #0x20]\n"
+        "  stp x25, x26, [sp, #0x30]\n  stp x27, x28, [sp, #0x40]\n  stp x29, x30, [sp, #0x50]\n  str x30, [sp, #0x60]\n"
+        "  mov x2, sp\n  str x2, [x0]\n  ldr x3, [x1]\n  mov sp, x3\n"
+        "  ldp x19, x20, [sp]\n  ldp x21, x22, [sp, #0x10]\n  ldp x23, x24, [sp, #0x20]\n"
+        "  ldp x25, x26, [sp, #0x30]\n  ldp x27, x28, [sp, #0x40]\n  ldp x29, x30, [sp, #0x50]\n  ldr x4, [sp, #0x60]\n"
+        "  add sp, sp, #0x70\n  ret x4\n.size co_switch, .-co_switch\n");
+static void *inside, *outside;
+static int frame_k, frame_sprites, frame_result;
+static unsigned char *frame_out;
+static void drawer(void) {
+  for (;;) {
+    co_switch(&inside, &outside);
+    frame_result = gl_frame(frame_k, frame_sprites, frame_out);
+    co_switch(&inside, &outside);
+  }
+}
+int gl_frame_inside(int k, int sprites, unsigned char *out) {
+  static unsigned long long stack[16384] __attribute__((aligned(16)));
+  if (!inside) stack[16384 - 2] = (unsigned long long) &drawer, inside = &stack[16384 - 14];
+  frame_k = k, frame_sprites = sprites, frame_out = out, frame_result = -1;
+  co_switch(&outside, &inside), co_switch(&outside, &inside);
+  return frame_result;
+}
+#endif
+
 #ifdef HOST
 #include <stdlib.h>
 int main(int argc, char **argv) {

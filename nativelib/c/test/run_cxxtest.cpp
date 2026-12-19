@@ -24,6 +24,12 @@ int main(int argc, char **) {
       double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / n;
       printf("%-40s %8.0f ns%s\n", kinds[k], ns, r == n ? "" : "  WRONG RESULT");
     }
+    for (uint64_t n : {1000, 100000}) {
+      auto t0 = std::chrono::steady_clock::now();
+      uint64_t r = ecv_call(l, ecv_sym(l, "co_spin"), &n, 1, nullptr, 0, nullptr);
+      double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / n;
+      printf("%-40s %8.0f ns%s\n", "switch to a coroutine and back", ns, r == n ? "" : "  WRONG RESULT");
+    }
     return 0;
   }
   std::vector<char> out(65536);

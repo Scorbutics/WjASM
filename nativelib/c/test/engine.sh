@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A large real library: PSDK's engine, translated, called through its exports, the answers compared with known ones
 # (enginetest.cpp). Needs about 8 GB of memory and half an hour the first time; later runs only relink.
-#   engine.sh librgss_runtime.so [fibers]
+#   engine.sh librgss_runtime.so
 # test/run.sh must have run before (it makes the translated libc++_shared).
 set -euo pipefail
 N=$(cd "$(dirname "$0")/.." && pwd); S=$(cd "$N/../.." && pwd); B=$S/build/nativelib/c; T=$B/app-engine
@@ -25,5 +25,5 @@ em++ -pthread $INC -O2 -c "$N/test/enginetest.cpp" -o "$T/obj/run.o"
 wait $a
 em++ -pthread -O1 -o "$T/enginetest.js" "$T"/obj/{run,rt}.o "$T"/obj/rgss.*.o "$B/cxx/cxx-wasm.o" \
   -sENVIRONMENT=node,worker -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=512MB -sSTACK_SIZE=8MB \
-  -sPROXY_TO_PTHREAD -sPRINTF_LONG_DOUBLE=1 -sASSERTIONS=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
-timeout 250 node "$T/enginetest.js" "${@:2}"
+  -sPROXY_TO_PTHREAD --js-library "$N/rt/fibers.js" -sPRINTF_LONG_DOUBLE=1 -sASSERTIONS=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
+timeout 250 node --experimental-wasm-jspi "$T/enginetest.js"

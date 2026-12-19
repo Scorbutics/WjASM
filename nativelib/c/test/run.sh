@@ -25,14 +25,14 @@ if has lib; then
 fi
 if has ref; then
   (
-    $CXX64 -static -DREFERENCE "$N/test/cxxtest.cpp" "$N/test/ehtest.cpp" "$N/test/posixtest.cpp" -x c "$S/nativelib/harness/untagged_malloc.c" \
+    $CXX64 -static -DREFERENCE "$N/test/cxxtest.cpp" "$N/test/ehtest.cpp" "$N/test/posixtest.cpp" "$N/test/fibertest.cpp" -x c "$S/nativelib/harness/untagged_malloc.c" \
       -Wl,--allow-multiple-definition -o "$T/cxxtest-arm64"
     node --experimental-wasm-jspi "$N/conform/oracle.mjs" "$T/cxxtest-arm64" > "$T/reference.txt"
   ) & pids+=($!)
 fi
 if has test; then
   (
-    $CXX64 -fPIC -shared "$N/test/cxxtest.cpp" "$N/test/ehtest.cpp" "$N/test/posixtest.cpp" -lc++_shared -Wl,-soname,libcxxtest.so -o "$T/libcxxtest.so"
+    $CXX64 -fPIC -shared "$N/test/cxxtest.cpp" "$N/test/ehtest.cpp" "$N/test/posixtest.cpp" "$N/test/fibertest.cpp" -lc++_shared -Wl,-soname,libcxxtest.so -o "$T/libcxxtest.so"
     W=$T "$N/lift.sh" "$T/libcxxtest.so" cxxtest 0x7e5740000000 cxx_test > "$T/lift-test.log" 2>&1
   ) & pids+=($!)
 fi
@@ -64,9 +64,9 @@ if has wasm; then
   source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
   objects wasm "emcc -pthread" "em++ -pthread" -O2
   em++ -pthread -O2 -o "$T/cxxtest.js" "$T"/{run,rt,cxx,cxxtest}-wasm.o -sENVIRONMENT=node,worker -sEXIT_RUNTIME=1 \
-    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD -sPRINTF_LONG_DOUBLE=1 \
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD --js-library "$N/rt/fibers.js" -sPRINTF_LONG_DOUBLE=1 \
     -sASSERTIONS=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
-  timeout 120 node "$T/cxxtest.js" > "$T/wasm.txt" || r=1
+  timeout 120 node --experimental-wasm-jspi "$T/cxxtest.js" > "$T/wasm.txt" || r=1
   compare wasm || r=1
 fi
 if has app; then
@@ -93,8 +93,8 @@ PY
     $INC -I"$A" -O2 -c "$A/main.cpp" -o "$A/main.o"
   em++ -pthread -O2 -o "$A/test.js" "$A/main.o" $(grep -v '/glue\.o$' "$A/objects.txt") -sENVIRONMENT=node,worker \
     -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD \
-    -sPRINTF_LONG_DOUBLE=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
-  timeout 120 node "$A/test.js" > "$T/app.txt" || r=1
+    --js-library "$N/rt/fibers.js" -sPRINTF_LONG_DOUBLE=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
+  timeout 120 node --experimental-wasm-jspi "$A/test.js" > "$T/app.txt" || r=1
   compare app || r=1
 fi
 exit $r

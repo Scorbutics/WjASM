@@ -500,9 +500,6 @@ the library, not the translation: the same file run as real arm64 code gives the
   harnesses, the engine's test (below) and SQLCipher on both sides (next section). More libraries should follow.
 - Both oracles are emulators. A fault they share would not show; a phone would settle it.
 - 91 encodings could not be compared because both lack them (`ldar` and `stlr` with unusual bits, `at`, `tlbi`).
-- **Coroutines written in assembly** (Ruby's `Fiber`, and what uses it, such as `Enumerator#next`): wasm code cannot
-  change its stack. `eh.py` finds the functions, the build reports them, and the program stops if one does it.
-  **PSDK needs this:** its map events run in a `Fiber` (`024 Interpreter_1.rb`, `create_fiber`).
 - Code made or decrypted at run time (JITs, packers) cannot be translated ahead of time.
 - Memory ordering between threads is not tested.
 
@@ -511,18 +508,49 @@ Of its 20,361 instruction encodings tested, none is wrong in either emulator: 12
 translation. SQLCipher and PSDK's other three libraries: 17,150 encodings, none wrong, 8 and 22. 3,863
 places use the interpreter. The app step still refuses it for its 59 imports from `libandroid`.
 
-**It also runs, in wasm** (`test/engine.sh`, under Node). One piece is too much for the compiler (killed at 6 GB), so
+**It also runs, in wasm** (`test/engine.sh`, under Node 24 with `--experimental-wasm-jspi`). One piece is too much for the compiler (killed at 6 GB), so
 `tools/split.cpp` cuts a large library into parts: 12 here. The functions with jump tables must stay together, in the
 first part, which takes 15 minutes and 3.2 GB; the others take about a minute and 1 GB each. The test program, with
-`libc++_shared`, is 100 MB of wasm, not optimised for size. 25 checks against known answers, all right:
+`libc++_shared`, is 100 MB of wasm, not optimised for size. 39 checks against known answers, all right:
 
 - **OpenSSL 1.1.1m:** SHA-256, SHA-512, SHA3-256, MD5, PBKDF2 and AES-256-GCM against published test vectors;
 - **zlib:** a CRC, and 1 MB compressed and restored;
 - **Ruby 3.0.7,** started and used as an app would: big integers, floats, UTF-8, regular expressions, exceptions
-  (`longjmp`), `catch`/`throw`, garbage collection, 200,000 strings, a stack overflow caught, classes, threads, `pack`.
+  (`longjmp`), `catch`/`throw`, garbage collection, 200,000 strings, a stack overflow caught, classes, threads, `pack`,
+  and fibers (next section).
 
-Fibers are the known gap: the program stops at `coroutine_transfer` with a message. Not tested: graphics, audio, and
-anything that needs the 59 missing imports.
+Not tested: graphics, audio, and anything that needs the 59 missing imports.
+
+### Coroutines: Ruby's fibers
+
+PSDK needs them: its map events run in a `Fiber` (`024 Interpreter_1.rb`, `create_fiber`). Ruby changes stacks in
+assembly (`coroutine_transfer`): save the registers, load another SP, load the registers from there, return.
+
+**They work** (`rt/fibers.inc`, `rt/fibers.js`). Translated, the function already exchanges the registers and the guest's
+stack. What is left is wasm's own stack, which JSPI can park: `WebAssembly.promising` runs a call on a stack of its own and
+`WebAssembly.Suspending` sets it aside. Everything stays on one thread, so locks, `thread_local` variables, Ruby's
+global lock and the WebGL context keep working. One thread per fiber would have broken the last two.
+
+**Checked:**
+
+- `test/fibertest.cpp`, with its own assembly, prints the same 8 lines as on arm64 (95 with the rest of the C++ test):
+  60 coroutines parked 100 calls deep, exceptions and `longjmp` inside, one started from another, 3,000 abandoned on
+  one stack, four threads.
+- Ruby 3.0.7, 13 checks in `test/engine.sh`: values both ways, `Enumerator#next`, exceptions out of a fiber, 500 at
+  once, 20,000 with half left suspended, fibers in threads, a stack overflow inside one, an event loop like PSDK's.
+- In Chrome, a WebGL frame drawn from inside a coroutine has the same pixels as one drawn outside.
+
+A switch there and back takes 1.2 µs; a Ruby `resume`, 14 µs (Node).
+
+**Limits:**
+
+- **Needs JSPI:** Chrome since 137; Mozilla announced it for Firefox 153; Safari is unclear. Node 24 needs a flag. Without
+  it everything else works and the first switch stops the program with a message.
+- **Only on threads the library made** (`pthread_create`). The engine's Ruby threads are such. On a Java thread that
+  calls in, a switch stops the program with a message.
+- **Memory:** each suspended fiber holds its stacks: 256 KB of ours and Ruby's own. Android only reserves them.
+- **Functions that jump to the other side** (`br`) instead of returning to it are not supported.
+- **A snapshot** of a parked stack is not possible, and fibers are not tested inside `java.wasm`.
 
 ### A whole library on both sides: SQLCipher
 
@@ -832,6 +860,7 @@ These are in the tables above.
   - `rt/`: `ecv_rt.cpp` (the loader, linking, thunks, JNI and dispatch), `bionic_libc.inc` and
     `bionic_posix.inc` (bionic's libc over Emscripten's), `abi_arm64.h` (generated by `abi/layout.py header`), `ecv.h`,
     `gen_bridges.py`;
+  - `rt/fibers.inc`, `rt/fibers.js` (link with `--js-library`): coroutines written in assembly;
   - `rt/gles.inc`: EGL and OpenGL ES 2 over WebGL 2; `test/gl/run.sh` compares it with the host's driver;
   - `eh.py`: the places where an exception or `longjmp` can resume a function;
   - `rt/ecv_interp.inc`: the interpreter for what the lifter does not translate; `rt/interp_check.cpp` lists the words

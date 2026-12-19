@@ -381,6 +381,7 @@ static int g_munmap(uint64_t p, uint64_t n) {
   if (!n || (p & (MAP_PAGE - 1))) return (int) fail(EINVAL);
   n = (n + MAP_PAGE - 1) & ~(MAP_PAGE - 1);
   if (shared_unmap(p, n)) return 0;
+  if (self) drop_contexts(self, p, p + n - 1);
   std::lock_guard<std::mutex> g(map_lock);
   auto it = map_of(p, n);
   if (it == maps.end()) {
@@ -423,6 +424,8 @@ static uint64_t g_mremap(uint64_t p, uint64_t from, uint64_t to, int flags) {
 }
 static int g_madvise(uint64_t p, uint64_t n, int advice) {
   if (p & (MAP_PAGE - 1)) return (int) fail(EINVAL);
+  // Contents given up: as Ruby does with a finished or collected fiber's stack.
+  if (self && n && (advice == A64_MADV_DONTNEED || advice == 8 /* MADV_FREE */)) drop_contexts(self, p, p + n - 1);
   if (advice == A64_MADV_DONTNEED && !shared_at(p, 1, [](auto) {})) {  // anonymous pages read zero afterwards
     n = (n + MAP_PAGE - 1) & ~(MAP_PAGE - 1);
     std::lock_guard<std::mutex> g(map_lock);
