@@ -59,6 +59,22 @@
     tx.onerror = () => rej(tx.error);
   });
 
+  // Raw frames by the renderer's sequence number (frames-device.js), and the PNG the lagoon is sent: the
+  // browser's own encoder, as CheerpJ's page does, not one in the JVM.
+  const rawFrames = new Map();
+  let canvas = null;
+  async function pngOf(f) {
+    const t = performance.now();
+    if (!canvas || canvas.width !== f.width || canvas.height !== f.height) canvas = new OffscreenCanvas(f.width, f.height);
+    canvas.getContext("2d").putImageData(new ImageData(WjasmFrames.toRgba(f.pixels), f.width, f.height), 0, 0);
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+    const out = { frame: "png", png: url.slice(url.indexOf(",") + 1), width: f.width, height: f.height };
+    if (crypto.subtle) out.pngSha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    spike.info.pngMs = (spike.info.pngMs || 0) + (performance.now() - t); spike.info.pngs = (spike.info.pngs || 0) + 1;
+    return out;
+  }
+
   async function fetchBytes(url) {
     const r = await fetch(url);
     if (!r.ok) throw new Error(url + ": " + r.status);
@@ -149,7 +165,7 @@
   // a lookup that finds nothing below a mounted directory asks the server (/host-stat/) and creates the
   // file (no pages yet) or the directory. Answers are remembered, absent ones too (class loaders probe
   // many paths that do not exist).
-  // A static host has no server to ask: `&host=<url>` names host.json (tools/stage-web.js), the mounts
+  // A static host has no server to ask: `&hoststat=<url>` names host.json (tools/stage-web.js), the mounts
   // and the answers to every stat the page may ask, prepared when the renderer was staged.
   let creating = 0, hostMounts = [], hostTable = null;
   const statCache = new Map();
@@ -291,7 +307,7 @@
     ];
     if (mode === "restore") loads.push(snapUrl ? fetchBytes(snapUrl).then(fromNodeSnapshot) : idb("get", key));
     loads.push(filesUrl ? fetchBytes(filesUrl).then((b) => parseHead(b, "FILS")) : null);
-    const hostUrl = q.get("host");
+    const hostUrl = q.get("hoststat");
     const mountsLoad = !filesUrl ? null : hostUrl
       ? fetch(hostUrl).then((r) => r.json()).then((h) => { hostMounts = h.mounts; hostTable = h.stats; })
       : fetch("/host-mounts").then((r) => r.json()).then((m) => { hostMounts = m; });
@@ -332,6 +348,9 @@
         Object.assign(Module.ENV, { HOME: "/home/java", USER: "java", LANG: "C.UTF-8" });
         if (pack) { writePackedFiles(FS, pack); hookHostLookups(FS); }
         if (snap) { mkdirp(FS, snap.js.cwd); restoreJsState(FS, snap.js); }
+        // /dev/motu-frames: a renderer on the page transport (PAGE=1) writes its frames there, raw; the
+        // answer that names one follows (frame "rgba" / "raw"), and gets the picture made here.
+        WjasmFrames.frameDevice(FS, (f) => { rawFrames.set(f.seq, f); });
         if (script.length || BRIDGE) {
           // Live standard input (browser-jvm's stdin shim), FIONREAD answered from it. The standard
           // streams exist once FS.init has run (default devices: print and printErr still apply).
@@ -394,11 +413,17 @@
           };
           const theirs = new Map();
           let ours = 1000;
+          // In order: an answer whose picture is being encoded holds back the ones after it.
+          let inOrder = Promise.resolve();
           onNrp = (m) => {
             if (!theirs.has(m.seq)) return;
             const seq = theirs.get(m.seq);
             if (m.type !== "event") theirs.delete(m.seq);
-            toParent({ motuNrp: JSON.stringify({ ...m, seq }) });
+            const raw = m.type !== "event" && (m.frame === "rgba" || m.frame === "raw") ? rawFrames.get(m.seq) : null;
+            if (raw) rawFrames.delete(m.seq);
+            inOrder = inOrder
+              .then(async () => toParent({ motuNrp: JSON.stringify({ ...m, ...(raw ? await pngOf(raw) : {}), seq }) }))
+              .catch((e) => toParent({ motuNrp: JSON.stringify({ type: "error", seq, code: 2, message: "WjASM: " + (e && e.message || e) }) }));
           };
           addEventListener("message", (e) => {
             if (e.source !== window.parent || typeof e.data?.motuNrp !== "string") return;

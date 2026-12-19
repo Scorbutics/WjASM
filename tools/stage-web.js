@@ -10,6 +10,9 @@
 //   site/…                 java.wasm, java.js, the JDK bundle (+ .br copies)
 //   snap/app.snap, .files  the snapshot (+ .br) and its host-file pack
 //   host.json              what the page asked /host-mounts and /host-stat/ for, answered ahead
+//   host/<absolute path>   every host file the snapshot may read (symbolic links: motu publishes
+//                          what they point at); the page reads the 4 KB pages its pack lacks from
+//                          here, by byte range, as it reads them from serve.js's /host/
 //
 // Files are hard links into out/ where they can be (same disk), copies otherwise.
 "use strict";
@@ -49,6 +52,7 @@ const withBr = (from, to) => {
 fs.mkdirSync(out, { recursive: true });
 const encoded = [];
 for (const f of ["index.html", "snap-web.js"]) place(path.join(ROOT, "snap/web", f), `snap/web/${f}`);
+place(path.join(ROOT, "snap/frames-device.js"), "snap/frames-device.js");
 place(path.join(ROOT, "browser-jvm/web/jvm-host.js"), "browser-jvm/web/jvm-host.js");
 for (const f of ["java.wasm", "java.js"]) encoded.push(...withBr(path.join(site, f), `site/${f}`));
 place(path.join(site, "jdk.bundle.gz"), "site/jdk.bundle.gz");
@@ -92,7 +96,21 @@ for (const e of env.classpath()) {
 }
 fs.writeFileSync(path.join(out, "host.json"), JSON.stringify({ mounts, stats }));
 
-const renderer = "snap/web/index.html?mode=restore&site=../../site&snap=../app.snap&files=../app.files&host=../../host.json&bridge";
+// The host files themselves, under host/: the pack has only the pages a replay read, and a class the
+// replay never loaded (a tap on something it never touched) is read from these.
+const pack = fs.readFileSync(path.resolve(filesArg));
+const packed = JSON.parse(pack.toString("utf8", 8, 8 + pack.readUInt32LE(4)));
+fs.rmSync(path.join(out, "host"), { recursive: true, force: true });
+let hostBytes = 0;
+for (const f of packed) {
+  if (!fs.existsSync(f.path)) throw new Error(`${f.path}: in the pack, not on this machine`);
+  const dest = path.join(out, "host", f.path);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.symlinkSync(fs.realpathSync(f.path), dest);
+  hostBytes += fs.statSync(f.path).size;
+}
+
+const renderer = "snap/web/index.html?mode=restore&site=../../site&snap=../app.snap&files=../app.files&hoststat=../../host.json&host=../../host&bridge";
 fs.writeFileSync(path.join(out, "motu-web.json"), JSON.stringify({
   motu: "native-web-tree/1",
   renderer,
@@ -106,4 +124,4 @@ fs.writeFileSync(path.join(out, "motu-web.json"), JSON.stringify({
 let bytes = 0;
 const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else bytes += fs.statSync(p).size; } };
 walk(out);
-console.log(`staged ${out}: ${(bytes / 1048576).toFixed(0)} MB on disk (hard links), ${Object.keys(stats).length} directories listed in host.json, renderer ${renderer}`);
+console.log(`staged ${out}: ${(bytes / 1048576).toFixed(0)} MB on disk (hard links), ${packed.length} host files linked (${(hostBytes / 1048576).toFixed(0)} MB), ${Object.keys(stats).length} directories listed in host.json, renderer ${renderer}`);

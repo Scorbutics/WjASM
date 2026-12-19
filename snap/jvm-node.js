@@ -273,6 +273,10 @@ async function main() {
       mkdirp(FS, WORK + "/host");
       FS.mount(Module.NODEFS, { root: path.resolve(cwd) }, WORK + "/host");
       FS.chdir(WORK + "/host");
+      // /dev/motu-frames (PAGE=1): the renderer's raw frames. Counted here; a page turns them into pictures.
+      Module.framesSeen = 0;
+      require("./frames-device.js").frameDevice(FS, () => { Module.framesSeen++; });
+      process.on("exit", () => { if (Module.framesSeen) console.error(`[jvm-node] ${Module.framesSeen} raw frames on /dev/motu-frames`); });
       // JVM_MOUNTS=/a,/b: host directories mounted at the same path (a classpath of absolute paths).
       for (const dir of (process.env.JVM_MOUNTS || "").split(",").filter(Boolean)) {
         mkdirp(FS, dir);

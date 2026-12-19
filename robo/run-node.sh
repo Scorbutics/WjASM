@@ -33,8 +33,16 @@ if [[ "${DIRECT:-0}" == 1 ]]; then
   # A snapshot first collects and zeroes the free heap (robo/direct-patches MotuSnapGc): SNAP_GC=0 keeps it as it is.
   if [[ "$MODE" == snapshot && "${SNAP_GC:-1}" == 1 ]]; then EXTRA_PROPS="-Dmotu.snapgc=true $EXTRA_PROPS"; export SNAP_GC=1; fi
 fi
+# PAGE=1: motu's page transport (robo/build-page.sh): frames leave raw through /dev/motu-frames, not as
+# a PNG in a stdout line. Requests and replies stay on stdin/stdout. Pictures are raw too (frameFormat).
+TRANSPORT=stdio
+if [[ "${PAGE:-0}" == 1 ]]; then
+  CP="$S/build/robo-page.jar:$CP"
+  TRANSPORT=page
+  EXTRA_PROPS="-Dmotu.frameFormat=raw ${EXTRA_PROPS:-}"
+fi
 VM="-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=128m -XX:MaxMetaspaceSize=256m -Xmx${XMX:-512m} -Xms${XMS:-64m} --enable-native-access=ALL-UNNAMED"
-PROPS="-Djava.awt.headless=true -Drobolectric.graphicsMode=$GRAPHICS -Drobolectric.sqliteMode=LEGACY -Drobolectric.offline=true -Drobolectric.dependency.dir=$ALL -Dmotu.transport=stdio -Dmotu.renderer= -Dmotu.phases=false -Dmotu.witness=false -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en --add-opens=java.base/java.io=ALL-UNNAMED ${EXTRA_PROPS:-}"
+PROPS="-Djava.awt.headless=true -Drobolectric.graphicsMode=$GRAPHICS -Drobolectric.sqliteMode=LEGACY -Drobolectric.offline=true -Drobolectric.dependency.dir=$ALL -Dmotu.transport=$TRANSPORT -Dmotu.renderer= -Dmotu.phases=false -Dmotu.witness=false -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en --add-opens=java.base/java.io=ALL-UNNAMED ${EXTRA_PROPS:-}"
 export JVM_CWD=${JVM_CWD:-$APP/app}
 # The script is fed live (one message per answer; "!snapshot" lines take the snapshot), see jvm-node.js.
 export JVM_SCRIPT="$SCRIPT"

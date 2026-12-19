@@ -112,8 +112,16 @@ like the local one.
 `host.json` and the snapshot name host paths of the machine that took it: the mounts and the
 classpath directories.
 
-Not yet done: a file the replay did not read is zeros in the browser. Island scenarios and screens
-outside the recorded tour may need more pages in the pack.
+Take the lagoon's snapshot with `PAGE=1` (with `DIRECT=1 NATIVE=1`; build `robo/build-page.sh` first).
+It runs motu's page transport, as CheerpJ's page does: frames leave the JVM raw through
+`/dev/motu-frames`, and the page encodes the PNGs with the browser's own encoder. The stdio transport
+encodes, hashes and base64s every frame in Java and prints it on stdout: about 350 ms a frame. Page
+transport: 40–80 ms (22 ms in the renderer).
+
+The staged build links every host file the snapshot may read under `host/`. The page reads a 4 KB
+page its pack lacks from there by byte range, for a tap on something the replay never touched.
+
+Not yet done: a release or state answer takes 1 to 1.5 s, in code outside the AOT hot list.
 
 ## License
 
