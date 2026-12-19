@@ -149,9 +149,12 @@
   // a lookup that finds nothing below a mounted directory asks the server (/host-stat/) and creates the
   // file (no pages yet) or the directory. Answers are remembered, absent ones too (class loaders probe
   // many paths that do not exist).
-  let creating = 0, hostMounts = [];
+  // A static host has no server to ask: `&host=<url>` names host.json (tools/stage-web.js), the mounts
+  // and the answers to every stat the page may ask, prepared when the renderer was staged.
+  let creating = 0, hostMounts = [], hostTable = null;
   const statCache = new Map();
   function hostStat(path) {
+    if (hostTable) return hostTable[path] ?? null;
     if (statCache.has(path)) return statCache.get(path);
     const xhr = new XMLHttpRequest();
     xhr.open("GET", "/host-stat" + path, false);
@@ -288,7 +291,10 @@
     ];
     if (mode === "restore") loads.push(snapUrl ? fetchBytes(snapUrl).then(fromNodeSnapshot) : idb("get", key));
     loads.push(filesUrl ? fetchBytes(filesUrl).then((b) => parseHead(b, "FILS")) : null);
-    const mountsLoad = filesUrl ? fetch("/host-mounts").then((r) => r.json()).then((m) => { hostMounts = m; }) : null;
+    const hostUrl = q.get("host");
+    const mountsLoad = !filesUrl ? null : hostUrl
+      ? fetch(hostUrl).then((r) => r.json()).then((h) => { hostMounts = h.mounts; hostTable = h.stats; })
+      : fetch("/host-mounts").then((r) => r.json()).then((m) => { hostMounts = m; });
     loads.push(scriptUrl ? fetch(scriptUrl).then((r) => r.text()) : null);
     const [jdk, wasmModule, , stored, pack, scriptText] = await Promise.all(loads);
     await mountsLoad;

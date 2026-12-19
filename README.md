@@ -92,10 +92,28 @@ VITE_MOTU_NATIVE_URL='http://127.0.0.1:8870/snap/web/index.html?mode=restore&sit
 ```
 
 The snapshot is 363 MB stored and 64 MB with brotli; the People-only snapshot is 250 MB and 60 MB.
-Not yet done:
-- A file the replay did not read is zeros in the browser. Island scenarios and screens outside the
-  recorded tour may need more pages in the pack.
-- Publishing (`motu lagoon publish --native-web`) expects motu's CheerpJ layout.
+To publish it with the lagoon, stage it as one directory and hand that to motu. This needs motu's
+`native-web-tree/1` support (branch `feat/native-web-tree`).
+
+```sh
+node tools/stage-web.js out/web-lagoon out/aot/snaps/direct-snap-q-lagoon.snap out/aot/direct-snap-q-lagoon.files
+motu lagoon publish --remote <host> --native-web /path/to/WjASM/out/web-lagoon   # from the app's motu folder
+```
+
+The staged directory holds:
+- the page, the runtime, the snapshot and its pack, at the paths the page uses;
+- `host.json`, which answers ahead what the page asked `/host-mounts` and `/host-stat/` for;
+- `motu-web.json`, which tells motu which page is the renderer, which files go brotli-compressed, and
+  which page needs its own isolation.
+
+android-hello's lagoon sends 96 MB to the host this way. Published, it launches in 7 s and navigates
+like the local one.
+
+`host.json` and the snapshot name host paths of the machine that took it: the mounts and the
+classpath directories.
+
+Not yet done: a file the replay did not read is zeros in the browser. Island scenarios and screens
+outside the recorded tour may need more pages in the pack.
 
 ## License
 
