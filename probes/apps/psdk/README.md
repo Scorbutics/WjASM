@@ -37,12 +37,15 @@ of a Compose screen, at 720x400. The first 10 to 15 live frames are black, while
 
 - **Torn frames, in motu:** with motu as it is, 8 of 386 drawn frames showed the older frame above a point and the newer one
   below. Its `SurfaceLayers.draw` records a bitmap that `take` may fill again before the frame is rastered. With a copy of that
-  class that never reuses a bitmap still in use (`nativelib/c/test/surface/motu-surface-layers.patch`): 0 of 386. The figures here are with that copy; motu itself is not changed.
+  class that never reuses a bitmap still in use (in motu since `8892bbd`): 0 of 386. The figures here are with it.
 - **Memory:** flat at 1.2 GB over 15,000 frames without a rate limit. After the renderer's `shutdown` it fills up: motu does
   not remove the views then, so the engine is not told and goes on drawing.
-- **Time per frame** (`surface.sh speed`, no limit of 60 a second, two runs on a quiet machine): 9 to 10 ms for most, 17 ms on
-  average, before the fix below. The difference is one stall of about 2 s every 4.3 s: see "Drawing on an app's `SurfaceView`" in
-  `docs/native-libs-results.md`.
+- **Time per frame** (`surface.sh speed`, no limit of 60 a second, 5,400 frames): 12.5 ms on average and 12.1 ms for the
+  median block of 60, so 60 frames a second fit, with little to spare for a game's own work. One run, with some load left
+  from other work; two more ran beside another project's build (15.9 and 17.0 ms) and do not count.
+- **The stalls of 2 s every 4.3 s are gone** with hwui's wait in 64 bits (before: 16.6 and 17.3 ms on average, 9 to 10 ms in
+  between; see "Drawing on an app's `SurfaceView`" in `docs/native-libs-results.md`). The longest frame in that run: 0.6 s, once,
+  not explained; the next was 96 ms.
 
 **Not tested:** sound (the layer has no OpenSL ES), touch, a real game, the app's own screens.
 

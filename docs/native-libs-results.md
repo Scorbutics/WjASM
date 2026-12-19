@@ -640,8 +640,8 @@ that the bar moves.
 - **A stall of about 2 s every 4.3 s, found and explained:** it is in Android's host code, for any library that posts frames.
   hwui's `ThreadBase::waitForWork` keeps its wait in an `int`. Work to do now is queued with the time 0, so the wait is
   `0 - now` in 32 bits of nanoseconds: positive for half of every 2^32 ns, and the render thread sleeps with work in its queue.
-  With `nsecs_t` there instead, the probe's 600 frames had no stall, where there were ten. The fix belongs in
-  `aosp/patches/include/thread/ThreadBase.h` and is not there yet.
+  With `nsecs_t` there instead, the probe's 600 frames had no stall, where there were ten. The engine's 16,200 had none either. The fix is in
+  `aosp/patches/include/thread/ThreadBase.h`; a `java.wasm` has it once hwui is rebuilt.
 - **A window whose view has gone** gives `EGL_BAD_NATIVE_WINDOW`, where the runtime used to stop the program.
 
 ### `libandroid` and JNI
