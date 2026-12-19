@@ -1,0 +1,41 @@
+// Putting JIT'd code into the running program (docs/jit.md, milestones 2 and 3). An Emscripten JS library:
+// each function runs on the CALLING thread, against that thread's own instance. Under pthreads every
+// thread has its own function table (memory is shared, tables are not), so a module is instantiated, and
+// its functions put in the table, once per thread, at the same indices.
+addToLibrary({
+  // Compiles `len` bytes at `ptr` (a module whose exports are the functions, in order) on this thread,
+  // puts its functions at `index`, `index + 1`, ... of this thread's table (grown as needed), and
+  // answers how many it put. Index -1: at the end of the table (the first install: its index is then
+  // read with jit_table_size before).
+  // How many modules this JS instance has instantiated: after a snapshot's restore, none, whatever the
+  // thread's count in memory says (jit_restore_thread).
+  $JitInstance: { seen: 0 },
+  jit_instance_seen__deps: ['$JitInstance'],
+  jit_instance_seen: () => JitInstance.seen,
+  jit_instantiate__deps: ['$wasmTable', '$wasmMemory', '$JitInstance'],
+  jit_instantiate: (ptr, len, index) => {
+    const bytes = HEAPU8.slice(ptr, ptr + len); // a copy: compiling from shared memory is not allowed
+    const module = new WebAssembly.Module(bytes);
+    const imports = {};
+    for (const imp of WebAssembly.Module.imports(module)) {
+      // The program's memory (shared), for code that reads the interpreter's frames.
+      if (imp.kind === 'memory') { (imports[imp.module] ??= {})[imp.name] = wasmMemory; continue; }
+      // Functions name this program's exports: the runtime helpers the compiled code calls.
+      const f = wasmExports[imp.name];
+      if (imp.kind !== 'function' || typeof f !== 'function') throw new Error(`jit: no export ${imp.name} for ${imp.module}.${imp.name}`);
+      (imports[imp.module] ??= {})[imp.name] = f;
+    }
+    const instance = new WebAssembly.Instance(module, imports);
+    const funcs = WebAssembly.Module.exports(module).filter((e) => e.kind === 'function').map((e) => instance.exports[e.name]);
+    const at = index < 0 ? wasmTable.length : index;
+    if (wasmTable.length < at + funcs.length) wasmTable.grow(at + funcs.length - wasmTable.length);
+    funcs.forEach((f, i) => wasmTable.set(at + i, f));
+    JitInstance.seen++;
+    return funcs.length;
+  },
+  jit_table_size__deps: ['$wasmTable'],
+  jit_table_size: () => wasmTable.length,
+  // Whether this thread's table holds a function at `index` (the tests show tables are per thread).
+  jit_table_has__deps: ['$wasmTable'],
+  jit_table_has: (index) => index < wasmTable.length && wasmTable.get(index) !== null,
+});

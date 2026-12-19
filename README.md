@@ -38,6 +38,7 @@ the in-browser renderer of [motu](https://github.com/Scorbutics/motu).
 | `build.sh`, `package.sh` | Build the JDK for wasm, and package a site: `java.js`, `java.wasm`, `jdk.bundle.gz`, `SHA256SUMS` |
 | `snap/` | The snapshot runtime (C, JS); `jvm-node.js` (Node) and `web/` (the page and its server); `integrity.js` |
 | `aot/` | The compiler (`compiler/AotCompiler.java`), the HotSpot patch (`hotspot-aot.patch`), `install-gen.sh`, the hot list (`lists/`), benches, `tools/` |
+| `jit/` | The JIT tier (`docs/jit.md`): bytecode to wasm at run time, its HotSpot side (`hotspot/`, put in by `install-hotspot.sh`, which `build.sh`'s link then needs), tests (`test/`) |
 | `aosp/` | AOSP's graphics natives compiled to wasm |
 | `robo/` | Running Robolectric with motu's renderer: `run-node.sh`, the scripts (`*.nrp`), the direct-call patches |
 | `probes/` | Small Java programs used by the phases |
@@ -121,7 +122,34 @@ transport: 40–80 ms (22 ms in the renderer).
 The staged build links every host file the snapshot may read under `host/`. The page reads a 4 KB
 page its pack lacks from there by byte range, for a tap on something the replay never touched.
 
-Not yet done: a release or state answer takes 1 to 1.5 s, in code outside the AOT hot list.
+A motu page that says so (`motuNrpBitmaps`, motu's FrameSocket once the page is ready) gets each
+picture as an `ImageBitmap` moved to it beside the answer, not as a PNG: nothing to encode here and
+decode there. A page that does not say so keeps getting PNGs.
+
+A release or state answer took 0.9 s, most of it motu's renderer reading the app's composition
+through Compose's tooling tree (`asTree()`), which parses every group's source information on every
+request. It now names the groups it needs and parses each call site once: 0.1 s, same answers
+(`robo/lagoon-session.nrp` replayed in Node, motu branch `feat/native-web-tree`).
+
+### A site compiled for one app (a stopgap)
+
+Superseded by the JIT (`docs/jit.md`, site `out/snap-jit`): code compiled while the snapshot's tour
+runs, kept in the snapshot, one `java.wasm` for every app. The lagoon runs on it. What follows is kept
+for comparison:
+
+The base hot list holds what every app runs: the JDK, Robolectric, Compose and motu's renderer. An
+app's own methods run interpreted unless its session is profiled into the list.
+`aot/app-site.sh` does that from the two recordings a lagoon has anyway: the tour its snapshot is
+taken on, and a session recorded from its page.
+
+```sh
+aot/app-site.sh hello robo/warm-lagoon.nrp robo/lagoon-session.nrp   # -> out/snap-hello
+```
+
+It profiles both on the base site, keeps the methods covering 95% (`SHARE`) of the session's
+interpreted work beyond the tour, appends them to the base list, compiles them and builds the site.
+The build rewrites `deps/jdksrc`'s `cpu/zero`, which other builds share, so it refuses to start
+while one runs.
 
 ## License
 

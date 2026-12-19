@@ -1,0 +1,88 @@
+// Java bytecode to a wasm function (docs/jit.md).
+//
+// The function runs a method in Zero's interpreter frame, which jit_entry (jit/hotspot/jit_zero.cpp) has
+// built: (i32 frame, i32 locals, i32 polling_word, i32 stack_base, i32 async) -> i64.
+//   frame       the AotFrame, passed back to the helpers
+//   locals      the interpreter's locals: slot n at locals - 4n, a long or double at slot n in the 8 bytes
+//               at locals - 4(n + 1)
+//   stack_base  the expression stack's base: the entry at word depth w at stack_base - 4(w + 1), a long or
+//               double at depth w in the 8 bytes at stack_base - 4(w + 2)
+//   async       the thread's Asyncify state, as snap.js keeps it: 0, 1 unwinding, 2 rewinding
+// The result: an int (sign-extended), a float's or double's bits, a long, an oop, or 0 for void. 0 too
+// when the code returns with an exception pending, or after a bail-out (the interpreter has finished the
+// method then): the caller tells those apart.
+//
+// Primitive locals and stack entries are wasm locals. REFERENCES ARE NEVER: an oop lives in the frame, in
+// its local or expression-stack slot, from the moment it is pushed or stored, so a GC finds and moves every
+// one through the interpreter's own oop maps, with no spill code. The helpers get the frame's top of stack
+// (tos: the next free word) for that, and read their operands there.
+//
+// What touches the VM (fields, calls, allocation, casts, ldc of objects, athrow, monitors, aastore) is one
+// helper, `op`: it runs that one bytecode on the frame, as the interpreter would. Arrays are inline.
+// Exceptions go to one dispatch block, which asks the VM for this method's handler. A bail-out writes the
+// whole state to the frame and lets the interpreter finish the method.
+//
+// SNAPSHOTS. Asyncify unwinds a thread's stack to park it and rewinds it later (snap.js), through the
+// functions it instrumented at build time: not this code. So after every helper call (any of them may
+// park the thread) the code checks `async`. Unwinding: it writes its state to the frame (locals, stack)
+// and what it was doing (the helper, the bci, the top of stack to resume with) to the JitFrame, and
+// returns; jit_entry, instrumented, unwinds on. Rewinding: jit_entry calls the function again, which
+// sees `async` and calls the same helper, which Asyncify restores; then `resume` has the interpreter
+// finish the method from there.
+#pragma once
+#include "wasm_writer.hpp"
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace wjit {
+
+struct Layout {
+  int array_length = 8;  // arrayOopDesc::length_offset_in_bytes()
+  int base_b = 12, base_c = 12, base_s = 12, base_i = 12, base_j = 16, base_f = 12, base_d = 16, base_a = 12;
+  int klass = 4;  // oopDesc::klass_offset_in_bytes(); -1: no inline bastore (the helper masks booleans)
+  uint32_t bool_array_klass = 0;
+  // the JitFrame's resume fields (jit_zero.cpp): which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail),
+  // the bci and the top of stack the interpreter resumes with
+  int resume_kind = 28, resume_bci = 32, resume_tos = 36;
+};
+
+struct Handler { int start, end, handler; };
+
+struct MethodIn {
+  const uint8_t* code = nullptr;  // as javac wrote it: Java opcodes (operands may be the rewriter's)
+  int code_length = 0;
+  int max_locals = 0;
+  std::string descriptor;
+  bool is_static = true;
+  // ldc / ldc_w / ldc2_w at bci: kind I, J, F, D (value: the bits) or A (an object: through the helper);
+  // false: not one this tier loads
+  std::function<bool(int bci, char& kind, int64_t& value)> constant;
+  // the field's type or the method's descriptor named by the field or invoke instruction at bci
+  std::function<bool(int bci, std::string& descriptor)> member;
+  std::vector<Handler> handlers;
+  Layout layout;
+  uint32_t poll_bit = 1;
+  // Imports (their function indices in the module).
+  uint32_t poll = 0;     // (frame, bci, tos) -> i32: 0 when an exception is now pending
+  uint32_t op = 0;       // (frame, bci, opcode, tos) -> i32: 1 done, 0 exception pending, 2 bail out
+  uint32_t throw_ = 0;   // (frame, bci, kind, a, b, tos) -> (): 0 NPE, 1 AIOOBE (index a, length b), 2 / by zero (a: long)
+  uint32_t handler = 0;  // (frame, bci) -> i32: the handler's bci (the exception at depth 0), or -1
+  uint32_t bail = 0;     // (frame, bci, tos) -> (): the interpreter finishes the method from bci
+  uint32_t fmod = 0;     // (f64, f64) -> f64
+  uint32_t resume = 0;   // (frame, the helper's result) -> (): the interpreter finishes the method (rewound)
+};
+
+struct Translated {
+  bool ok = false;
+  std::string why;              // when !ok: what stopped it, with the bci
+  FuncType type;
+  std::vector<ValType> locals;  // beyond the parameters
+  Bytes body;                   // ends with `end`
+  int monitors = 0;             // monitor slots the entry must add (one per monitorenter)
+};
+
+Translated translate(const MethodIn& m);
+
+}  // namespace wjit

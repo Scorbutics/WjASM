@@ -1,0 +1,155 @@
+// Translates every method of the class files named on stdin (one path a line) as the JIT would in
+// HotSpot, each into its own module, and writes them to <out> as [u32 length][module] records for
+// validate.mjs to compile. Prints a tally of what it left and why.
+//   translate_all <out> < classes.txt
+// Built natively (clang++): it checks the translator's output, not HotSpot's side.
+#include "../jit_module.h"
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <string>
+#include <vector>
+
+struct Reader {
+  std::vector<uint8_t> d;
+  size_t p = 0;
+  uint8_t u1() { return d.at(p++); }
+  uint16_t u2() { uint16_t v = (uint16_t) ((d.at(p) << 8) | d.at(p + 1)); p += 2; return v; }
+  uint32_t u4() { uint32_t v = ((uint32_t) u2() << 16); return v | u2(); }
+};
+
+struct Cp {
+  std::vector<uint8_t> tag;
+  std::vector<std::string> utf8;
+  std::vector<int64_t> value;
+  std::vector<int> a, b;  // the entry's references
+  std::string descriptor_of(int i) const {  // a member ref or invokedynamic: its NameAndType's descriptor
+    int nat = tag[i] == 18 || tag[i] == 17 ? b[i] : b[i];
+    return utf8[b[nat]];
+  }
+};
+
+struct Ctx { const Cp* cp; const uint8_t* code; };
+
+static int constant(void* c, int bci, char* kind, int64_t* value) {
+  Ctx* x = (Ctx*) c;
+  const uint8_t* p = x->code + bci;
+  int i = p[0] == 18 ? p[1] : (p[1] << 8) | p[2];
+  const Cp& cp = *x->cp;
+  switch (cp.tag[i]) {
+    case 3: *kind = 'I'; break;
+    case 4: *kind = 'F'; break;
+    case 5: *kind = 'J'; break;
+    case 6: *kind = 'D'; break;
+    case 7: case 8: case 15: case 16: *kind = 'A'; break;
+    case 17: { char k = cp.descriptor_of(i)[0]; if (k != 'L' && k != '[') return 0; *kind = 'A'; break; }
+    default: return 0;
+  }
+  *value = cp.value[i];
+  return 1;
+}
+
+static int member(void* c, int bci, char* out, int size) {
+  Ctx* x = (Ctx*) c;
+  int i = (x->code[bci + 1] << 8) | x->code[bci + 2];
+  std::string d = x->cp->descriptor_of(i);
+  snprintf(out, (size_t) size, "%s", d.c_str());
+  return 1;
+}
+
+int main(int argc, char** argv) {
+  if (argc != 2) { fprintf(stderr, "usage: translate_all <out> < classes.txt\n"); return 2; }
+  std::ofstream out(argv[1], std::ios::binary);
+  std::map<std::string, int> left;
+  int ok = 0, all = 0;
+  size_t bytes = 0;
+  char line[4096];
+  while (fgets(line, sizeof line, stdin)) {
+    line[strcspn(line, "\n")] = 0;
+    std::ifstream in(line, std::ios::binary);
+    Reader r;
+    r.d.assign(std::istreambuf_iterator<char>(in), {});
+    if (r.d.size() < 10 || r.u4() != 0xCAFEBABE) continue;
+    r.u2(); r.u2();
+    int n = r.u2();
+    Cp cp;
+    cp.tag.assign(n, 0); cp.utf8.assign(n, ""); cp.value.assign(n, 0); cp.a.assign(n, 0); cp.b.assign(n, 0);
+    for (int i = 1; i < n; i++) {
+      uint8_t t = cp.tag[i] = r.u1();
+      switch (t) {
+        case 1: { int len = r.u2(); cp.utf8[i].assign((const char*) &r.d[r.p], len); r.p += len; break; }
+        case 3: case 4: cp.value[i] = (int32_t) r.u4(); break;
+        case 5: case 6: { uint64_t hi = r.u4(); cp.value[i] = (int64_t) ((hi << 32) | r.u4()); i++; break; }
+        case 7: case 8: case 16: case 19: case 20: cp.a[i] = r.u2(); break;
+        case 9: case 10: case 11: case 12: case 17: case 18: cp.a[i] = r.u2(); cp.b[i] = r.u2(); break;
+        case 15: cp.a[i] = r.u1(); cp.b[i] = r.u2(); break;
+        default: fprintf(stderr, "%s: constant tag %d\n", line, t); goto next_class;
+      }
+    }
+    {
+      r.u2(); r.u2(); r.u2();
+      int ni = r.u2(); r.p += 2 * ni;
+      int nf = r.u2();
+      for (int i = 0; i < nf; i++) { r.u2(); r.u2(); r.u2(); int na = r.u2(); for (int a = 0; a < na; a++) { r.u2(); r.p += r.u4(); } }
+      int nm = r.u2();
+      for (int i = 0; i < nm; i++) {
+        int flags = r.u2();
+        std::string desc;
+        r.u2();
+        desc = cp.utf8[r.u2()];
+        int na = r.u2();
+        for (int a = 0; a < na; a++) {
+          std::string an = cp.utf8[r.u2()];
+          uint32_t len = r.u4();
+          size_t next = r.p + len;
+          if (an == "Code" && !(flags & 0x0020)) {  // not synchronized: HotSpot leaves those to the interpreter
+            r.u2();
+            WjitMethod m{};
+            m.max_locals = r.u2();
+            m.code_length = (int) r.u4();
+            m.code = &r.d[r.p];
+            r.p += m.code_length;
+            int nh = r.u2();
+            std::vector<int> hs;
+            for (int h = 0; h < nh; h++) { hs.push_back(r.u2()); hs.push_back(r.u2()); hs.push_back(r.u2()); r.u2(); }
+            m.descriptor = desc.c_str();
+            m.is_static = (flags & 0x0008) != 0;
+            Ctx ctx{&cp, m.code};
+            m.constant = constant;
+            m.member = member;
+            m.ctx = &ctx;
+            m.handlers = hs.data();
+            m.handler_count = nh;
+            m.poll_bit = 1;
+            m.array_length = 8; m.base_b = m.base_c = m.base_s = m.base_i = m.base_f = m.base_a = 12; m.base_j = m.base_d = 16;
+            m.klass = 4; m.bool_array_klass = 0x1234;
+            m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
+            int mlen = 0, monitors = 0;
+            char why[300];
+            all++;
+            uint8_t* w = wjit_compile_module(&m, &mlen, &monitors, why, sizeof why);
+            if (w) {
+              ok++;
+              bytes += mlen;
+              uint32_t l = (uint32_t) mlen;
+              out.write((const char*) &l, 4);
+              out.write((const char*) w, mlen);
+              free(w);
+            } else {
+              std::string k = why;
+              size_t at = k.find(" at bci");
+              left[at == std::string::npos ? k : k.substr(0, at)]++;
+            }
+          }
+          r.p = next;
+        }
+      }
+    }
+  next_class:;
+  }
+  printf("%d of %d methods translated, %zu bytes of wasm\n", ok, all, bytes);
+  for (auto& [why, count] : left) printf("  left %6d: %s\n", count, why.c_str());
+  return 0;
+}

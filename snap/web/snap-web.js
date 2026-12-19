@@ -20,7 +20,7 @@
   // { motuNrp: text }, every answer posted back the same way, and motuNrpReady / motuNrpCredit /
   // motuNrpProgress / motuNrpFailed around them.
   const BRIDGE = q.has("bridge") && window.parent !== window;
-  const toParent = (m) => { if (BRIDGE) window.parent.postMessage(m, "*"); };
+  const toParent = (m, transfer) => { if (BRIDGE) window.parent.postMessage(m, "*", transfer || []); };
 
   const PAGE = 65536, WORK = "/work", APP = WORK + "/app", JAVA_HOME = "/jdk";
   const spike = (window.__spike = { mode, done: false, code: null, lines: [], marks: {}, info: {} });
@@ -73,6 +73,37 @@
     if (crypto.subtle) out.pngSha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()))].map((b) => b.toString(16).padStart(2, "0")).join("");
     spike.info.pngMs = (spike.info.pngMs || 0) + (performance.now() - t); spike.info.pngs = (spike.info.pngs || 0) + 1;
     return out;
+  }
+
+  // The picture as decoded pixels, moved to the page that asked for them (motu's FrameSocket says so once
+  // it is ready): no PNG to encode here and decode there.
+  // Made in a worker: this thread answers the JVM's file system calls (PROXY_TO_PTHREAD), and the
+  // swizzle and the bitmap are some 12 ms a frame it would not answer them.
+  let bitmaps = false, bitmapWorker = null, bitmapNext = 0;
+  const bitmapWaiting = new Map();
+  const BITMAP_WORKER = `onmessage = async (e) => {
+    const { id, width, height, buffer, offset } = e.data;
+    const words = new Uint32Array(buffer, offset, width * height);
+    for (let i = 0; i < words.length; i++) { const v = words[i]; words[i] = (v & 0xff00ff00) | ((v >>> 16) & 0xff) | ((v & 0xff) << 16); }
+    const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(buffer, offset, width * height * 4), width, height));
+    postMessage({ id, bitmap }, [bitmap]);
+  };`;
+  function bitmapOf(f) {
+    const t = performance.now();
+    if (!bitmapWorker) {
+      bitmapWorker = new Worker(URL.createObjectURL(new Blob([BITMAP_WORKER], { type: "text/javascript" })));
+      bitmapWorker.onmessage = (e) => { const w = bitmapWaiting.get(e.data.id); bitmapWaiting.delete(e.data.id); w && w(e.data.bitmap); };
+    }
+    // The record's own copy goes to the worker whole when the pixels are all of it; else a copy of them.
+    const px = f.pixels.byteLength + 24 === f.pixels.buffer.byteLength && f.pixels.byteOffset === 24 ? f.pixels : f.pixels.slice();
+    const id = ++bitmapNext;
+    return new Promise((ok) => {
+      bitmapWaiting.set(id, (bitmap) => {
+        spike.info.bitmapMs = (spike.info.bitmapMs || 0) + (performance.now() - t); spike.info.bitmaps = (spike.info.bitmaps || 0) + 1;
+        ok(bitmap);
+      });
+      bitmapWorker.postMessage({ id, width: f.width, height: f.height, buffer: px.buffer, offset: px.byteOffset }, [px.buffer]);
+    });
   }
 
   async function fetchBytes(url) {
@@ -276,11 +307,14 @@
     writeTree(FS, WORK, js.work);
     writeTree(FS, "/tmp", js.tmp);
     for (const { fd, path, flags, position } of js.streams) {
-      const s = FS.open(path, flags & ~(0o100 | 0o1000));
+      let s;
+      try { s = FS.open(path, flags & ~(0o100 | 0o1000)); }
+      catch (e) { throw new Error(`the snapshot had ${path} open, and this page cannot open it (errno ${e && e.errno}): is its folder served?`); }
       if (s.fd !== fd) { FS.closeStream(s.fd); s.fd = fd; FS.streams[fd] = s; }
       s.position = position;
     }
-    FS.chdir(js.cwd);
+    try { FS.chdir(js.cwd); }
+    catch (e) { throw new Error(`the snapshot ran in ${js.cwd}, which this page does not have (errno ${e && e.errno}): is its folder served?`); }
   }
 
   // Sparse memory: the non-zero 64 KB pages, packed.
@@ -422,10 +456,17 @@
             const raw = m.type !== "event" && (m.frame === "rgba" || m.frame === "raw") ? rawFrames.get(m.seq) : null;
             if (raw) rawFrames.delete(m.seq);
             inOrder = inOrder
-              .then(async () => toParent({ motuNrp: JSON.stringify({ ...m, ...(raw ? await pngOf(raw) : {}), seq }) }))
+              .then(async () => {
+                if (raw && bitmaps) {
+                  const bitmap = await bitmapOf(raw);
+                  return toParent({ motuNrp: JSON.stringify({ ...m, frame: "bitmap", width: raw.width, height: raw.height, seq }), motuNrpBitmap: bitmap }, [bitmap]);
+                }
+                toParent({ motuNrp: JSON.stringify({ ...m, ...(raw ? await pngOf(raw) : {}), seq }) });
+              })
               .catch((e) => toParent({ motuNrp: JSON.stringify({ type: "error", seq, code: 2, message: "WjASM: " + (e && e.message || e) }) }));
           };
           addEventListener("message", (e) => {
+            if (e.source === window.parent && e.data?.motuNrpBitmaps === true) { bitmaps = true; return; }
             if (e.source !== window.parent || typeof e.data?.motuNrp !== "string") return;
             const msg = JSON.parse(e.data.motuNrp);
             const s = ++ours;

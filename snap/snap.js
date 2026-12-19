@@ -15,6 +15,9 @@ addToLibrary({
     unwinding: 0,
     rewinding: false,
     debug: null,  // read at run time: a library object's fields are evaluated at link time
+    // The thread's Asyncify state, for JIT-compiled code (jit/bytecode_jit.hpp, SNAPSHOTS): 0, 1 unwinding,
+    // 2 rewinding. That code is not instrumented: it checks this word after each call that may park.
+    jit(v) { if (wasmExports['jit_async_addr']) HEAP32[wasmExports['jit_async_addr']() >> 2] = v; },
     log(e, what) {
       var d = HEAPU32[(e + 32) >> 2];
       err(`snap: ${what} table=${wasmTable.length} thread=${HEAPU32[(e + 8) >> 2]} start=${HEAPU32[(e + 12) >> 2]} arg=${HEAPU32[(e + 16) >> 2]} tls=${HEAPU32[(e + 20) >> 2]} sp=${HEAPU32[(e + 24) >> 2]} buf=${HEAPU32[d >> 2] - d - 8}B`);
@@ -27,6 +30,7 @@ addToLibrary({
       // The rewind reached the call that unwound: it returns from here.
       Snap.rewinding = false;
       wasmExports['asyncify_stop_rewind']();
+      Snap.jit(0);
       if (Snap.debug) Snap.log(e, 'rewound');
       return;
     }
@@ -44,6 +48,7 @@ addToLibrary({
       Snap.log(e, `parking: ${names.length} wasm frames${js.length ? ', JS FRAMES BETWEEN: ' + js.join(' | ') : ''} :: ${squeezed.slice(0, 40).join(' < ')}`);
     }
     Snap.unwinding = e;
+    Snap.jit(1);
     wasmExports['asyncify_start_unwind'](HEAPU32[(e + 32) >> 2]);
   },
 
@@ -80,6 +85,9 @@ addToLibrary({
     _snap_set_tls_base(HEAPU32[(e + 20) >> 2]);
     stackRestore(HEAPU32[(e + 24) >> 2]);
     Atomics.store(HEAP32, e >> 2, 1);
+    // JIT-compiled code on this stack: in this thread's table before the rewind reaches it.
+    if (wasmExports['jit_restore_thread']) wasmExports['jit_restore_thread']();
+    Snap.jit(2);
     Snap.rewinding = true;
     wasmExports['asyncify_start_rewind'](HEAPU32[(e + 32) >> 2]);
     try {
@@ -117,6 +125,7 @@ addToLibrary({
       // Parked: the wasm stack is in the buffer; this worker stays idle.
       wasmExports['asyncify_stop_unwind']();
       Snap.unwinding = 0;
+      Snap.jit(0);
       Atomics.store(HEAP32, e >> 2, 3);
       if (Snap.debug ??= typeof process == 'object' && !!process.env.SNAP_DEBUG) Snap.log(e, 'parked');
       var reg = _snap_registry_addr();
