@@ -66,6 +66,8 @@ struct Insn {
   std::vector<std::pair<int32_t, int>> cases;  // switches: (key, target); `a` is the default
   std::vector<char> pops;                      // what a field or invoke instruction takes, bottom first
   char push = 0;                               // and what it leaves (0: nothing)
+  int foff = -1;                               // getfield / putfield compiled inline: the field's offset
+  char ft = 0;                                 // and its descriptor's first character
 };
 
 struct St {
@@ -199,6 +201,8 @@ class Translator {
           if (op == PUTFIELD) i.pops = {'A', k};
           if (op == PUTSTATIC) i.pops = {k};
           if (op == GETSTATIC || op == GETFIELD) i.push = k;
+          int off;
+          if ((op == GETFIELD || op == PUTFIELD) && m_.field && m_.field(bci, off)) { i.foff = off; i.ft = d[0]; }
         } else {
           std::vector<char> args;
           char r;
@@ -525,6 +529,21 @@ class Translator {
     if (i.op == MONITORENTER) { get(r_); i32c(2); u8(op::i32_eq); open_if(); bail(i.bci, pre); close(); }
     reload(post, base);
   }
+  // A field of the type its descriptor starts with, at offset from the object on the wasm stack.
+  void field_access(char t, int offset, bool store) {
+    uint8_t o; uint32_t align;
+    switch (t) {
+      case 'Z': o = store ? op::i32_store8 : op::i32_load8_u; align = 0; break;
+      case 'B': o = store ? op::i32_store8 : op::i32_load8_s; align = 0; break;
+      case 'C': o = store ? op::i32_store16 : op::i32_load16_u; align = 1; break;
+      case 'S': o = store ? op::i32_store16 : op::i32_load16_s; align = 1; break;
+      case 'J': o = store ? op::i64_store : op::i64_load; align = 3; break;
+      case 'F': o = store ? op::f32_store : op::f32_load; align = 2; break;
+      case 'D': o = store ? op::f64_store : op::f64_load; align = 3; break;
+      default: o = store ? op::i32_store : op::i32_load; align = 2; break;  // I, and a reference's load
+    }
+    mem(o, align, (uint32_t) offset);
+  }
   void null_check(int bci, uint32_t ref, const std::vector<char>& s) {
     get(ref); u8(op::i32_eqz);
     open_if(); throw_(bci, 0, [&] { i32c(0); }, [&] { i32c(0); }, s); close();
@@ -804,6 +823,22 @@ class Translator {
       case NEW: helper(i, pre, p, 0); return true;
       case NEWARRAY: case ANEWARRAY: case CHECKCAST: case INSTANCEOF: case MONITOREXIT: helper(i, pre, p, 1); return true;
       default: break;
+    }
+    // An instance field, resolved: loaded or stored in place (a reference's store keeps the helper: its card mark).
+    if (o == GETFIELD && i.foff >= 0) {
+      read(s, d - 1); set(ta_);
+      null_check(i.bci, ta_, s);
+      get(ta_); field_access(i.ft, i.foff, false);
+      write(p, d - 1);
+      return true;
+    }
+    if (o == PUTFIELD && i.foff >= 0 && i.ft != 'L' && i.ft != '[') {
+      read(s, d - 2); set(ta_);
+      null_check(i.bci, ta_, s);
+      get(ta_); read(s, d - 1);
+      if (i.ft == 'Z') { i32c(1); u8(op::i32_and); }  // as the interpreter stores a boolean
+      field_access(i.ft, i.foff, true);
+      return true;
     }
     if (is_member(o) || o == MULTIANEWARRAY) { helper(i, pre, p, i.pops.size()); return true; }
     if (o >= ICONST_M1 && o <= ICONST_5) { i32c(o - ICONST_M1 - 1); write(p, d); return true; }

@@ -16,6 +16,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   m.descriptor = w->descriptor;
   m.is_static = w->is_static != 0;
   m.constant = [w](int bci, char& kind, int64_t& value) { return w->constant(w->ctx, bci, &kind, &value) != 0; };
+  if (w->field) m.field = [w](int bci, int& offset) { return w->field(w->ctx, bci, &offset) != 0; };
   m.member = [w](int bci, std::string& d) {
     char buf[1024];
     if (!w->member(w->ctx, bci, buf, sizeof buf)) return false;

@@ -51,6 +51,13 @@ static int constant(void* c, int bci, char* kind, int64_t* value) {
   return 1;
 }
 
+// Every getfield / putfield as resolved, at a made-up offset: the inline field code is validated too.
+static int field(void* c, int bci, int* offset) {
+  (void) c; (void) bci;
+  *offset = 16;
+  return 1;
+}
+
 static int member(void* c, int bci, char* out, int size) {
   Ctx* x = (Ctx*) c;
   int i = (x->code[bci + 1] << 8) | x->code[bci + 2];
@@ -119,6 +126,7 @@ int main(int argc, char** argv) {
             Ctx ctx{&cp, m.code};
             m.constant = constant;
             m.member = member;
+            m.field = field;
             m.ctx = &ctx;
             m.handlers = hs.data();
             m.handler_count = nh;

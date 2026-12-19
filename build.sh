@@ -42,6 +42,13 @@ if [[ -n "${AOSP_LIBS:-}" ]]; then
     eval "em++ $HWUI_FLAGS -DSK_GANESH -DSK_GL -c $S/aosp/gl/SkiaWebGLPipeline.cpp -o $AOSP_GL/motu_webgl.o"
     OTHER="$(echo "$OTHER" | tr ' ' '\n' | grep -v '/libskia\.a$' | tr '\n' ' ') $AOSP_GL/lib/libskia.a $AOSP_GL/motu_webgl.o"
     export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 ${AOSP_GL_LDFLAGS:-}" # AOSP_GL_LDFLAGS: more, e.g. -sFULL_ES2=1 (native-libs)
+    # Skia's GPU backend out of Asyncify (snap/asyncify-remove.txt): only the render thread runs it, and
+    # an hwui whose render thread parks only while idle (aosp/patches: host RenderThread.cpp) never
+    # parks inside it. An hwui built before that keeps it instrumented.
+    # (grep -c reads it all: with pipefail, grep -q closing the pipe early fails the test on SIGPIPE.)
+    if [[ "${SNAP:-0}" == 1 && $("$(dirname "$(command -v emcc)")/../bin/llvm-nm" "$AOSP_LIBS/lib/libhwui.a" 2>/dev/null | grep -c " snap_park_only_idle$") -gt 0 ]]; then
+      export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -sASYNCIFY_REMOVE=@$S/snap/asyncify-remove.txt"
+    fi
   fi
   export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -fexceptions -Wl,--whole-archive $AOSP_LIBS/lib/libandroid_runtime.a -Wl,--no-whole-archive -Wl,--start-group $OTHER -Wl,--end-group"
 else

@@ -16,6 +16,8 @@ typedef struct {
   int (*constant)(void* ctx, int bci, char* kind, int64_t* value);
   // the field type or method descriptor of the field or invoke instruction at bci into out; 0: none
   int (*member)(void* ctx, int bci, char* out, int size);
+  // The getfield / putfield at bci: 1 and its offset when it is resolved and not volatile (compiled inline).
+  int (*field)(void* ctx, int bci, int* offset);
   void* ctx;
   const int* handlers;  // (start, end, handler) triples
   int handler_count;

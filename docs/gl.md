@@ -81,15 +81,21 @@ instead when measuring.
 | + picture apart from its answer (JVM thread and render thread at once) | (with the above) | |
 | + picture shown as it is (`bitmaprenderer`, no copy on the page's thread) | 47 | 20.5 ms |
 | + Skia without `-fexceptions` (but SkRawCodec) | 48 | 20 ms |
+| + Ganesh out of Asyncify (`snap/asyncify-remove.txt`); quiet machine, interleaved with the above | 53.1 vs 52.1 | 19 ms |
 
 - The page's renderer frame shares the page's process (and thread) since the throttle fix: what the page
   draws there, the JVM's proxied calls wait for. Without pictures at all a frame took 17-19 ms.
 - Skia was all `-fexceptions` for SkRawCodec alone (Android.bp's FIXME): 142 -> 43 JS `invoke_*`
   imports, java.wasm 38.5 -> 36.7 MB, the render thread's work ~15% less. Same pixels.
-- Asyncify left as it is. A profile (build with `--profiling-funcs`) shows the render thread busy ~4% of
-  the time, and the JVM's main thread ~70%: the JIT's `jit_op` (one call per field access, invoke, new,
-  checkcast) 14% alone, the interpreter ~12%. The only code that could leave Asyncify safely (what only
-  the render thread runs) is not what bounds a frame.
+- Asyncify narrowed: Skia's GPU code (`skgpu::*`, `Gr*`, `sktext::gpu::*`) is left out of it. Only the
+  render thread runs it, and that thread now parks for a snapshot only while it waits for work
+  (`snap_park_only_idle` / `snap_set_idle` in snap.c, called by hwui's RenderThread). build.sh passes
+  the list only when libhwui has that guard. java.wasm 36.7 -> 35.7 MB, same 155 answers replayed, same
+  pixels. On the laptop, frames are as fast as before (the render thread was ~4% busy). What it saves is
+  a megabyte less for the phone to download and compile.
+- A profile (build with `--profiling-funcs`) shows the JVM's main thread ~70% busy: the JIT's `jit_op`
+  (one call per field access, invoke, new, checkcast) 14% alone, the interpreter ~12%. That is the next
+  step (the JIT), not the drawing.
 - A render thread never returns to its event loop, and Chromium has no `commit()`: it cannot show
   frames on a canvas of its own (transferControlToOffscreen). Hence the bitmap, shown without a copy.
 

@@ -359,7 +359,7 @@ static int jit_entry(Method* m, intptr_t base, JavaThread* thread) {
 
 static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
-static bool jit_log = false, jit_eager = false;
+static bool jit_log = false, jit_eager = false, jit_fields = true;
 static int jit_threshold = 1000;
 static volatile int jit_compiled = 0;
 volatile int jit_counting = 0;  // aot_profile counts for the JIT (aot_zero.hpp)
@@ -374,6 +374,8 @@ static void jit_settings() {
   jit_log = log != nullptr && strcmp(log, "true") == 0;
   jit_eager = eager != nullptr && strcmp(eager, "true") == 0;
   if (threshold != nullptr) jit_threshold = atoi(threshold);
+  const char* fields = Arguments::get_property("jit.fields");  // -Djit.fields=false: field access through jit_op
+  jit_fields = fields == nullptr || strcmp(fields, "false") != 0;
   jit_state = on != nullptr && strcmp(on, "true") == 0 ? 1 : 0;
   jit_counting = jit_state == 1 && !jit_eager ? 1 : 0;
 }
@@ -449,6 +451,18 @@ static int jit_member(void* ctx, int bci, char* out, int size) {
   return 1;
 }
 
+// An instance field the code may load or store in place: resolved for this bytecode, and not volatile.
+static int jit_field_offset(void* ctx, int bci, int* offset) {
+  Method* m = ((JitCtx*) ctx)->m;
+  Bytecodes::Code c = m->java_code_at(bci);
+  if (c != Bytecodes::_getfield && c != Bytecodes::_putfield) return 0;
+  u2 index = Bytes::get_native_u2(m->bcp_from(bci) + 1);
+  ResolvedFieldEntry* e = m->constants()->resolved_field_entry_at(index);
+  if (!e->is_resolved(c) || e->is_volatile()) return 0;
+  *offset = e->field_offset();
+  return 1;
+}
+
 static address jit_compile(Method* m) {
   if (m->is_native() || m->is_abstract() || m->is_synchronized()) return nullptr;
   ResourceMark rm;
@@ -488,6 +502,7 @@ static address jit_compile(Method* m) {
   w.descriptor = sig;
   w.constant = jit_constant;
   w.member = jit_member;
+  w.field = jit_fields ? jit_field_offset : nullptr;
   w.ctx = &ctx;
   w.handlers = handlers;
   w.handler_count = et.length();

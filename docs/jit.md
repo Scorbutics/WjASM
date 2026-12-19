@@ -34,7 +34,29 @@ Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/sn
 - **Calls between compiled methods**: every call goes through `jit_op` and the interpreter's
   `invoke_method`. A direct call when the callee is compiled, as the AOT tier's `aot_invoke_k` does,
   is the biggest remaining gain.
-- **Fields inline** when their entry is resolved at compile time (with the policy, it mostly is).
+
+## Fields inline (2026-12-20)
+
+An instance field's `getfield` / `putfield` whose entry is resolved (and not volatile) when the method
+is compiled is a load or store at its offset, after a null check; a reference store still goes through
+the helper for its card mark. `-Djit.fields=false` turns it off. Checked: jit/test/check.sh validates
+58,495 Compose methods plus the app's 1,489 in V8 (0 rejected); jit/test/jvm.sh gives the host JVM's
+answers; the lagoon's 155 answers replay. A loop of field reads and writes in compiled methods goes from
+~950 to ~265 ms (3.6x). The lagoon's frames do not change on the laptop (4.2 ms of Java per frame either
+way: a frame waits on drawing, and its Java is mostly calls).
+
+What the cold start is, measured on the laptop (Chromium, android-hello's lagoon):
+- The app's first `launch` is 4-5.5 s of Java on the JVM's main thread: Robolectric's launch and the
+  first composition, mostly calls (method handles, the AOT'd JDK, `jit_op` invokes). Class loading is
+  ~250 ms of it, invokedynamic bootstraps ~250 ms. Likely most of the 10-15 s a phone takes to the first
+  drawing (not profiled there).
+- Compiling more during the snapshot's tour does not help: with `-Djit.threshold=2` the launch takes as
+  long, and the page is ready 5 s later (every thread instantiates the extra modules at restore, and the
+  snapshot is 46 MB bigger).
+- At restore, each of the 5-6 threads that enter compiled code instantiates every module itself (one
+  per method): 0.3-0.8 s of CPU per thread on the laptop. All modules have the same imports and one
+  function, and their code is position-independent: they can be merged into one module per thread
+  (tried in Node: 2,000 modules, 84 ms one by one, 6 ms merged).
 
 ## Why
 

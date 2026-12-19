@@ -19,7 +19,9 @@
 // (tos: the next free word) for that, and read their operands there.
 //
 // What touches the VM (fields, calls, allocation, casts, ldc of objects, athrow, monitors, aastore) is one
-// helper, `op`: it runs that one bytecode on the frame, as the interpreter would. Arrays are inline.
+// helper, `op`: it runs that one bytecode on the frame, as the interpreter would. Arrays are inline, and so
+// are an instance field's loads and a primitive one's stores, once resolved (`field`): the Serial GC puts
+// no barrier on either (a reference's store, its card mark, stays the helper's).
 // Exceptions go to one dispatch block, which asks the VM for this method's handler. A bail-out writes the
 // whole state to the frame and lets the interpreter finish the method.
 //
@@ -66,6 +68,8 @@ struct MethodIn {
   std::function<bool(int bci, char& kind, int64_t& value)> constant;
   // the field's type or the method's descriptor named by the field or invoke instruction at bci
   std::function<bool(int bci, std::string& descriptor)> member;
+  // the getfield or putfield at bci, resolved and not volatile: its offset in the object (false: the helper)
+  std::function<bool(int bci, int& offset)> field;
   std::vector<Handler> handlers;
   Layout layout;
   uint32_t poll_bit = 1;

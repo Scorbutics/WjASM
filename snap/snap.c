@@ -20,6 +20,13 @@ EMSCRIPTEN_KEEPALIVE snap_registry snap_reg = {.magic = SNAP_MAGIC};
 // gen_ffi.py) on this thread's stack: Asyncify cannot unwind through them.
 _Thread_local int snap_js_ffi_depth;
 
+// A thread that parks only while it is idle (hwui's render thread, see its host RenderThread.cpp): what
+// only that thread runs (Skia's GPU backend, snap/asyncify-remove.txt) is left out of Asyncify, so it
+// must never park with such code on its stack. Not idle: it waits as usual, and parks at its next idle wait.
+static _Thread_local int snap_only_idle, snap_idle_now;
+EMSCRIPTEN_KEEPALIVE void snap_park_only_idle(void) { snap_only_idle = 1; }
+EMSCRIPTEN_KEEPALIVE void snap_set_idle(int idle) { snap_idle_now = idle; }
+
 // Set by the host (SNAP_DEBUG): log each thread as it comes back.
 EMSCRIPTEN_KEEPALIVE int snap_debug;
 EMSCRIPTEN_KEEPALIVE int* snap_debug_addr(void) { return &snap_debug; }
@@ -123,6 +130,8 @@ int __wrap_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms) {
   // libffi's JS fallback): JS frames on the stack, which Asyncify cannot unwind. Not a place to park:
   // the call completes, and the thread parks at its next wait.
   if (snap_js_ffi_depth) return __real_emscripten_futex_wait(addr, val, ms);
+  // Busy on what Asyncify cannot unwind (see snap_park_only_idle): its next idle wait parks it.
+  if (snap_only_idle && !snap_idle_now) return __real_emscripten_futex_wait(addr, val, ms);
   if (atomic_load(&snap_reg.requested)) {
     park_self(e);
     return 0;
