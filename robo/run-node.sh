@@ -37,7 +37,7 @@ fi
 # a PNG in a stdout line. Requests and replies stay on stdin/stdout. Pictures are raw too (frameFormat).
 TRANSPORT=stdio
 if [[ "${PAGE:-0}" == 1 ]]; then
-  CP="$S/build/robo-page.jar:$CP"
+  CP="${PAGE_JAR:-$S/build/robo-page.jar}:$CP" # PAGE_JAR: see build-page.sh
   TRANSPORT=page
   EXTRA_PROPS="-Dmotu.frameFormat=raw ${EXTRA_PROPS:-}"
 fi

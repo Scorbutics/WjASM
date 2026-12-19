@@ -12,7 +12,15 @@ addToLibrary({
   $JitInstance: { seen: 0 },
   jit_instance_seen__deps: ['$JitInstance'],
   jit_instance_seen: () => JitInstance.seen,
-  jit_instantiate__deps: ['$wasmTable', '$wasmMemory', '$JitInstance'],
+  $jitRawExport__deps: ['$JitInstance'],
+  $jitRawExport: (f) => {
+    if (!JitInstance.raw) {
+      JitInstance.raw = new Map();
+      if (typeof Asyncify != 'undefined') for (const [original, wrapper] of Asyncify.funcWrappers) JitInstance.raw.set(wrapper, original);
+    }
+    return JitInstance.raw.get(f) || f;
+  },
+  jit_instantiate__deps: ['$wasmTable', '$wasmMemory', '$JitInstance', '$jitRawExport'],
   jit_instantiate: (ptr, len, index) => {
     const bytes = HEAPU8.slice(ptr, ptr + len); // a copy: compiling from shared memory is not allowed
     const module = new WebAssembly.Module(bytes);
@@ -21,7 +29,10 @@ addToLibrary({
       // The program's memory (shared), for code that reads the interpreter's frames.
       if (imp.kind === 'memory') { (imports[imp.module] ??= {})[imp.name] = wasmMemory; continue; }
       // Functions name this program's exports: the runtime helpers the compiled code calls.
-      const f = wasmExports[imp.name];
+      // Asyncify wraps every export in a JS function (its snapshot bookkeeping); compiled code calls the
+      // export itself, as java.wasm's own code does. Through the wrapper, a call cost 40x more Java time
+      // on a phone's Chrome. An unwind still stops at the outer export's wrapper, which is on the stack.
+      const f = jitRawExport(wasmExports[imp.name]);
       if (imp.kind !== 'function' || typeof f !== 'function') throw new Error(`jit: no export ${imp.name} for ${imp.module}.${imp.name}`);
       (imports[imp.module] ??= {})[imp.name] = f;
     }

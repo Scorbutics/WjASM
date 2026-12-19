@@ -45,6 +45,24 @@
     if (!FS.analyzePath("/dev/motu-frames").exists) FS.mkdev("/dev/motu-frames", dev);
   }
 
+  // /dev/motu-gl: asked by the renderer (PageBridge.liveOnCanvas) just before it makes the live view's
+  // renderer. One byte, "1" when that renderer draws on the GPU (aosp/gl/SkiaWebGLPipeline.cpp), else
+  // "0"; `ask` decides, and arms the pipeline when it says yes (the next renderer made takes it).
+  function glDevice(FS, ask) {
+    const dev = FS.makedev(64, 8);
+    FS.registerDevice(dev, {
+      read(stream, buffer, offset, length) {
+        if (stream.motuAnswered || length < 1) return 0;
+        stream.motuAnswered = true;
+        buffer[offset] = ask() ? 0x31 : 0x30;
+        return 1;
+      },
+      write: () => 0,
+    });
+    if (!FS.analyzePath("/dev").exists) FS.mkdir("/dev");
+    if (!FS.analyzePath("/dev/motu-gl").exists) FS.mkdev("/dev/motu-gl", dev);
+  }
+
   // B G R A in memory -> R G B A, for ImageData.
   function toRgba(pixels) {
     const words = pixels.byteOffset % 4 === 0 ? new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4)
@@ -57,7 +75,7 @@
     return out;
   }
 
-  const api = { frameDevice, toRgba };
+  const api = { frameDevice, glDevice, toRgba };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.WjasmFrames = api;
 })(typeof self !== "undefined" ? self : this);

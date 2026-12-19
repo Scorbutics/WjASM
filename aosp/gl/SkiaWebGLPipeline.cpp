@@ -7,14 +7,21 @@
 // CanvasContext::create (patched) asks `motu_live_pipeline` once. Every other renderer — evidence
 // captures — stays on the CPU raster, so evidence frames are unchanged.
 //
-// The window is still the ImageReader's: only its size is read. Nothing is queued into it; the picture
-// is on the canvas, which the browser composites when the frame's JS task ends.
+// The window is still the ImageReader's: only its size is read. Nothing is queued into it.
+//
+// WjASM: hwui's render thread is a pthread, a worker with no DOM, in a frame the page does not show. So
+// the context is on an OffscreenCanvas that thread makes itself (WebGL calls are not proxied in this
+// build: they run on the thread that owns the context), and each whole frame leaves as an ImageBitmap
+// (transferToImageBitmap: the GPU's picture, no readback), posted to the frame's main thread, which
+// hands it to the page with the tick's answer (snap/web/snap-web.js). Nothing of the context is in a
+// snapshot: it is made at the first live frame after a restore (the page arms it only then).
 #include <emscripten.h>
 #include <emscripten/html5.h>
 #include <GLES3/gl3.h>
 #include <system/window.h>
 
 #include "include/core/SkColorSpace.h"
+#include "include/core/SkPixmap.h"
 #include "include/core/SkSurface.h"
 #include "include/gpu/GrBackendSurface.h"
 #include "include/gpu/GrDirectContext.h"
@@ -42,6 +49,50 @@ namespace {
 EMSCRIPTEN_WEBGL_CONTEXT_HANDLE gWebGL = 0;
 sk_sp<GrDirectContext> gGr;
 
+// A WebGL2 context on a new OffscreenCanvas of this thread: its handle, or 0.
+EM_JS(int, motu_gl_create, (), {
+    if (typeof OffscreenCanvas == 'undefined') return 0;
+    return GL.createContext(new OffscreenCanvas(1, 1), {
+        majorVersion: 2, minorVersion: 0, alpha: false, depth: false, stencil: true, antialias: false,
+        premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false, enableExtensionsByDefault: true,
+    });
+});
+// The canvas at the window's size (resizing clears it: only when the size moved).
+EM_JS(void, motu_gl_size, (int w, int h), {
+    const c = GLctx.canvas;
+    if (c.width != w || c.height != h) { c.width = w; c.height = h; }
+});
+// The frame just drawn, to the main thread: the canvas's buffer itself, moved (a new one replaces it).
+EM_JS(void, motu_gl_present, (), {
+    const c = GLctx.canvas, bitmap = c.transferToImageBitmap();
+    postMessage({ motuGLFrame: bitmap, width: c.width, height: c.height }, [bitmap]);
+});
+
+// A frame drawn without the GPU (no context could be made: see useGpu), to the main thread as pixels,
+// RGBA premultiplied (the window is opaque); the frame's main thread makes them a bitmap.
+EM_JS(void, motu_gl_present_pixels, (const void* ptr, int w, int h, int rowBytes), {
+    const n = h * rowBytes, copy = new Uint8ClampedArray(n);
+    copy.set(HEAPU8.subarray(ptr, ptr + n));
+    postMessage({ motuGLPixels: copy.buffer, width: w, height: h, rowBytes: rowBytes }, [copy.buffer]);
+});
+
+bool gForceRaster = false;  // the page asked for the fallback (motu_webgl_arm(2)): to test it
+int gGpu = -1;              // decided once: 1 on the GPU, 0 drawn by Skia's CPU raster in this pipeline
+
+GrDirectContext* webgl();
+
+// Whether frames are drawn on the GPU. When no WebGL2 context can be made on this thread (the page's
+// probe passed, the context did not), the pipeline still answers: it draws with Skia's CPU raster and
+// sends the pixels the same way, so the page never waits for frames that cannot come.
+bool useGpu() {
+    if (gGpu < 0) {
+        gGpu = !gForceRaster && webgl() != nullptr;
+        if (!gGpu) ALOGE("motu webgl: drawing the live view without the GPU");
+    }
+    return gGpu == 1;
+}
+
 GrDirectContext* webgl() {
     if (gGr) {
         emscripten_webgl_make_context_current(gWebGL);
@@ -54,10 +105,11 @@ GrDirectContext* webgl() {
     attrs.antialias = false;   // Skia anti-aliases itself, as on the device
     attrs.stencil = true;      // Ganesh clips with the stencil
     attrs.depth = false;
-    attrs.preserveDrawingBuffer = true;  // a skipped frame keeps showing the last one
-    gWebGL = emscripten_webgl_create_context("#gl", &attrs);
+    attrs.preserveDrawingBuffer = false;  // each frame is moved out whole; a skipped one sends nothing
+    (void)attrs;  // motu_gl_create's own (the same choices)
+    gWebGL = motu_gl_create();
     if (gWebGL <= 0) {
-        ALOGE("motu webgl: no WebGL2 context on #gl (%d)", (int)gWebGL);
+        ALOGE("motu webgl: no WebGL2 context on an OffscreenCanvas (%d)", (int)gWebGL);
         return nullptr;
     }
     emscripten_webgl_make_context_current(gWebGL);
@@ -93,10 +145,10 @@ public:
         SkImageInfo info = SkImageInfo::Make(w, h, getSurfaceColorType(), kPremul_SkAlphaType,
                                              getSurfaceColorSpace());
         SkSurfaceProps props(0, kUnknown_SkPixelGeometry);
-        GrDirectContext* gr = webgl();
+        GrDirectContext* gr = useGpu() ? webgl() : nullptr;
         node->setLayerSurface(gr ? SkSurfaces::RenderTarget(gr, skgpu::Budgeted::kYes, info, 0,
                                                             kTopLeft_GrSurfaceOrigin, &props)
-                                 : nullptr);
+                                 : SkSurfaces::Raster(info, &props));
         if (node->getLayerSurface()) {
             Matrix4 windowTransform;
             damageAccumulator.computeCurrentTransform(&windowTransform);
@@ -111,6 +163,7 @@ public:
     bool hasHardwareBuffer() override { return false; }
 
     MakeCurrentResult makeCurrent() override {
+        if (!useGpu()) return MakeCurrentResult::AlreadyCurrent;
         return webgl() ? MakeCurrentResult::AlreadyCurrent : MakeCurrentResult::Failed;
     }
     Frame getFrame() override { return Frame(mWidth, mHeight, 0); }
@@ -124,10 +177,14 @@ public:
         LightingInfo::updateLighting(lightGeometry, lightInfo);
         renderFrame(*layerUpdateQueue, dirty, renderNodes, opaque, contentDrawBounds, mSurface,
                     SkMatrix::I());
+        if (!useGpu()) {
+            SkPixmap pm;
+            if (mSurface->peekPixels(&pm)) motu_gl_present_pixels(pm.addr(), pm.width(), pm.height(), (int)pm.rowBytes());
+            return {true, DrawResult::kUnknownTime, android::base::unique_fd{}};
+        }
         gGr->flushAndSubmit(mSurface.get(), GrSyncCpu::kNo);
-        // A whole frame is on the canvas: the page may show it (an empty canvas over the CPU frame
-        // would be a black flash while the first GL frame is still being made).
-        EM_ASM({ globalThis.motuGLFrame?.(); });
+        // A whole frame is on the canvas: it goes to the page now.
+        motu_gl_present();
         return {true, DrawResult::kUnknownTime, android::base::unique_fd{}};
     }
 
@@ -143,13 +200,16 @@ public:
         if (!window) return true;
         window->query(window, NATIVE_WINDOW_WIDTH, &mWidth);
         window->query(window, NATIVE_WINDOW_HEIGHT, &mHeight);
+        if (!useGpu()) {
+            mSurface = SkSurfaces::Raster(SkImageInfo::Make(mWidth, mHeight, kRGBA_8888_SkColorType,
+                                                            kPremul_SkAlphaType, mSurfaceColorSpace));
+            return mSurface != nullptr;
+        }
         GrDirectContext* gr = webgl();
         if (!gr) return false;
         // Resizing a canvas clears it, and the browser may composite that cleared canvas before the
         // next draw: a black frame. So resize only when the size moved.
-        int cw = 0, ch = 0;
-        emscripten_get_canvas_element_size("#gl", &cw, &ch);
-        if (cw != mWidth || ch != mHeight) emscripten_set_canvas_element_size("#gl", mWidth, mHeight);
+        motu_gl_size(mWidth, mHeight);
         GrGLFramebufferInfo fb{0, GL_RGBA8};
         GrBackendRenderTarget target = GrBackendRenderTargets::MakeGL(mWidth, mHeight, 0, 8, fb);
         mSurface = SkSurfaces::WrapBackendRenderTarget(gr, target, kBottomLeft_GrSurfaceOrigin,
@@ -160,7 +220,7 @@ public:
     [[nodiscard]] android::base::unique_fd flush() override { return android::base::unique_fd(-1); }
     void onStop() override {}
     bool isSurfaceReady() override { return mSurface != nullptr; }
-    bool isContextReady() override { return gGr != nullptr; }
+    bool isContextReady() override { return gGr != nullptr || gGpu == 0; }
     const SkM44& getPixelSnapMatrix() const override {
         static const SkM44 sSnap = SkM44();
         return sSnap;
@@ -180,7 +240,11 @@ bool gArmed = false;
 }
 
 // The page arms it just before the live view's renderer is created; the next CanvasContext takes it.
-extern "C" EMSCRIPTEN_KEEPALIVE void motu_webgl_arm(int on) { gArmed = on != 0; }
+// 2: armed, and drawn without the GPU (the fallback, to test it).
+extern "C" EMSCRIPTEN_KEEPALIVE void motu_webgl_arm(int on) {
+    gArmed = on != 0;
+    if (on == 2) android::uirenderer::skiapipeline::gForceRaster = true;
+}
 
 // Asked by CanvasContext::create (patched): the WebGL pipeline for the armed renderer, else null (CPU).
 extern "C" android::uirenderer::renderthread::IRenderPipeline* motu_live_pipeline(

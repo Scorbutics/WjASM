@@ -62,6 +62,53 @@
   // Raw frames by the renderer's sequence number (frames-device.js), and the PNG the lagoon is sent: the
   // browser's own encoder, as CheerpJ's page does, not one in the JVM.
   const rawFrames = new Map();
+
+  // Live frames drawn on the GPU (aosp/gl/SkiaWebGLPipeline.cpp): hwui's render thread, a worker, posts
+  // each as an ImageBitmap. A restored page that answers a page in this browser asks for them (not
+  // `?cpu`, and WebGL2 on an OffscreenCanvas here). One per answer naming a GL frame ("gl"), in order:
+  // an answer can come before its frame (hwui lets the JVM go on once the frame is synced, and draws
+  // it after), and then waits for it.
+  // Asked where the render thread will ask it, in a worker (a browser may have WebGL2 on its page and not
+  // in a worker); answered long before the renderer asks (it asks after the restore, at its first frame).
+  const GL_ASKED = BRIDGE && mode === "restore" && !q.has("cpu") && typeof OffscreenCanvas !== "undefined";
+  let GL_WANTED = false;
+  if (GL_ASKED) {
+    const probe = new Worker(URL.createObjectURL(new Blob([
+      'let ok = false; try { const gl = new OffscreenCanvas(1, 1).getContext("webgl2"); ok = !!gl; gl?.getExtension("WEBGL_lose_context")?.loseContext(); } catch {} postMessage(ok);',
+    ], { type: "text/javascript" })));
+    probe.onmessage = (e) => { GL_WANTED = e.data === true; probe.terminate(); };
+  }
+  let glLatest = null, glMade = 0, glTaken = 0, glWaiter = null, glOrder = Promise.resolve();
+  if (GL_ASKED) {
+    const Native = window.Worker;
+    const Hooked = function (...args) {
+      const w = new Native(...args);
+      w.addEventListener("message", (e) => {
+        const d = e.data;
+        if (!d || !(d.motuGLFrame || d.motuGLPixels)) return;
+        // Pixels: the pipeline's fallback without the GPU. Made bitmaps in order, as frames come.
+        glOrder = glOrder.then(async () => {
+          const bitmap = d.motuGLFrame || await createImageBitmap(new ImageData(new Uint8ClampedArray(d.motuGLPixels), d.width, d.height));
+          glLatest?.bitmap.close();
+          glLatest = { bitmap, width: d.width, height: d.height };
+          glMade++;
+          const go = glWaiter; glWaiter = null; go?.();
+        });
+      });
+      return w;
+    };
+    Hooked.prototype = Native.prototype;
+    window.Worker = Hooked;
+  }
+  const takeGl = () => { const f = glLatest; glLatest = null; glTaken = Math.max(glTaken, glMade); return f; };
+  function nextGlFrame(ms) {
+    glTaken++;
+    if (glMade >= glTaken) return Promise.resolve(takeGl());
+    return new Promise((ok) => {
+      const t = setTimeout(() => { glWaiter = null; ok(takeGl()); }, ms);
+      glWaiter = () => { clearTimeout(t); ok(takeGl()); };
+    });
+  }
   let canvas = null;
   async function pngOf(f) {
     const t = performance.now();
@@ -385,6 +432,14 @@
         // /dev/motu-frames: a renderer on the page transport (PAGE=1) writes its frames there, raw; the
         // answer that names one follows (frame "rgba" / "raw"), and gets the picture made here.
         WjasmFrames.frameDevice(FS, (f) => { rawFrames.set(f.seq, f); });
+        WjasmFrames.glDevice(FS, () => {
+          const yes = GL_WANTED && bitmaps && typeof Module._motu_webgl_arm === "function";
+          // `wjasm-gl` = "raster" in this origin's storage: the pipeline's fallback without the GPU, to test it.
+          let raster = false; try { raster = localStorage.getItem("wjasm-gl") === "raster"; } catch {}
+          if (yes) Module._motu_webgl_arm(raster ? 2 : 1);
+          spike.info.gl = yes;
+          return yes;
+        });
         if (script.length || BRIDGE) {
           // Live standard input (browser-jvm's stdin shim), FIONREAD answered from it. The standard
           // streams exist once FS.init has run (default devices: print and printErr still apply).
@@ -454,9 +509,15 @@
             const seq = theirs.get(m.seq);
             if (m.type !== "event") theirs.delete(m.seq);
             const raw = m.type !== "event" && (m.frame === "rgba" || m.frame === "raw") ? rawFrames.get(m.seq) : null;
+            const gl = m.type !== "event" && m.frame === "gl";
             if (raw) rawFrames.delete(m.seq);
             inOrder = inOrder
               .then(async () => {
+                if (gl) {
+                  const f = await nextGlFrame(2000);
+                  if (f) return toParent({ motuNrp: JSON.stringify({ ...m, frame: "bitmap", width: f.width, height: f.height, seq }), motuNrpBitmap: f.bitmap }, [f.bitmap]);
+                  return toParent({ motuNrp: JSON.stringify({ ...m, frame: "none", seq }) }); // the page keeps what it shows
+                }
                 if (raw && bitmaps) {
                   const bitmap = await bitmapOf(raw);
                   return toParent({ motuNrp: JSON.stringify({ ...m, frame: "bitmap", width: raw.width, height: raw.height, seq }), motuNrpBitmap: bitmap }, [bitmap]);

@@ -30,6 +30,7 @@ public final class PageBridge {
     private PageBridge() {}
 
     private static final Path FRAMES = Paths.get("/dev/motu-frames");
+    private static final Path GL = Paths.get("/dev/motu-gl");
     private static final int MAGIC = 0x4D52464D; // "MFRM"
     private static final BufferedReader IN = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
     private static ByteBuffer out = ByteBuffer.allocateDirect(0);
@@ -70,8 +71,17 @@ public final class PageBridge {
         write(3, seq, width, height, null, bytes);
     }
 
+    /**
+     * Whether the live view's renderer, made next, draws on the GPU: asked of the page (/dev/motu-gl,
+     * snap/frames-device.js), which arms that pipeline when it answers yes. Its frames then reach the
+     * page from hwui's render thread, and a tick names them "gl". No device (the Node runner): no.
+     */
     public static boolean liveOnCanvas() {
-        return false;
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(GL)) {
+            return in.read() == '1';
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     public static void mark(String phase) {}

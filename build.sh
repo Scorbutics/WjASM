@@ -33,6 +33,16 @@ fi
 if [[ -n "${AOSP_LIBS:-}" ]]; then
   cp "$S/snap/android_onload.c" "$SHIM/"
   OTHER=$(ls "$AOSP_LIBS"/lib/*.a | grep -v '/libandroid_runtime\.a$' | tr '\n' ' ')
+  # AOSP_GL=<dir>: the live surface on the GPU (aosp/gl/SkiaWebGLPipeline.cpp, WebGL2 on an OffscreenCanvas
+  # of hwui's render thread): Skia with its Ganesh GL backend, built by `aosp/build.py --gl` into <dir>,
+  # in place of the CPU-only one, and the pipeline compiled with hwui's own flags. Evidence frames stay
+  # on the CPU raster either way (only the renderer the page arms takes the pipeline).
+  if [[ -n "${AOSP_GL:-}" ]]; then
+    HWUI_FLAGS=$(awk '/^build .*\/libhwui\/.*renderthread\/CanvasContext.cpp.o: cc/{getline; sub(/^  flags = /,""); print; exit}' "$AOSP_LIBS/build.ninja")
+    eval "em++ $HWUI_FLAGS -DSK_GANESH -DSK_GL -c $S/aosp/gl/SkiaWebGLPipeline.cpp -o $AOSP_GL/motu_webgl.o"
+    OTHER="$(echo "$OTHER" | tr ' ' '\n' | grep -v '/libskia\.a$' | tr '\n' ' ') $AOSP_GL/lib/libskia.a $AOSP_GL/motu_webgl.o"
+    export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 ${AOSP_GL_LDFLAGS:-}" # AOSP_GL_LDFLAGS: more, e.g. -sFULL_ES2=1 (native-libs)
+  fi
   export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -fexceptions -Wl,--whole-archive $AOSP_LIBS/lib/libandroid_runtime.a -Wl,--no-whole-archive -Wl,--start-group $OTHER -Wl,--end-group"
 else
   rm -f "$SHIM/android_onload.c"

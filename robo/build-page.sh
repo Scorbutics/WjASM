@@ -4,8 +4,11 @@
 # would change a file every existing snapshot holds open.
 set -euo pipefail
 S="$(cd "$(dirname "$0")/.." && pwd)"
+# PAGE_JAR=<path>: another jar than build/robo-page.jar (a snapshot holds its jar open: one with other
+# page natives goes beside it, never over it).
+J="${PAGE_JAR:-$S/build/robo-page.jar}"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 "$S/build/host/images/jdk/bin/javac" --release 11 -nowarn -d "$T" $(find "$S/robo/page-patches" -name '*.java')
-"$S/build/host/images/jdk/bin/jar" --create --date=2010-01-01T00:00:02Z --file "$S/build/robo-page.jar.tmp" -C "$T" .
-mv -f "$S/build/robo-page.jar.tmp" "$S/build/robo-page.jar"
-unzip -l "$S/build/robo-page.jar" | tail -1
+"$S/build/host/images/jdk/bin/jar" --create --date=2010-01-01T00:00:02Z --file "$J.tmp" -C "$T" .
+mv -f "$J.tmp" "$J"
+unzip -l "$J" | tail -1
