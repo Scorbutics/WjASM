@@ -733,6 +733,26 @@ and 1.2 s for gzip.
   native memory (Skia, fonts, AOSP), and the survivor spaces (2 × 17 MB,
   which Java cannot fill).
 
+**Measured again on the 250 MB snapshot (2026-12-19, 09:00–10:00).**
+Chrome 158, `aot/screens-bench.sh 5 final` and `aot/startup-bench.js`.
+The load average was 3–16 (other sessions' builds), so differences under
+about 1 ms are noise.
+
+| Median of 5 (ms) | draw, 2nd pass | recompose | steady draw |
+| :-- | --: | --: | --: |
+| People list, CheerpJ | 9.7 | 19.4 | 8.7 |
+| People list, ours | 9.4 | 13.8 | 8.4 |
+| Expense form, CheerpJ | 11.4 | 21.8 | 8.7 |
+| Expense form, ours | 8.5 | 14.4 | 9.1 |
+
+| First visit, first frame (median of 3) | localhost | 100 Mbps / 20 ms | 25 Mbps / 40 ms |
+| :-- | --: | --: | --: |
+| ours, 250 MB snapshot (91.9 MB brotli) | 5.4 s | 13.3 s | 39.0 s |
+| ours, 430 MB snapshot (110 MB brotli) | 6.7 s | 15.9 s | 46.4 s |
+| CheerpJ (93.5 MB) | 30.8 s | 37.2 s | 76.7 s |
+
+The committed heap did not slow frames down.
+
 **Kept in the spike now:** the list in use (`aot/lists/hot-1100.list`)
 and the helpers (`aot/tools/`: `frames.py`, `hotset.py`, `pnghash.py`,
 `wasmnames.py`, `evict.py`).

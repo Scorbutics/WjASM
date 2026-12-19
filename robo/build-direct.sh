@@ -3,8 +3,8 @@
 # copied into robo/direct-patches; MotuClassFix there gates its CheerpJ workaround (-Dmotu.classfix.inner).
 set -euo pipefail
 S="$(cd "$(dirname "$0")/.." && pwd)"
-APP=${APP:-/mnt/dev/motu/examples/android-hello}
-CP=$(grep -v "^$" "$APP/motu/android/build/classpath.txt" | paste -sd:)
+. "$S/env.sh"
+CP=$(grep -v "^$" "$CLASSPATH_FILE" | paste -sd:)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 "$S/build/host/images/jdk/bin/javac" --release 11 -nowarn -d "$T" -cp "$CP" $(find "$S/robo/direct-patches" -name '*.java')
 "$S/build/host/images/jdk/bin/jar" --create --date=2010-01-01T00:00:02Z --file "$S/build/robo-direct.jar" -C "$T" .

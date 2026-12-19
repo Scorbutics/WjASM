@@ -5,7 +5,7 @@
 //   node robo/drive-chrome.js [runs=5]   (snap/web/serve.js on 8870; files in out/robo/)
 //   ROBO=robo-native SITE=snap-native node robo/drive-chrome.js 5    Phase 4: frames drawn on the canvas
 "use strict";
-const { chromium } = require(process.env.PLAYWRIGHT || "/mnt/dev/motu/node_modules/.pnpm/playwright@1.62.1/node_modules/playwright");
+const { chromium } = require("../tools/env.js").playwright();
 const runs = Number(process.argv[2] || 5);
 const ROBO = process.env.ROBO || "robo";
 const U = (process.env.SPIKE_URL || "http://127.0.0.1:8870/snap/web/index.html") +

@@ -6,7 +6,7 @@
 // With a script of many draw passes, each pass's median is printed and "steady" is the median of the last 5.
 // The pack (robo/pack-reads.js) holds the host files a restore of that snapshot reads.
 "use strict";
-const { chromium } = require("/mnt/dev/motu/node_modules/.pnpm/playwright@1.62.1/node_modules/playwright");
+const { chromium } = require("../tools/env.js").playwright();
 const [site, snap, files, runsArg = "5", script = "out/aot/frames-after.nrp"] = process.argv.slice(2);
 const U = `http://127.0.0.1:8870/snap/web/index.html?mode=restore&site=../../out/${site}&snap=../../${snap}&files=../../${files}&script=../../${script}`;
 const median = (a) => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };

@@ -6,14 +6,13 @@
 set -euo pipefail
 S="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="$1"; SITE="$2"; SCRIPT="$3"; FILE="${4:-}"
-APP=${APP:-/mnt/dev/motu/examples/android-hello}
-CP=$(paste -sd: "$APP/motu/android/build/classpath.txt")
+. "$S/env.sh"  # APP, CLASSPATH_FILE, WEBN, JVM_MOUNTS (local.env)
+CP=$(grep -v "^$" "$CLASSPATH_FILE" | paste -sd:)
 # NATIVE=1: Robolectric's native graphics, linked into java.wasm (Phase 4; the site must be an AOSP_LIBS
 # build). The loader patch (robo/patches, built into build/robo-patches.jar) goes first on the path.
 # Fonts and ICU data are the copies the CheerpJ stage serves.
 GRAPHICS=LEGACY
 if [[ "${NATIVE:-0}" == 1 ]]; then
-  WEBN=$APP/motu/android/build/web/native
   CP="$S/build/robo-patches.jar:$CP"
   GRAPHICS=NATIVE
   EXTRA_PROPS="-Dmotu.zero=true -Dmotu.zero.fonts=$WEBN/fonts/ -Dmotu.zero.icu=$WEBN/icudt75l.dat ${EXTRA_PROPS:-}"
@@ -36,7 +35,7 @@ if [[ "${DIRECT:-0}" == 1 ]]; then
 fi
 VM="-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=128m -XX:MaxMetaspaceSize=256m -Xmx${XMX:-512m} -Xms${XMS:-64m} --enable-native-access=ALL-UNNAMED"
 PROPS="-Djava.awt.headless=true -Drobolectric.graphicsMode=$GRAPHICS -Drobolectric.sqliteMode=LEGACY -Drobolectric.offline=true -Drobolectric.dependency.dir=$ALL -Dmotu.transport=stdio -Dmotu.renderer= -Dmotu.phases=false -Dmotu.witness=false -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en --add-opens=java.base/java.io=ALL-UNNAMED ${EXTRA_PROPS:-}"
-export JVM_MOUNTS=/mnt/dev/motu,/mnt/dev/motu-wasm-jvm,$HOME/.gradle,$HOME/.m2 JVM_CWD=${JVM_CWD:-$APP/app}
+export JVM_CWD=${JVM_CWD:-$APP/app}
 # The script is fed live (one message per answer; "!snapshot" lines take the snapshot), see jvm-node.js.
 export JVM_SCRIPT="$SCRIPT"
 case "$MODE" in

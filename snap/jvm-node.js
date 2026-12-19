@@ -355,8 +355,10 @@ async function main() {
       const FS = Module.FS, ask = "/tmp/motu-snapgc", done = ask + ".done", t = performance.now();
       FS.writeFile(ask, "");
       const poll = () => {
-        if (FS.analyzePath(done).exists) {
-          const answer = new TextDecoder().decode(FS.readFile(done)).trim();
+        // Complete once its line ends (the file exists, empty, a moment before it is written).
+        const text = FS.analyzePath(done).exists ? new TextDecoder().decode(FS.readFile(done)) : "";
+        if (text.endsWith("\n")) {
+          const answer = text.trim();
           FS.unlink(ask); FS.unlink(done);
           if (answer.startsWith("error")) return reject(new Error(`snapshot GC: ${answer}`));
           const [zeroed, javaMs, ...pools] = answer.split(" ");
@@ -394,7 +396,7 @@ async function main() {
       if (!l.startsWith("NRP ")) return;
       let m;
       try { m = JSON.parse(l.slice(4)); } catch { return; }
-      if (m.seq !== waiting) return;
+      if (m.seq !== waiting || m.type === "event") return; // events come before the answer, under its seq
       console.error(`[jvm-node] seq ${m.seq} ${m.type} at ${ms()} ms, answered in ${(performance.now() - sentAt).toFixed(0)} ms`);
       waiting = null;
       next();

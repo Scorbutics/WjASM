@@ -16,7 +16,7 @@ const header = JSON.parse(snap.toString("utf8", 8, 8 + snap.readUInt32LE(4)));
 const byPath = new Map(reads.map((f) => [f.path, f]));
 // Only host files: a descriptor on /jdk (the bundle) or /dev (Emscripten's devices) is the runtime's own,
 // even where the host has a file of the same name (/dev/urandom).
-const roots = (process.env.JVM_MOUNTS || "/mnt/dev/motu,/mnt/dev/motu-wasm-jvm," + require("os").homedir()).split(",").filter(Boolean);
+const roots = require("../tools/env.js").mounts();
 for (const s of header.js.streams) {
   if (byPath.has(s.path) || !roots.some((r) => s.path.startsWith(r + "/")) || !fs.existsSync(s.path)) continue;
   byPath.set(s.path, { path: s.path, size: fs.statSync(s.path).size, pages: [] });

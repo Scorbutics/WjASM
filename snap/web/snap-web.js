@@ -15,6 +15,12 @@
   // instead of IndexedDB; &files=<url>: host files it needs (robo/pack-reads.js); &script=<url>: NRP
   // messages fed to standard input after the restore, one per answer (as JVM_SCRIPT in jvm-node.js).
   const snapUrl = q.get("snap"), filesUrl = q.get("files"), scriptUrl = q.get("script");
+  // ?bridge (with mode=restore): the renderer of the page that frames this one, as motu's lagoon speaks to
+  // its in-browser renderer (@motujs/native-islands FrameSocket): NRP messages posted in as
+  // { motuNrp: text }, every answer posted back the same way, and motuNrpReady / motuNrpCredit /
+  // motuNrpProgress / motuNrpFailed around them.
+  const BRIDGE = q.has("bridge") && window.parent !== window;
+  const toParent = (m) => { if (BRIDGE) window.parent.postMessage(m, "*"); };
 
   const PAGE = 65536, WORK = "/work", APP = WORK + "/app", JAVA_HOME = "/jdk";
   const spike = (window.__spike = { mode, done: false, code: null, lines: [], marks: {}, info: {} });
@@ -23,12 +29,15 @@
   const outEl = document.getElementById("out");
   let onNrp = null;
   const line = (s) => {
-    spike.lines.push(s); outEl.textContent += s + "\n";
+    const nrp = s.startsWith("NRP ");
+    // A bridge's answers carry its frames (PNG in base64): not kept, not shown.
+    if (!(BRIDGE && nrp)) { spike.lines.push(s); outEl.textContent += s + "\n"; }
     if (!spike.marks.firstLine) mark("firstLine");
     if (onNrp && s.startsWith("NRP ")) { try { onNrp(JSON.parse(s.slice(4))); } catch (e) { console.error(e); } }
   };
   const finish = (code, error) => {
     spike.code = code; spike.error = error || null; spike.done = true; mark("done");
+    toParent({ motuNrpFailed: error ? String(error).slice(0, 300) : `the JVM exited with ${code}` });
     status(`${mode}: ${error ? "error: " + error : "exit " + code} — ` + Object.entries(spike.marks).map(([k, v]) => `${k} ${v} ms`).join(", "));
   };
   window.addEventListener("error", (e) => { if (!spike.done) finish(-1, String(e.message)); });
@@ -269,6 +278,8 @@
 
   try {
     mark("start");
+    toParent({ motuNrpCredit: { text: "WjASM: OpenJDK in WebAssembly", href: "https://github.com/Scorbutics/WjASM" } });
+    toParent({ motuNrpProgress: { step: "runtime", at: Math.round(performance.now()) } });
     let snap = null;
     const loads = [
       JvmHost.fetchBundle(site + "/jdk.bundle.gz"),
@@ -282,6 +293,7 @@
     const [jdk, wasmModule, , stored, pack, scriptText] = await Promise.all(loads);
     await mountsLoad;
     mark("loaded");
+    toParent({ motuNrpProgress: { step: "jvm", bytes: spike.info.downloaded || 0, at: Math.round(performance.now()) } });
     if (mode === "restore") {
       if (!stored) throw new Error("no snapshot named " + key);
       snap = stored;
@@ -314,7 +326,7 @@
         Object.assign(Module.ENV, { HOME: "/home/java", USER: "java", LANG: "C.UTF-8" });
         if (pack) { writePackedFiles(FS, pack); hookHostLookups(FS); }
         if (snap) { mkdirp(FS, snap.js.cwd); restoreJsState(FS, snap.js); }
-        if (script.length) {
+        if (script.length || BRIDGE) {
           // Live standard input (browser-jvm's stdin shim), FIONREAD answered from it. The standard
           // streams exist once FS.init has run (default devices: print and printErr still apply).
           if (!FS.getStream(0)) FS.init();
@@ -366,6 +378,34 @@
       Module.onRuntimeInitialized = () => {
         spike.info.threads = Module.snapResumeThreads();
         mark("resumed");
+        if (BRIDGE) {
+          // Each request goes in under a sequence number of this page's (the renderer has answered the
+          // snapshot's own requests already), and its answers go back under the page's.
+          const push = (text) => {
+            const bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox();
+            new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
+            Module._jvm_stdin_push(bytes.length);
+          };
+          const theirs = new Map();
+          let ours = 1000;
+          onNrp = (m) => {
+            if (!theirs.has(m.seq)) return;
+            const seq = theirs.get(m.seq);
+            if (m.type !== "event") theirs.delete(m.seq);
+            toParent({ motuNrp: JSON.stringify({ ...m, seq }) });
+          };
+          addEventListener("message", (e) => {
+            if (e.source !== window.parent || typeof e.data?.motuNrp !== "string") return;
+            const msg = JSON.parse(e.data.motuNrp);
+            const s = ++ours;
+            theirs.set(s, msg.seq);
+            push(JSON.stringify({ ...msg, seq: s }) + "\n");
+          });
+          toParent({ motuNrpProgress: { step: "screen", at: Math.round(performance.now()) } });
+          toParent({ motuNrpReady: true });
+          status("bridge: answering the page that framed this one");
+          return;
+        }
         if (script.length) {
           // One message at a time: the next once the renderer has answered (mark "seq<n>").
           let at = 0, waiting = null;

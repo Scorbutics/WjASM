@@ -12,8 +12,7 @@ const integrity = require("../integrity.js");
 
 const ROOT = path.resolve(__dirname, "../..");
 const PORT = Number(process.argv[2] || 8870);
-const MOUNTS = (process.env.JVM_MOUNTS || `/mnt/dev/motu,/mnt/dev/motu-wasm-jvm,${require("os").homedir()}/.gradle,${require("os").homedir()}/.m2`)
-  .split(",").filter(Boolean).map((r) => path.resolve(r) + "/");
+const MOUNTS = require("../../tools/env.js").mounts().map((r) => path.resolve(r) + "/");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".gz": "application/octet-stream", ".class": "application/octet-stream", ".json": "application/json" };
 
 http.createServer((req, res) => {
@@ -55,6 +54,9 @@ http.createServer((req, res) => {
       "Accept-Ranges": "bytes",
       "Cross-Origin-Opener-Policy": "same-origin",
       "Cross-Origin-Embedder-Policy": "require-corp",
+      // Isolated even when framed by a page that is not (a motu lagoon frames the renderer page): the
+      // threads need SharedArrayBuffer. Chrome; elsewhere the embedder must be isolated itself.
+      "Document-Isolation-Policy": "isolate-and-require-corp",
       "Cache-Control": "no-cache",
     };
     const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || "");

@@ -3,3 +3,4 @@ build/
 browser-jvm/
 out/
 __pycache__/
+local.env

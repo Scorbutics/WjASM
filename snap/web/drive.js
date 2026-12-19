@@ -5,7 +5,7 @@
 // Needs snap/web/serve.js running on 8870, and Playwright (taken from the
 // motu checkout's node_modules: PLAYWRIGHT=/path/to/playwright to override).
 "use strict";
-const { chromium } = require(process.env.PLAYWRIGHT || "/mnt/dev/motu/node_modules/.pnpm/playwright@1.62.1/node_modules/playwright");
+const { chromium } = require("../../tools/env.js").playwright();
 
 const [runs = "5", main = "SnapProbe", args = "snap", site = "../../out/snap"] = process.argv.slice(2);
 const BASE = process.env.SPIKE_URL || "http://127.0.0.1:8870/snap/web/index.html";

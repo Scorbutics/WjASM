@@ -15,15 +15,15 @@ the in-browser renderer of [motu](https://github.com/Scorbutics/motu).
 
 | | WjASM | CheerpJ |
 | :-- | --: | --: |
-| Draw, steady state (people list, Chrome 158) | 7.2 ms | 8.1 ms |
-| Recompose (people list, Chrome 158) | 10.9 ms | 17.1 ms |
-| First frame, first visit, localhost | 6.7 s | 30.8 s |
-| First frame, first visit, 100 Mbps | 15.9 s | 37.2 s |
-| First-visit download (brotli) | about 92 MB | 93.5 MB |
+| Draw, steady state (people list, Chrome 158, quiet machine) | 7.2 ms | 8.1 ms |
+| Recompose (people list, Chrome 158, quiet machine) | 10.9 ms | 17.1 ms |
+| First frame, first visit, localhost | 5.4 s | 30.8 s |
+| First frame, first visit, 100 Mbps | 13.3 s | 37.2 s |
+| First frame, first visit, 25 Mbps | 39.0 s | 76.7 s |
+| First-visit download (brotli) | 91.9 MB | 93.5 MB |
 
 - Frame times are medians of 5 runs, and startup times medians of 3.
-- The two startup rows were measured with the earlier 430 MB snapshot (110 MB to download). The
-  snapshot is now 250 MB, 60 MB compressed.
+- The snapshot is 250 MB, 60 MB compressed.
 - The hot list carries over to a screen it was never profiled on.
 - Machine, method and every intermediate result are in the two documents below.
 
@@ -44,15 +44,61 @@ the in-browser renderer of [motu](https://github.com/Scorbutics/motu).
 
 `deps/`, `build/`, `browser-jvm/` and `out/` are fetched or generated, and not committed.
 
-## Still tied to motu
+## Setting up a machine
 
-Kept from the spike, to be removed:
-- the default app is motu's `examples/android-hello` (`APP=`);
-- the host directories mounted into the JVM (`JVM_MOUNTS`);
-- Playwright is loaded from motu's `node_modules`;
-- `robo/direct-patches` copies motu's MIT-licensed Robolectric patches (`packages/android-browser`).
+Copy `local.env.example` to `local.env` (not committed). Set:
+- `APP`: an Android app with motu's unit-test classpath (`motu/android/build/classpath.txt`);
+- `PLAYWRIGHT`, if Playwright is not installed here.
+
+Everything else has a default:
+- `tools/env.js` serves the Node scripts, and `env.sh` the shell scripts;
+- the host directories mounted into the JVM are this repository, the app's repository, `~/.gradle`,
+  `~/.m2`, and the directory of any classpath entry outside those.
+
+`robo/direct-patches` holds copies of motu's Robolectric patches (`packages/android-browser`, MIT).
+
+The JDK build trees (`build/host`, `build/wasm`) hold the absolute path they were configured in. After
+moving a checkout, run `./build.sh host` and `./build.sh configure` again before the next HotSpot build.
+Running needs neither: the sites in `out/` and the host JDK image are self-contained.
+
+## In a motu lagoon
+
+`snap/web/index.html?mode=restore&…&bridge` answers a lagoon the way motu's in-browser renderer does
+(`@motujs/native-islands`, FrameSocket). Point the lagoon at it with `VITE_MOTU_NATIVE_URL` at build
+time, or with `window.__MOTU_NATIVE_URL__`.
+
+In Chrome the page isolates itself (`Document-Isolation-Policy`), so its threads get
+SharedArrayBuffer inside a lagoon that is not cross-origin isolated. Other browsers need the lagoon
+page itself to send COOP and COEP.
+
+A lagoon wants a snapshot warmed on what the lagoon itself asks: its app screen sends
+`launch fresh`, which a snapshot that only mounted one island answers cold (18 s in Chrome).
+`robo/warm-lagoon.nrp` is android-hello's lagoon recorded (launch, then People, Balances and Add
+expense, each with Back), ending in `!snapshot`. With it, launch takes 6.8 s and the first People tap
+3.2 s, down from 17.9 s and 6.9 s, on a loaded machine. Every screen then renders as on a phone.
+
+```sh
+# take it (about 2.5 min), compress it, then pack the host files a replay reads
+DIRECT=1 NATIVE=1 bash robo/run-node.sh snapshot out/snap-q robo/warm-lagoon.nrp $PWD/out/aot/snaps/direct-snap-q-lagoon.snap
+node aot/compress-site.js out/aot/snaps/direct-snap-q-lagoon.snap
+grep -v '^!snapshot' robo/warm-lagoon.nrp > out/aot/lagoon-replay.nrp; echo '{"type":"shutdown","seq":156}' >> out/aot/lagoon-replay.nrp
+JVM_READS=$PWD/out/aot/lagoon-reads.json DIRECT=1 NATIVE=1 bash robo/run-node.sh restore out/snap-q out/aot/lagoon-replay.nrp $PWD/out/aot/snaps/direct-snap-q-lagoon.snap
+node robo/pack-reads.js out/aot/lagoon-reads.json out/aot/snaps/direct-snap-q-lagoon.snap out/aot/direct-snap-q-lagoon.files
+
+# serve it, and build the lagoon against it (from the app's motu folder)
+node snap/web/serve.js &
+VITE_MOTU_NATIVE_URL='http://127.0.0.1:8870/snap/web/index.html?mode=restore&site=../../out/snap-q&snap=../../out/aot/snaps/direct-snap-q-lagoon.snap&files=../../out/aot/direct-snap-q-lagoon.files&bridge' \
+  motu lagoon serve --port 8851 --no-renderer
+```
+
+The snapshot is 363 MB stored and 64 MB with brotli; the People-only snapshot is 250 MB and 60 MB.
+Not yet done:
+- A file the replay did not read is zeros in the browser. Island scenarios and screens outside the
+  recorded tour may need more pages in the pack.
+- Publishing (`motu lagoon publish --native-web`) expects motu's CheerpJ layout.
 
 ## License
 
-Not chosen yet. The HotSpot changes derive from OpenJDK (GPL-2.0 with the Classpath Exception), and a
-modified `java.wasm` is distributed with its source.
+WjASM's own code is MIT. The parts from OpenJDK (GPL-2.0-only), AOSP and Robolectric (Apache-2.0)
+keep their licenses, and a built `java.wasm` is GPL-2.0-only as a whole. See
+[LICENSES.md](LICENSES.md), including the open point about native graphics.

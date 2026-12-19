@@ -5,7 +5,8 @@
 import { createRequire } from 'node:module';
 import { writeFileSync, readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
-const { chromium } = require('/mnt/dev/motu/node_modules/.pnpm/playwright@1.62.1/node_modules/playwright');
+const env = require('../tools/env.js');
+const { chromium } = env.playwright();
 
 const [url, runsArg = '5', out = 'cheerpj-bench.json', drawPasses = '0'] = process.argv.slice(2);
 // drawPasses > 0: after the two passes, that many more draw passes of 60 frames; "steady" = median of the last 5.
