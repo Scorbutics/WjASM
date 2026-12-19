@@ -35,7 +35,13 @@ for (const file of process.argv.slice(2)) {
     const d = codec[e].dec(c);
     row[e + "DecMs"] = Math.round(performance.now() - t);
     if (!d.equals(raw)) throw new Error(`${e} round trip of ${file} differs`);
-    if (keep.has(e)) fs.writeFileSync(`${file}.${e}`, c);
+    if (keep.has(e)) {
+      // Written beside, flushed, read back and renamed: this disk has damaged files after a clean write.
+      const part = `${file}.${e}.part`, fd = fs.openSync(part, "w");
+      fs.writeSync(fd, c); fs.fsyncSync(fd); fs.closeSync(fd);
+      if (!fs.readFileSync(part).equals(c)) throw new Error(`${part}: read back differs from what was written`);
+      fs.renameSync(part, `${file}.${e}`);
+    }
   }
   rows.push(row);
   console.log(JSON.stringify(row));

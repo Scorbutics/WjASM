@@ -29,11 +29,15 @@ const ROOT = env.ROOT;
 const out = path.resolve(outArg);
 const snapFile = path.resolve(snapArg);
 const site = (() => {
-  // The site the snapshot was taken on: its header names it (snap/integrity.js), else out/snap-q.
+  // The site the snapshot was taken on: the one whose SHA256SUMS hashes to the header's siteId
+  // (snap/integrity.js). A snapshot restores only on its own java.wasm.
   const b = fs.readFileSync(snapFile).subarray(0, 1 << 20);
   const h = JSON.parse(b.toString("utf8", 8, 8 + b.readUInt32LE(4)));
-  const dir = h.site ? path.resolve(ROOT, h.site) : path.join(ROOT, "out/snap-q");
-  return fs.existsSync(path.join(dir, "java.wasm")) ? dir : path.join(ROOT, "out/snap-q");
+  const { siteSums } = require("../snap/integrity.js");
+  const sites = fs.readdirSync(path.join(ROOT, "out"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(ROOT, "out", d.name));
+  const found = sites.filter((d) => fs.existsSync(path.join(d, "java.wasm")) && siteSums(d)?.id === h.siteId);
+  if (!h.siteId || found.length === 0) throw new Error(`${snapFile}: no site in out/ has its siteId (${h.siteId}): package the site it was taken on`);
+  return found[0];
 })();
 
 const place = (from, to) => {
@@ -45,8 +49,14 @@ const place = (from, to) => {
 // A file and its brotli copy when there is one (aot/compress-site.js writes them).
 const withBr = (from, to) => {
   place(from, to);
-  if (fs.existsSync(from + ".br")) { place(from + ".br", to + ".br"); return [to]; }
-  return [];
+  if (!fs.existsSync(from + ".br")) return [];
+  // A copy that no longer decodes to its file is refused here, before a host serves it to every viewer
+  // (this disk has damaged files after a clean write): compress it again (aot/compress-site.js).
+  let same = false;
+  try { same = require("zlib").brotliDecompressSync(fs.readFileSync(from + ".br")).equals(fs.readFileSync(from)); } catch { /* does not decode */ }
+  if (!same) throw new Error(`${from}.br does not decode to ${from}: run node aot/compress-site.js ${from}`);
+  place(from + ".br", to + ".br");
+  return [to];
 };
 
 fs.mkdirSync(out, { recursive: true });
@@ -124,4 +134,4 @@ fs.writeFileSync(path.join(out, "motu-web.json"), JSON.stringify({
 let bytes = 0;
 const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else bytes += fs.statSync(p).size; } };
 walk(out);
-console.log(`staged ${out}: ${(bytes / 1048576).toFixed(0)} MB on disk (hard links), ${packed.length} host files linked (${(hostBytes / 1048576).toFixed(0)} MB), ${Object.keys(stats).length} directories listed in host.json, renderer ${renderer}`);
+console.log(`staged ${out} from ${path.relative(ROOT, site)}: ${(bytes / 1048576).toFixed(0)} MB on disk (hard links), ${packed.length} host files linked (${(hostBytes / 1048576).toFixed(0)} MB), ${Object.keys(stats).length} directories listed in host.json, renderer ${renderer}`);
