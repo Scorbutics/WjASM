@@ -457,10 +457,12 @@ run time with the address; never silently wrong. What stands behind it:
    covers whole families: SIMD and floating-point arithmetic, structure loads and stores, SHA-3 and SHA-512, CRC32.
 2. **The whole instruction set is compared with arm64, not only what our libraries use.** `conform/isa.py`
    disassembles all 4 million combinations of an instruction's operation bits for an armv8.2 phone CPU and keeps up
-   to 3 encodings of each of the 7,868 forms. `conform/` then runs each as real arm64 code (unkernel) and translated,
+   to 3 encodings of each of the 7,868 forms. `conform/` then runs each as real arm64 code and translated,
    on 6 inputs, two of them made of NaNs, infinities, denormals and integer limits, and compares every register, the
-   flags and the memory written. Result: 15,711 encodings tested, none wrong. 26 differ only in which NaN they
-   return. 786 have no translation: half precision, `casp` and two kernel instructions, which plain armv8.0 code
+   flags and the memory written. Real arm64 code runs in two separate emulators, unkernel and QEMU 10.2.1
+   (`fetch-qemu.sh`), and the translation must match both. They agree on every result they share.
+   Result: 15,711 encodings tested, none wrong. 26 differ only in which NaN they
+   return. 91 are in neither emulator. 792 have no translation: half precision, `casp` and two kernel instructions, which plain armv8.0 code
    cannot contain or run.
 3. **The lifter survives any input.** Data between functions is sometimes read as code. `test/fuzzdecode.py` makes
    random instruction words; 36,000 lift without stopping it.
@@ -477,6 +479,7 @@ run time with the address; never silently wrong. What stands behind it:
 - vector `ucvtf` stored integers, and scalar `scvtf` and `ucvtf` wrote every lane;
 - `mov s0, v1.s[1]` wrote a general register instead of `s0`;
 - `cnt` of 16 bytes left the upper half 0; `sshl` ignored large counts, and `sshr` by the whole element;
+- `fmov h0, #imm` (half precision) wrote a single-precision number. unkernel lacks it; QEMU showed it;
 - `dup` from a lane in the upper half; `fmax` lost a NaN; `frinta` and `fcvtas` rounded wrongly.
 
 **Two more, in our own layer,** found by running the engine's Ruby (below), not by comparing instructions:
@@ -495,15 +498,17 @@ the library, not the translation: the same file run as real arm64 code gives the
 
 - The instruction tests compare single instructions. Control flow, and code around it, is covered by the C++ test, the
   harnesses, the engine's test (below) and SQLCipher on both sides (next section). More libraries should follow.
-- The oracle is itself an emulator. A second one (QEMU, or a phone) would catch a fault both share.
-- 166 encodings could not be compared because unkernel lacks them (`ldar` with unusual bits, `sqrdmlah`).
+- Both oracles are emulators. A fault they share would not show; a phone would settle it.
+- 91 encodings could not be compared because both lack them (`ldar` and `stlr` with unusual bits, `at`, `tlbi`).
 - **Coroutines written in assembly** (Ruby's `Fiber`, and what uses it, such as `Enumerator#next`): wasm code cannot
   change its stack. `eh.py` finds the functions, the build reports them, and the program stops if one does it.
+  **PSDK needs this:** its map events run in a `Fiber` (`024 Interpreter_1.rb`, `create_fiber`).
 - Code made or decrypted at run time (JITs, packers) cannot be translated ahead of time.
 - Memory ordering between threads is not tested.
 
 **The engine (`librgss_runtime.so`, 8.5 MB of code) translates completely:** 35,786 functions, 5 min 23 s and 7.4 GB of memory.
-All 20,361 of its instruction encodings tested give arm64's results (120 differ only in which NaN). 3,863
+Of its 20,361 instruction encodings tested, none is wrong in either emulator: 120 differ only in which NaN, and 21 have no
+translation. SQLCipher and PSDK's other three libraries: 17,150 encodings, none wrong, 8 and 22. 3,863
 places use the interpreter. The app step still refuses it for its 59 imports from `libandroid`.
 
 **It also runs, in wasm** (`test/engine.sh`, under Node). One piece is too much for the compiler (killed at 6 GB), so
@@ -534,6 +539,8 @@ unkernel) and over its translation (wasm, under Node), and compares the output. 
 - **SQLCipher:** key, wrong key, rekey, `VACUUM`, WAL, a raw key, the formats of versions 1 to 4, four threads writing.
 - **Each side read the encrypted database the other one made.**
 
+The arm64 program prints the same 98 lines under QEMU, and the C++ test the same 87.
+
 **What it found,** all in the runtime, none in the translated code:
 
 - `mremap` was missing: the build refused the library for it.
@@ -547,6 +554,35 @@ was one part of the module, the functions with jump tables (SQLite's interpreter
 
 **Not tested:** its 32 JNI natives (`net.zetetic.database`), which need `android.database` classes, and the library inside
 `java.wasm`.
+
+### Graphics: OpenGL ES over WebGL 2
+
+**It works.** `rt/gles.inc` (built with `-DECV_GLES`) gives translated code EGL and OpenGL ES 2 over WebGL 2, in a worker
+thread. `test/gl/run.sh` runs a small arm64 library that does what the engine's SFML does: a context shared with a second
+one, a window, textures, shaders, sprites from memory arrays, blending, scissor, drawing into a texture, reading back.
+
+**Its frame matches this machine's own OpenGL ES driver.** Of 1,228,800 colour bytes, 25,103 differ, all by 1 (rounding).
+
+Time per 640x480 frame, with the pixels read back (one run each, 200 frames):
+
+| | 300 sprites | 2,000 sprites |
+|---|---|---|
+| Chrome's software renderer | 2.8 ms | 5.6 ms |
+| Intel UHD 630 | 4.0 ms | 5.9 ms |
+
+How it is built, and its limits:
+
+- **Shared contexts are one WebGL context.** WebGL cannot share, so each guest context's settings are saved and put back.
+  Settings outside the saved list (stencil and depth functions, pixel alignment) leak from one context to the other.
+- **One thread only.** A WebGL context belongs to the thread that made it; a second thread using it stops the program with
+  a message. The PSDK script threads read load data, play audio or use the network, and do not draw. Open risk: Ruby may free
+  a texture from whichever thread collects garbage.
+- **A window's frame is read back** and given to `ecv_window_post`. Nothing puts it in the app's page yet.
+- **Link options:** hwui's WebGL pipeline in `java.wasm` uses `-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2`. This needs
+  `-sFULL_ES2=1` as well: SFML draws from memory arrays, which WebGL lacks. With that option
+  the app's own Skia drawing gives the same final pixels and answer times (WjASM session, Chromium's software renderer;
+  the drawing alone was not timed). `build.sh` takes it in `AOSP_GL_LDFLAGS`.
+- **Not tested:** the engine itself drawing, Firefox and Safari, and this inside `java.wasm`.
 
 ### Toward a translation layer in WjASM
 
@@ -563,16 +599,16 @@ conformance test, and a static relink with a hand-written shim per library.
 1. **An automatic build step:** done (phase 1, above), with the conformance test as part of it. Still
    to add: bridges for natives with more than 8 integer or float arguments (stack arguments).
 2. **The bionic ABI layer and linking between libraries:** libc, libm and linking are done (phase 2,
-   above), and the rest of what the engine imports from libc (phase 4). The NDK libraries (`libandroid`,
-   EGL and GLES, OpenSL ES) are not started; see below.
+   above), and the rest of what the engine imports from libc (phase 4). Of the NDK libraries, EGL and GLES
+   have a first version (above); `libandroid` and OpenSL ES are not started; see below.
 3. **C++ exceptions and `longjmp`:** done (phase 3, above).
 4. **A loader of its own instead of the relink** (2–3 weeks): one wasm module per app, instantiated
    against `java.wasm`'s memory and table, instantiated again at the same slots after a restore.
    Emscripten's `dlopen` can't (threads plus Asyncify). Open risk: a module loaded this way is not
    Asyncify-instrumented, so a snapshot or park while translated code is on the stack (a JNI callback
    into Java) must be ruled out or handled.
-5. **Instruction coverage as a build gate:** done (above), with unkernel as the oracle. Whole libraries:
-   SQLCipher done (above). Still to add: more of them, and a second oracle (`qemu-aarch64`, or a phone).
+5. **Instruction coverage as a build gate:** done (above), with unkernel and QEMU as oracles. Whole libraries:
+   SQLCipher done (above). Still to add: more of them, and a run on a phone.
 6. **Speed:** keeping `State` fields in locals (most of the 4.7× on float code), and the 250 ns
    per call.
 
@@ -790,11 +826,13 @@ These are in the tables above.
 - **`nativelib/c/`, option C:**
   - `fetch-toolchain.sh`, `build-elfconv.sh`: elfconv at 8bfe808 with `elfconv.patch` applied, its LLVM
     16 environment (no Docker; `jammy.sh` runs commands in it with bubblewrap), and `tools/rebias`;
+  - `fetch-qemu.sh`: QEMU's arm64 user mode, the second oracle, from Ubuntu's archive, without root;
   - `lift.sh in.so PREFIX LINK [ENTRY]`, with `rebase.py`, `funcs.py` and `tools/rebias.cpp`: a `.so`
     to `build/nativelib/c/work/PREFIX.lib.bc`;
   - `rt/`: `ecv_rt.cpp` (the loader, linking, thunks, JNI and dispatch), `bionic_libc.inc` and
     `bionic_posix.inc` (bionic's libc over Emscripten's), `abi_arm64.h` (generated by `abi/layout.py header`), `ecv.h`,
     `gen_bridges.py`;
+  - `rt/gles.inc`: EGL and OpenGL ES 2 over WebGL 2; `test/gl/run.sh` compares it with the host's driver;
   - `eh.py`: the places where an exception or `longjmp` can resume a function;
   - `rt/ecv_interp.inc`: the interpreter for what the lifter does not translate; `rt/interp_check.cpp` lists the words
     it does not know either;

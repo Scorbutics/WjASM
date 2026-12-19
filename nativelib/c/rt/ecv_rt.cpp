@@ -264,6 +264,9 @@ static void call_host(State *st, R (*fn)(A...)) {
 
 #include "bionic_libc.inc"
 #include "ecv_interp.inc"
+#ifdef ECV_GLES
+#include "gles.inc"
+#endif
 
 // ---- JNI ----
 
@@ -437,6 +440,9 @@ static void init_once() {
   std::call_once(once, [] {
     init_libc();
     init_jni();
+#ifdef ECV_GLES
+    init_gles();
+#endif
   });
 }
 

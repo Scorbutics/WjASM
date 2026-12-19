@@ -100,6 +100,7 @@ def elf_info(path):
 
 OBJDUMP = os.path.expanduser(os.environ.get(
     "OBJDUMP", "~/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"))
+QEMU = "build/nativelib/qemu/root/usr/bin/qemu-aarch64"  # the second oracle, if fetch-qemu.sh has run
 CLANG = os.path.join(os.path.dirname(OBJDUMP), "clang")
 
 
@@ -186,43 +187,47 @@ def lifter_id():
               "nativelib/c/tools/rebias.cpp", "nativelib/c/rt/ecv_interp.inc", "nativelib/c/conform/gen.py", "nativelib/c/conform/run.c"):
         with open(os.path.join(ROOT, f), "rb") as fh:
             h.update(fh.read())
+    h.update(b"two oracles" if os.access(os.path.join(ROOT, QEMU), os.X_OK) else b"one oracle")
     return h.hexdigest()[:16]
+
+
+def same_result(x, y):
+    """'same', 'known' (only which NaN it is differs) or 'differs'."""
+    if x == y:
+        return "same"
+    if "signal" in x + y:
+        return "differs"
+    x, y = bytes.fromhex(x), bytes.fromhex(y)
+    return "known" if len(x) == len(y) and all(
+        x[i:i + 8] == y[i:i + 8] or both_nan(x[i:i + 8], y[i:i + 8]) for i in range(0, len(x), 8)) else "differs"
 
 
 def compare_results(o):
     """What nativelib/c/conform/build.sh left in o: instruction word -> [verdict, instruction], with
     verdict 'same', 'known' (only which NaN it is differs), 'untranslated',
-    'unverified' (the oracle does not have the instruction) or 'differs'."""
+    'unverified' (no oracle has the instruction) or 'differs', from any oracle that has it."""
     def load(f):
         with open(os.path.join(o, f)) as fh:
             return {(l.split()[0], l.split()[1]): l.split()[2] for l in fh if l.strip()}
 
-    a, b = load("oracle.txt"), load("translated.txt")
+    oracles, b = [x for x in (load("oracle.txt"), load("oracle2.txt")) if x], load("translated.txt")
     tests = {}
     for f in glob.glob(os.path.join(o, "part*/tests.inc")):
         with open(f) as fh:
             tests.update(re.findall(r'T\((\w+), "[^:]+: (.*)"\)', fh.read()))
-    inputs = {}
-    for w, k in a:
-        inputs.setdefault(w, []).append(k)
+    order = ["unverified", "same", "known", "differs", "untranslated"]  # the worst of an instruction's results counts
     found = {}
     for w, insn in tests.items():
-        verdict = "same" if len(inputs.get(w, [])) == 6 else "differs"  # no oracle output: it did not run
-        for k in inputs.get(w, []):
-            x, y = a[w, k], b.get((w, k))
-            if x == y or verdict in ("differs", "untranslated", "unverified"):
-                continue
-            if y == "untranslated" or x == "signal4":  # SIGILL
-                verdict = "untranslated" if y == "untranslated" else "unverified"
-                continue
-            if "signal" in x + (y or ""):
-                verdict = "differs"
-                continue
-            x, y = bytes.fromhex(x), bytes.fromhex(y or "")
-            same_but_sign = len(x) == len(y) and all(
-                x[i:i + 8] == y[i:i + 8] or both_nan(x[i:i + 8], y[i:i + 8]) for i in range(0, len(x), 8))
-            verdict = "known" if same_but_sign else "differs"
-        found[w] = [verdict, insn]
+        verdicts = []
+        for k in map(str, range(6)):
+            y, xs = b.get((w, k)), [a.get((w, k)) for a in oracles]
+            if y == "untranslated":
+                verdicts.append(y)
+            elif not y or not xs or None in xs:  # it did not run
+                verdicts.append("differs")
+            else:
+                verdicts += [same_result(x, y) for x in xs if x != "signal4"] or ["unverified"]  # SIGILL: not there
+        found[w] = [max(verdicts, key=order.index), insn]
     return found
 
 

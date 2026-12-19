@@ -1031,6 +1031,10 @@ static void init_processes() {
     const char *base = strrchr(name, '/') ? strrchr(name, '/') + 1 : name;
     for (auto *l : libs)
       if (!strcmp(l->d->name, base) || std::string("lib") + l->d->name + ".so" == base) return guest(l);
+#ifdef ECV_GLES
+    for (const char *gl : {"libEGL.so", "libGLESv2.so", "libGLESv3.so"})
+      if (!strcmp(base, gl)) return (uint64_t) 1;
+#endif
     thread()->dl_error = std::string("dlopen failed: library \"") + name + "\" not found";
     return (uint64_t) 0;
   });

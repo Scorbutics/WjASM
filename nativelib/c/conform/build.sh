@@ -3,6 +3,7 @@
 # work/). gen.py splits the tests into parts; each part is built twice and run:
 #   conform-arm64      the oracle: static arm64 (bionic), run under unkernel (oracle.mjs)
 #   conform-x86_64     the same tests translated (lift.sh) and run by nativelib/c/rt
+# With QEMU there (fetch-qemu.sh), the same arm64 program runs under it too: a second oracle, oracle2.txt.
 # Output: $O/oracle.txt and $O/translated.txt, one line per test and input. JOBS parts run at once (default 3).
 set -euo pipefail
 N=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,6 +11,7 @@ S=$N/../..
 B=$S/build/nativelib/c
 O=${O:-$B/conform}
 NDK=${NDK:-$HOME/Android/Sdk/ndk/28.2.13676358}
+QEMU=$S/build/nativelib/qemu/root/usr/bin/qemu-aarch64
 CL="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --target=aarch64-linux-android30"
 
 if [[ ${1:-} == --part ]]; then
@@ -24,6 +26,7 @@ if [[ ${1:-} == --part ]]; then
   clang++ -o "$P/conform-x86_64" "$P/run-x86_64.o" "$O/rt-x86_64.o" "$P/conform-lib.o" -lm
   "$P/conform-x86_64" > "$P/translated.txt"
   node --experimental-wasm-jspi "$N/conform/oracle.mjs" "$P/conform-arm64" > "$P/oracle.txt"
+  if [[ -x $QEMU ]]; then "$QEMU" -cpu max "$P/conform-arm64" > "$P/oracle2.txt"; else : > "$P/oracle2.txt"; fi
   rm -f "$P"/conform.{bc,lib.bc,S} "$P"/*.o  # large
   echo "$(basename "$P"): $(wc -l < "$P/oracle.txt") lines"
   exit
@@ -33,12 +36,12 @@ mkdir -p "$O"
 rm -rf "$O"/part*
 LIBS=("$@"); [[ $# -gt 0 ]] || LIBS=("$B/work/gpath.so" "$B/work/kdf.so")
 python3 "$N/conform/gen.py" "$O" "${LIBS[@]}"
-: > "$O/oracle.txt"; : > "$O/translated.txt"
+: > "$O/oracle.txt"; : > "$O/oracle2.txt"; : > "$O/translated.txt"
 ls -d "$O"/part* > /dev/null 2>&1 || exit 0  # every instruction was tested before
 clang++ -std=c++20 -O2 -I"$B/harness/jniinc" -I"$N/rt" -I"$B/elfconv/backend/remill/include" -Wno-deprecated-declarations \
   -c "$N/rt/ecv_rt.cpp" -o "$O/rt-x86_64.o"
 export O
 ls -d "$O"/part* | sort -V | xargs -P "${JOBS:-3}" -I{} "$0" --part {}
-for f in oracle translated; do
-  for p in $(ls -d "$O"/part* | sort -V); do cat "$p/$f.txt"; done > "$O/$f.txt"
+for f in oracle oracle2 translated; do
+  for p in $(ls -d "$O"/part* | sort -V); do cat "$p/$f.txt"; rm "$p/$f.txt"; done > "$O/$f.txt"
 done
