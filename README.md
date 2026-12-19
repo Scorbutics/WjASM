@@ -126,6 +126,11 @@ A motu page that says so (`motuNrpBitmaps`, motu's FrameSocket once the page is 
 picture as an `ImageBitmap` moved to it beside the answer, not as a PNG: nothing to encode here and
 decode there. A page that does not say so keeps getting PNGs.
 
+On the GPU (docs/gl.md), a page that also says `motuNrpPictures` gets a tick's answer as soon as the
+JVM has made the frame (`frame: "follows"`), and its picture after it, alone, once the render thread
+has drawn it (`{ motuNrpPicture: { seq, width, height }, motuNrpBitmap }`, in order). The page sends
+the next request meanwhile: the JVM's thread makes frame N+1 while the render thread draws frame N.
+
 A release or state answer took 0.9 s, most of it motu's renderer reading the app's composition
 through Compose's tooling tree (`asTree()`), which parses every group's source information on every
 request. It now names the groups it needs and parses each call site once: 0.1 s, same answers

@@ -78,7 +78,10 @@
     ], { type: "text/javascript" })));
     probe.onmessage = (e) => { GL_WANTED = e.data === true; probe.terminate(); };
   }
-  let glLatest = null, glMade = 0, glTaken = 0, glWaiter = null, glOrder = Promise.resolve();
+  let glLatest = null, glMade = 0, glTaken = 0, glOrder = Promise.resolve();
+  // Answers waiting for their picture, oldest first: a page that has the next tick on its way while this
+  // one's picture is drawn (see `pictures`) has more than one.
+  const glWaiters = [];
   if (GL_ASKED) {
     const Native = window.Worker;
     const Hooked = function (...args) {
@@ -92,7 +95,7 @@
           glLatest?.bitmap.close();
           glLatest = { bitmap, width: d.width, height: d.height };
           glMade++;
-          const go = glWaiter; glWaiter = null; go?.();
+          serveGl();
         });
       });
       return w;
@@ -101,12 +104,17 @@
     window.Worker = Hooked;
   }
   const takeGl = () => { const f = glLatest; glLatest = null; glTaken = Math.max(glTaken, glMade); return f; };
+  function serveGl() {
+    while (glWaiters.length && glMade >= glWaiters[0].need) { const w = glWaiters.shift(); clearTimeout(w.timer); w.ok(takeGl()); }
+  }
+  // The picture of the next answer that has one: the render thread's next frame, in order.
   function nextGlFrame(ms) {
-    glTaken++;
-    if (glMade >= glTaken) return Promise.resolve(takeGl());
+    const need = ++glTaken;
+    if (glMade >= need) return Promise.resolve(takeGl());
     return new Promise((ok) => {
-      const t = setTimeout(() => { glWaiter = null; ok(takeGl()); }, ms);
-      glWaiter = () => { clearTimeout(t); ok(takeGl()); };
+      const w = { need, ok, timer: 0 };
+      w.timer = setTimeout(() => { const i = glWaiters.indexOf(w); if (i >= 0) glWaiters.splice(i, 1); ok(takeGl()); }, ms);
+      glWaiters.push(w);
     });
   }
   let canvas = null;
@@ -127,6 +135,10 @@
   // Made in a worker: this thread answers the JVM's file system calls (PROXY_TO_PTHREAD), and the
   // swizzle and the bitmap are some 12 ms a frame it would not answer them.
   let bitmaps = false, bitmapWorker = null, bitmapNext = 0;
+  // The page takes a tick's picture apart from its answer (motu's FrameSocket says so with `bitmaps`):
+  // the answer goes as soon as the JVM gives it, and the page sends the next request while the render
+  // thread still draws this one's picture — the JVM's thread and the render thread work at the same time.
+  let pictures = false;
   const bitmapWaiting = new Map();
   const BITMAP_WORKER = `onmessage = async (e) => {
     const { id, width, height, buffer, offset } = e.data;
@@ -503,16 +515,24 @@
           const theirs = new Map();
           let ours = 1000;
           // In order: an answer whose picture is being encoded holds back the ones after it.
-          let inOrder = Promise.resolve();
+          let inOrder = Promise.resolve(), picturesInOrder = Promise.resolve();
           onNrp = (m) => {
             if (!theirs.has(m.seq)) return;
-            const seq = theirs.get(m.seq);
+            const { seq, type } = theirs.get(m.seq);
             if (m.type !== "event") theirs.delete(m.seq);
             const raw = m.type !== "event" && (m.frame === "rgba" || m.frame === "raw") ? rawFrames.get(m.seq) : null;
             const gl = m.type !== "event" && m.frame === "gl";
             if (raw) rawFrames.delete(m.seq);
             inOrder = inOrder
               .then(async () => {
+                if (gl && pictures && type === "tick") {
+                  // Its picture follows on its own (in order), when the render thread has drawn it.
+                  const f = nextGlFrame(2000);
+                  picturesInOrder = picturesInOrder.then(() => f).then((f) => {
+                    if (f) toParent({ motuNrpPicture: { seq, width: f.width, height: f.height }, motuNrpBitmap: f.bitmap }, [f.bitmap]);
+                  });
+                  return toParent({ motuNrp: JSON.stringify({ ...m, frame: "follows", seq }) });
+                }
                 if (gl) {
                   const f = await nextGlFrame(2000);
                   if (f) return toParent({ motuNrp: JSON.stringify({ ...m, frame: "bitmap", width: f.width, height: f.height, seq }), motuNrpBitmap: f.bitmap }, [f.bitmap]);
@@ -527,11 +547,11 @@
               .catch((e) => toParent({ motuNrp: JSON.stringify({ type: "error", seq, code: 2, message: "WjASM: " + (e && e.message || e) }) }));
           };
           addEventListener("message", (e) => {
-            if (e.source === window.parent && e.data?.motuNrpBitmaps === true) { bitmaps = true; return; }
+            if (e.source === window.parent && e.data?.motuNrpBitmaps === true) { bitmaps = true; pictures = e.data.motuNrpPictures === true; return; }
             if (e.source !== window.parent || typeof e.data?.motuNrp !== "string") return;
             const msg = JSON.parse(e.data.motuNrp);
             const s = ++ours;
-            theirs.set(s, msg.seq);
+            theirs.set(s, { seq: msg.seq, type: msg.type });
             push(JSON.stringify({ ...msg, seq: s }) + "\n");
           });
           toParent({ motuNrpProgress: { step: "screen", at: Math.round(performance.now()) } });

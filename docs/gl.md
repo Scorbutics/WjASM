@@ -72,6 +72,27 @@ Back to back, same conditions, 5 swipes of 1.5 s:
 In GPU mode the page's `bitmaps` counter does not move (no pixels to make one from): wait for an answer
 instead when measuring.
 
+## Faster frames (2026-12-20, laptop: headless Chromium, SwiftShader, 6 drags of 1.5 s)
+
+| | pictures/s | frame interval |
+|---|---|---|
+| GPU, as published 2026-12-19 | 30.7 | 32 ms |
+| + move and tick sent together, no wait for the display when late | 40.7 | 24 ms |
+| + picture apart from its answer (JVM thread and render thread at once) | (with the above) | |
+| + picture shown as it is (`bitmaprenderer`, no copy on the page's thread) | 47 | 20.5 ms |
+| + Skia without `-fexceptions` (but SkRawCodec) | 48 | 20 ms |
+
+- The page's renderer frame shares the page's process (and thread) since the throttle fix: what the page
+  draws there, the JVM's proxied calls wait for. Without pictures at all a frame took 17-19 ms.
+- Skia was all `-fexceptions` for SkRawCodec alone (Android.bp's FIXME): 142 -> 43 JS `invoke_*`
+  imports, java.wasm 38.5 -> 36.7 MB, the render thread's work ~15% less. Same pixels.
+- Asyncify left as it is. A profile (build with `--profiling-funcs`) shows the render thread busy ~4% of
+  the time, and the JVM's main thread ~70%: the JIT's `jit_op` (one call per field access, invoke, new,
+  checkcast) 14% alone, the interpreter ~12%. The only code that could leave Asyncify safely (what only
+  the render thread runs) is not what bounds a frame.
+- A render thread never returns to its event loop, and Chromium has no `commit()`: it cannot show
+  frames on a canvas of its own (transferControlToOffscreen). Hence the bitmap, shown without a copy.
+
 ## Open
 
 - The native-libs runtime needs `-sFULL_ES2=1` in the same link (client-side vertex arrays):

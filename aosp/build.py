@@ -305,6 +305,12 @@ class Build:
                 actual = patched if os.path.exists(patched) else src
                 obj = os.path.join(self.out, "obj", name, rel + ".o")
                 flags = self.flags(name, p, cxx)
+                # Skia without exceptions but where they are used: Android builds all of libskia with
+                # -fexceptions for SkRawCodec alone (its Android.bp says so, FIXME included). Here they are
+                # Emscripten's JS exceptions: every call under a destructor's cleanup would go out to a JS
+                # invoke_* and back, all through Skia's drawing.
+                if name == "libskia" and not src.endswith("SkRawCodec.cpp"):
+                    flags = [f for f in flags if f != "-fexceptions"]
                 if src.endswith("skcms.cc"):  # SIMD through clang vectors; __SSE__ would pull in AVX headers
                     flags = [f for f in flags if f != "-msse4.1"]
                 if actual != src:  # a patched copy still resolves "quoted" includes beside the original
