@@ -192,6 +192,18 @@ extern "C" __attribute__((visibility("default"))) long cxx_test(char *out, long 
          (unsigned long long)a64.load(), bits.load(), peak.load(), (unsigned long long)plain,
          (unsigned long long)tls_sum, shared.use_count());
   }
+  {  // Exclusives by hand: a store after its load, one whose reservation clrex dropped, and one tried again.
+    uint64_t word = 5, seen[3];
+    uint32_t r[3];
+    asm("ldaxr %0, [%6]\n stlxr %w3, %7, [%6]\n"
+        "ldaxr %1, [%6]\n clrex\n stlxr %w4, %8, [%6]\n"
+        "ldxr %2, [%6]\n stxr %w5, %9, [%6]\n"
+        : "=&r"(seen[0]), "=&r"(seen[1]), "=&r"(seen[2]), "=&r"(r[0]), "=&r"(r[1]), "=&r"(r[2])
+        : "r"(&word), "r"(6ull), "r"(7ull), "r"(8ull)
+        : "memory", "cc");
+    line("exclusives %llu %llu %llu stored %u %u %u, now %llu", (unsigned long long) seen[0], (unsigned long long) seen[1],
+         (unsigned long long) seen[2], !r[0], !r[1], !r[2], (unsigned long long) word);
+  }
   line("math %.17g %.17g %.17g", std::sqrt(2.0), std::fmod(10.5, 3.0), std::ldexp(1.0, -3));
   eh_report(line);
   posix_report(line);

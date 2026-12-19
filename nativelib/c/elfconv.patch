@@ -103,7 +103,7 @@ index f230cb2..09a13e7 100644
  
    void JoinBasicBlocksForFork();
 diff --git a/backend/remill/lib/Arch/AArch64/Arch.cpp b/backend/remill/lib/Arch/AArch64/Arch.cpp
-index a8ffb93..19607e3 100644
+index a8ffb93..85774d6 100644
 --- a/backend/remill/lib/Arch/AArch64/Arch.cpp
 +++ b/backend/remill/lib/Arch/AArch64/Arch.cpp
 @@ -928,6 +928,20 @@ bool AArch64Arch::ArchDecodeInstruction(uint64_t address, std::string_view inst_
@@ -995,7 +995,7 @@ index a8ffb93..19607e3 100644
  }
  
  // PRFM  (<prfop>|#<imm5>), [<Xn|SP>{, #<pimm>}] /* FIXME?? */
-@@ -7455,6 +7413,1932 @@ bool TryDecodePMULL_ASIMDDIFF_L(const InstData &data, Instruction &inst) {
+@@ -7455,6 +7413,1937 @@ bool TryDecodePMULL_ASIMDDIFF_L(const InstData &data, Instruction &inst) {
    return true;
  }
  
@@ -2528,6 +2528,11 @@ index a8ffb93..19607e3 100644
 +  return true;
 +}
 +
++bool TryDecodeCLREX_BN_SYSTEM(const InstData &, Instruction &inst) {
++  inst.sema_func_arg_type = SemaFuncArgType::Nothing;
++  AddMonitorOperand(inst, kActionWrite);
++  return true;
++}
 +bool TryDecodeLDXRH_LR32_LDSTEXCL(const InstData &data, Instruction &inst) {
 +  inst.sema_func_arg_type = SemaFuncArgType::StateRuntime;
 +  inst.is_atomic_read_modify_write = true;
@@ -2929,7 +2934,7 @@ index a8ffb93..19607e3 100644
  
  auto Arch::GetAArch64(llvm::LLVMContext *context_, OSName os_name_, ArchName arch_name_)
 diff --git a/backend/remill/lib/Arch/AArch64/Decode.cpp b/backend/remill/lib/Arch/AArch64/Decode.cpp
-index e69f392..58009a1 100644
+index e69f392..baffacc 100644
 --- a/backend/remill/lib/Arch/AArch64/Decode.cpp
 +++ b/backend/remill/lib/Arch/AArch64/Decode.cpp
 @@ -338,9 +338,7 @@ bool TryDecodeFRECPX_ASISDMISC_R(const InstData &, Instruction &) {
@@ -3339,7 +3344,18 @@ index e69f392..58009a1 100644
  
  // AESE AESE_B_cryptoaes:
  //   0 x Rd       0
-@@ -5108,9 +5034,7 @@ bool TryDecodeSUB_ASISDSAME_ONLY(const InstData &, Instruction &) {
+@@ -4917,9 +4843,7 @@ bool TryDecodeFCMEQ_ASIMDSAME_ONLY(const InstData &, Instruction &) {
+ //  30 1
+ //  31 1
+ // CLREX  {#<imm>}
+-bool TryDecodeCLREX_BN_SYSTEM(const InstData &, Instruction &) {
+-  return false;
+-}
++// TryDecodeCLREX_BN_SYSTEM: in Arch.cpp
+ 
+ // FSUB FSUB_asimdsamefp16_only:
+ //   0 x Rd       0
+@@ -5108,9 +5032,7 @@ bool TryDecodeSUB_ASISDSAME_ONLY(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // SWPAL  <Ws>, <Wt>, [<Xn|SP>]
@@ -3350,7 +3366,7 @@ index e69f392..58009a1 100644
  
  // SWPAL SWPAL_64_memop:
  //   0 x Rt       0
-@@ -5146,9 +5070,7 @@ bool TryDecodeSWPAL_32_MEMOP(const InstData &, Instruction &) {
+@@ -5146,9 +5068,7 @@ bool TryDecodeSWPAL_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // SWPAL  <Xs>, <Xt>, [<Xn|SP>]
@@ -3361,7 +3377,7 @@ index e69f392..58009a1 100644
  
  // SMC SMC_EX_exception:
  //   0 1 LL       0
-@@ -5298,9 +5220,7 @@ bool TryDecodeUCVTF_ASIMDSHF_C(const InstData &, Instruction &) {
+@@ -5298,9 +5218,7 @@ bool TryDecodeUCVTF_ASIMDSHF_C(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STLLR  <Wt>, [<Xn|SP>{,#0}]
@@ -3372,7 +3388,7 @@ index e69f392..58009a1 100644
  
  // STLLR STLLR_SL64_ldstexcl:
  //   0 x Rt       0
-@@ -5336,9 +5256,7 @@ bool TryDecodeSTLLR_SL32_LDSTEXCL(const InstData &, Instruction &) {
+@@ -5336,9 +5254,7 @@ bool TryDecodeSTLLR_SL32_LDSTEXCL(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STLLR  <Xt>, [<Xn|SP>{,#0}]
@@ -3383,7 +3399,7 @@ index e69f392..58009a1 100644
  
  // SSUBL SSUBL_asimddiff_L:
  //   0 x Rd       0
-@@ -6168,9 +6086,7 @@ bool TryDecodeUQSHL_ASIMDSAME_ONLY(const InstData &, Instruction &) {
+@@ -6168,9 +6084,7 @@ bool TryDecodeUQSHL_ASIMDSAME_ONLY(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STEORB  <Ws>, [<Xn|SP>]
@@ -3394,7 +3410,7 @@ index e69f392..58009a1 100644
  
  // STEORLB STEORLB_32S_memop:
  //   0 1 Rt       0
-@@ -6206,9 +6122,7 @@ bool TryDecodeSTEORB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -6206,9 +6120,7 @@ bool TryDecodeSTEORB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STEORLB  <Ws>, [<Xn|SP>]
@@ -3405,7 +3421,7 @@ index e69f392..58009a1 100644
  
  // STUMAXH STUMAXH_32S_memop:
  //   0 1 Rt       0
-@@ -6244,9 +6158,7 @@ bool TryDecodeSTEORLB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -6244,9 +6156,7 @@ bool TryDecodeSTEORLB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STUMAXH  <Ws>, [<Xn|SP>]
@@ -3416,7 +3432,7 @@ index e69f392..58009a1 100644
  
  // STUMAXLH STUMAXLH_32S_memop:
  //   0 1 Rt       0
-@@ -6282,9 +6194,7 @@ bool TryDecodeSTUMAXH_32S_MEMOP(const InstData &, Instruction &) {
+@@ -6282,9 +6192,7 @@ bool TryDecodeSTUMAXH_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STUMAXLH  <Ws>, [<Xn|SP>]
@@ -3427,7 +3443,7 @@ index e69f392..58009a1 100644
  
  // UABA UABA_asimdsame_only:
  //   0 x Rd       0
-@@ -6358,9 +6268,7 @@ bool TryDecodeUABA_ASIMDSAME_ONLY(const InstData &, Instruction &) {
+@@ -6358,9 +6266,7 @@ bool TryDecodeUABA_ASIMDSAME_ONLY(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STSMINB  <Ws>, [<Xn|SP>]
@@ -3438,7 +3454,7 @@ index e69f392..58009a1 100644
  
  // STSMINLB STSMINLB_32S_memop:
  //   0 1 Rt       0
-@@ -6396,9 +6304,7 @@ bool TryDecodeSTSMINB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -6396,9 +6302,7 @@ bool TryDecodeSTSMINB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STSMINLB  <Ws>, [<Xn|SP>]
@@ -3449,7 +3465,7 @@ index e69f392..58009a1 100644
  
  // FCMGE FCMGE_asisdmiscfp16_FZ:
  //   0 x Rd       0
-@@ -6586,9 +6492,7 @@ bool TryDecodeFCMGE_ASIMDMISC_FZ(const InstData &, Instruction &) {
+@@ -6586,9 +6490,7 @@ bool TryDecodeFCMGE_ASIMDMISC_FZ(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STLLRB  <Wt>, [<Xn|SP>{,#0}]
@@ -3460,7 +3476,7 @@ index e69f392..58009a1 100644
  
  // FRINTZ FRINTZ_asimdmiscfp16_R:
  //   0 x Rd       0
-@@ -6700,9 +6604,7 @@ bool TryDecodeFRINTZ_ASIMDMISC_R(const InstData &, Instruction &) {
+@@ -6700,9 +6602,7 @@ bool TryDecodeFRINTZ_ASIMDMISC_R(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STXRH  <Ws>, <Wt>, [<Xn|SP>{,#0}]
@@ -3471,7 +3487,7 @@ index e69f392..58009a1 100644
  
  // STEORH STEORH_32S_memop:
  //   0 1 Rt       0
-@@ -6738,9 +6640,7 @@ bool TryDecodeSTXRH_SR32_LDSTEXCL(const InstData &, Instruction &) {
+@@ -6738,9 +6638,7 @@ bool TryDecodeSTXRH_SR32_LDSTEXCL(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STEORH  <Ws>, [<Xn|SP>]
@@ -3482,7 +3498,7 @@ index e69f392..58009a1 100644
  
  // STEORLH STEORLH_32S_memop:
  //   0 1 Rt       0
-@@ -6776,9 +6676,7 @@ bool TryDecodeSTEORH_32S_MEMOP(const InstData &, Instruction &) {
+@@ -6776,9 +6674,7 @@ bool TryDecodeSTEORH_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STEORLH  <Ws>, [<Xn|SP>]
@@ -3493,7 +3509,7 @@ index e69f392..58009a1 100644
  
  // FMINNMP FMINNMP_asimdsamefp16_only:
  //   0 x Rd       0
-@@ -6890,9 +6788,7 @@ bool TryDecodeFMINNMP_ASIMDSAME_ONLY(const InstData &, Instruction &) {
+@@ -6890,9 +6786,7 @@ bool TryDecodeFMINNMP_ASIMDSAME_ONLY(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDLAR  <Wt>, [<Xn|SP>{,#0}]
@@ -3504,7 +3520,7 @@ index e69f392..58009a1 100644
  
  // LDLAR LDLAR_LR64_ldstexcl:
  //   0 x Rt       0
-@@ -6928,9 +6824,7 @@ bool TryDecodeLDLAR_LR32_LDSTEXCL(const InstData &, Instruction &) {
+@@ -6928,9 +6822,7 @@ bool TryDecodeLDLAR_LR32_LDSTEXCL(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDLAR  <Xt>, [<Xn|SP>{,#0}]
@@ -3515,7 +3531,7 @@ index e69f392..58009a1 100644
  
  // SSHLL SSHLL_asimdshf_L:
  //   0 x Rd       0
-@@ -6998,9 +6892,7 @@ bool TryDecodeLDLAR_LR64_LDSTEXCL(const InstData &, Instruction &) {
+@@ -6998,9 +6890,7 @@ bool TryDecodeLDLAR_LR64_LDSTEXCL(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STCLRB  <Ws>, [<Xn|SP>]
@@ -3526,7 +3542,7 @@ index e69f392..58009a1 100644
  
  // STCLRLB STCLRLB_32S_memop:
  //   0 1 Rt       0
-@@ -7036,9 +6928,7 @@ bool TryDecodeSTCLRB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -7036,9 +6926,7 @@ bool TryDecodeSTCLRB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STCLRLB  <Ws>, [<Xn|SP>]
@@ -3537,7 +3553,7 @@ index e69f392..58009a1 100644
  
  // STSMAX STSMAX_32S_memop:
  //   0 1 Rt       0
-@@ -7074,9 +6964,7 @@ bool TryDecodeSTCLRLB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -7074,9 +6962,7 @@ bool TryDecodeSTCLRLB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STSMAX  <Ws>, [<Xn|SP>]
@@ -3548,7 +3564,7 @@ index e69f392..58009a1 100644
  
  // STSMAXL STSMAXL_32S_memop:
  //   0 1 Rt       0
-@@ -7112,9 +7000,7 @@ bool TryDecodeSTSMAX_32S_MEMOP(const InstData &, Instruction &) {
+@@ -7112,9 +6998,7 @@ bool TryDecodeSTSMAX_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STSMAXL  <Ws>, [<Xn|SP>]
@@ -3559,7 +3575,7 @@ index e69f392..58009a1 100644
  
  // STSMAX STSMAX_64S_memop:
  //   0 1 Rt       0
-@@ -7150,9 +7036,7 @@ bool TryDecodeSTSMAXL_32S_MEMOP(const InstData &, Instruction &) {
+@@ -7150,9 +7034,7 @@ bool TryDecodeSTSMAXL_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STSMAX  <Xs>, [<Xn|SP>]
@@ -3570,7 +3586,7 @@ index e69f392..58009a1 100644
  
  // STSMAXL STSMAXL_64S_memop:
  //   0 1 Rt       0
-@@ -7188,9 +7072,7 @@ bool TryDecodeSTSMAX_64S_MEMOP(const InstData &, Instruction &) {
+@@ -7188,9 +7070,7 @@ bool TryDecodeSTSMAX_64S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STSMAXL  <Xs>, [<Xn|SP>]
@@ -3581,7 +3597,7 @@ index e69f392..58009a1 100644
  
  // SQDMULL SQDMULL_asisdelem_L:
  //   0 x Rd       0
-@@ -7734,9 +7616,7 @@ bool TryDecodeSQDMULL_ASIMDELEM_L(const InstData &, Instruction &) {
+@@ -7734,9 +7614,7 @@ bool TryDecodeSQDMULL_ASIMDELEM_L(const InstData &, Instruction &) {
  //  30 0 op       0
  //  31 0 sf       0
  // CCMN  <Wn>, <Wm>, #<nzcv>, <cond>
@@ -3592,7 +3608,7 @@ index e69f392..58009a1 100644
  
  // CCMN CCMN_64_condcmp_reg:
  //   0 x nzcv     0
-@@ -7772,9 +7652,7 @@ bool TryDecodeCCMN_32_CONDCMP_REG(const InstData &, Instruction &) {
+@@ -7772,9 +7650,7 @@ bool TryDecodeCCMN_32_CONDCMP_REG(const InstData &, Instruction &) {
  //  30 0 op       0
  //  31 1 sf       0
  // CCMN  <Xn>, <Xm>, #<nzcv>, <cond>
@@ -3603,7 +3619,7 @@ index e69f392..58009a1 100644
  
  // STNP STNP_S_ldstnapair_offs:
  //   0 x Rt       0
-@@ -8605,9 +8483,7 @@ bool TryDecodeBFXIL_BFM_64M_BITFIELD(const InstData &, Instruction &) {
+@@ -8605,9 +8481,7 @@ bool TryDecodeBFXIL_BFM_64M_BITFIELD(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSETAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3614,7 +3630,7 @@ index e69f392..58009a1 100644
  
  // LDSETALH LDSETALH_32_memop:
  //   0 x Rt       0
-@@ -8643,9 +8519,7 @@ bool TryDecodeLDSETAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -8643,9 +8517,7 @@ bool TryDecodeLDSETAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSETALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3625,7 +3641,7 @@ index e69f392..58009a1 100644
  
  // LDSETH LDSETH_32_memop:
  //   0 x Rt       0
-@@ -8681,9 +8555,7 @@ bool TryDecodeLDSETALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -8681,9 +8553,7 @@ bool TryDecodeLDSETALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSETH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3636,7 +3652,7 @@ index e69f392..58009a1 100644
  
  // LDSETLH LDSETLH_32_memop:
  //   0 x Rt       0
-@@ -8719,9 +8591,7 @@ bool TryDecodeLDSETH_32_MEMOP(const InstData &, Instruction &) {
+@@ -8719,9 +8589,7 @@ bool TryDecodeLDSETH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSETLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3647,7 +3663,7 @@ index e69f392..58009a1 100644
  
  // LDADDAH LDADDAH_32_memop:
  //   0 x Rt       0
-@@ -8757,9 +8627,7 @@ bool TryDecodeLDSETLH_32_MEMOP(const InstData &, Instruction &) {
+@@ -8757,9 +8625,7 @@ bool TryDecodeLDSETLH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDADDAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3658,7 +3674,7 @@ index e69f392..58009a1 100644
  
  // LDADDALH LDADDALH_32_memop:
  //   0 x Rt       0
-@@ -8795,9 +8663,7 @@ bool TryDecodeLDADDAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -8795,9 +8661,7 @@ bool TryDecodeLDADDAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDADDALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3669,7 +3685,7 @@ index e69f392..58009a1 100644
  
  // LDADDH LDADDH_32_memop:
  //   0 x Rt       0
-@@ -8833,9 +8699,7 @@ bool TryDecodeLDADDALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -8833,9 +8697,7 @@ bool TryDecodeLDADDALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDADDH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3680,7 +3696,7 @@ index e69f392..58009a1 100644
  
  // LDADDLH LDADDLH_32_memop:
  //   0 x Rt       0
-@@ -8871,9 +8735,7 @@ bool TryDecodeLDADDH_32_MEMOP(const InstData &, Instruction &) {
+@@ -8871,9 +8733,7 @@ bool TryDecodeLDADDH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDADDLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3691,7 +3707,7 @@ index e69f392..58009a1 100644
  
  // LD3 LD3_asisdlsep_I3_i:
  //   0 x Rt       0
-@@ -9851,9 +9713,7 @@ bool TryDecodeFCVTZU_ASIMDMISCFP16_R(const InstData &, Instruction &) {
+@@ -9851,9 +9711,7 @@ bool TryDecodeFCVTZU_ASIMDMISCFP16_R(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // FCVTZU  <Vd>.<T>, <Vn>.<T>
@@ -3702,7 +3718,7 @@ index e69f392..58009a1 100644
  
  // ORN MVN_ORN_32_log_shift:
  //   0 x Rd       0
-@@ -9965,9 +9825,7 @@ bool TryDecodeMVN_ORN_64_LOG_SHIFT(const InstData &, Instruction &) {
+@@ -9965,9 +9823,7 @@ bool TryDecodeMVN_ORN_64_LOG_SHIFT(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STEOR  <Ws>, [<Xn|SP>]
@@ -3713,7 +3729,7 @@ index e69f392..58009a1 100644
  
  // STEORL STEORL_32S_memop:
  //   0 1 Rt       0
-@@ -10003,9 +9861,7 @@ bool TryDecodeSTEOR_32S_MEMOP(const InstData &, Instruction &) {
+@@ -10003,9 +9859,7 @@ bool TryDecodeSTEOR_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STEORL  <Ws>, [<Xn|SP>]
@@ -3724,7 +3740,7 @@ index e69f392..58009a1 100644
  
  // STEOR STEOR_64S_memop:
  //   0 1 Rt       0
-@@ -10041,9 +9897,7 @@ bool TryDecodeSTEORL_32S_MEMOP(const InstData &, Instruction &) {
+@@ -10041,9 +9895,7 @@ bool TryDecodeSTEORL_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STEOR  <Xs>, [<Xn|SP>]
@@ -3735,7 +3751,7 @@ index e69f392..58009a1 100644
  
  // STEORL STEORL_64S_memop:
  //   0 1 Rt       0
-@@ -10079,9 +9933,7 @@ bool TryDecodeSTEOR_64S_MEMOP(const InstData &, Instruction &) {
+@@ -10079,9 +9931,7 @@ bool TryDecodeSTEOR_64S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STEORL  <Xs>, [<Xn|SP>]
@@ -3746,7 +3762,7 @@ index e69f392..58009a1 100644
  
  // TBX TBX_asimdtbl_L2_2:
  //   0 x Rd       0
-@@ -10117,9 +9969,7 @@ bool TryDecodeSTEORL_64S_MEMOP(const InstData &, Instruction &) {
+@@ -10117,9 +9967,7 @@ bool TryDecodeSTEORL_64S_MEMOP(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // TBX  <Vd>.<Ta>, { <Vn>.16B, <Vn+1>.16B }, <Vm>.<Ta>
@@ -3757,7 +3773,7 @@ index e69f392..58009a1 100644
  
  // TBX TBX_asimdtbl_L3_3:
  //   0 x Rd       0
-@@ -10155,9 +10005,7 @@ bool TryDecodeTBX_ASIMDTBL_L2_2(const InstData &, Instruction &) {
+@@ -10155,9 +10003,7 @@ bool TryDecodeTBX_ASIMDTBL_L2_2(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // TBX  <Vd>.<Ta>, { <Vn>.16B, <Vn+1>.16B, <Vn+2>.16B }, <Vm>.<Ta>
@@ -3768,7 +3784,7 @@ index e69f392..58009a1 100644
  
  // TBX TBX_asimdtbl_L4_4:
  //   0 x Rd       0
-@@ -10193,9 +10041,7 @@ bool TryDecodeTBX_ASIMDTBL_L3_3(const InstData &, Instruction &) {
+@@ -10193,9 +10039,7 @@ bool TryDecodeTBX_ASIMDTBL_L3_3(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // TBX  <Vd>.<Ta>, { <Vn>.16B, <Vn+1>.16B, <Vn+2>.16B, <Vn+3>.16B }, <Vm>.<Ta>
@@ -3779,7 +3795,7 @@ index e69f392..58009a1 100644
  
  // TBX TBX_asimdtbl_L1_1:
  //   0 x Rd       0
-@@ -10231,9 +10077,7 @@ bool TryDecodeTBX_ASIMDTBL_L4_4(const InstData &, Instruction &) {
+@@ -10231,9 +10075,7 @@ bool TryDecodeTBX_ASIMDTBL_L4_4(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // TBX  <Vd>.<Ta>, { <Vn>.16B }, <Vm>.<Ta>
@@ -3790,7 +3806,7 @@ index e69f392..58009a1 100644
  
  // UMLAL UMLAL_asimdelem_L:
  //   0 x Rd       0
-@@ -10383,9 +10227,7 @@ bool TryDecodeCMEQ_ASISDMISC_Z(const InstData &, Instruction &) {
+@@ -10383,9 +10225,7 @@ bool TryDecodeCMEQ_ASISDMISC_Z(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDUMAXAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3801,7 +3817,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXALH LDUMAXALH_32_memop:
  //   0 x Rt       0
-@@ -10421,9 +10263,7 @@ bool TryDecodeLDUMAXAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -10421,9 +10261,7 @@ bool TryDecodeLDUMAXAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDUMAXALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3812,7 +3828,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXH LDUMAXH_32_memop:
  //   0 x Rt       0
-@@ -10459,9 +10299,7 @@ bool TryDecodeLDUMAXALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -10459,9 +10297,7 @@ bool TryDecodeLDUMAXALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDUMAXH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3823,7 +3839,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXLH LDUMAXLH_32_memop:
  //   0 x Rt       0
-@@ -10497,9 +10335,7 @@ bool TryDecodeLDUMAXH_32_MEMOP(const InstData &, Instruction &) {
+@@ -10497,9 +10333,7 @@ bool TryDecodeLDUMAXH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDUMAXLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3834,7 +3850,7 @@ index e69f392..58009a1 100644
  
  // ST3 ST3_asisdlso_B3_3b:
  //   0 x Rt       0
-@@ -11634,9 +11470,7 @@ bool TryDecodeCLS_ASIMDMISC_R(const InstData &, Instruction &) {
+@@ -11634,9 +11468,7 @@ bool TryDecodeCLS_ASIMDMISC_R(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSETAB  <Ws>, <Wt>, [<Xn|SP>]
@@ -3845,7 +3861,7 @@ index e69f392..58009a1 100644
  
  // LDSETALB LDSETALB_32_memop:
  //   0 x Rt       0
-@@ -11672,9 +11506,7 @@ bool TryDecodeLDSETAB_32_MEMOP(const InstData &, Instruction &) {
+@@ -11672,9 +11504,7 @@ bool TryDecodeLDSETAB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSETALB  <Ws>, <Wt>, [<Xn|SP>]
@@ -3856,7 +3872,7 @@ index e69f392..58009a1 100644
  
  // LDSETB LDSETB_32_memop:
  //   0 x Rt       0
-@@ -11710,9 +11542,7 @@ bool TryDecodeLDSETALB_32_MEMOP(const InstData &, Instruction &) {
+@@ -11710,9 +11540,7 @@ bool TryDecodeLDSETALB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSETB  <Ws>, <Wt>, [<Xn|SP>]
@@ -3867,7 +3883,7 @@ index e69f392..58009a1 100644
  
  // LDSETLB LDSETLB_32_memop:
  //   0 x Rt       0
-@@ -11748,9 +11578,7 @@ bool TryDecodeLDSETB_32_MEMOP(const InstData &, Instruction &) {
+@@ -11748,9 +11576,7 @@ bool TryDecodeLDSETB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSETLB  <Ws>, <Wt>, [<Xn|SP>]
@@ -3878,7 +3894,7 @@ index e69f392..58009a1 100644
  
  // FRINTP FRINTP_H_floatdp1:
  //   0 x Rd       0
-@@ -11938,9 +11766,7 @@ bool TryDecodeWFE_HI_SYSTEM(const InstData &, Instruction &) {
+@@ -11938,9 +11764,7 @@ bool TryDecodeWFE_HI_SYSTEM(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDUMINA  <Ws>, <Wt>, [<Xn|SP>]
@@ -3889,7 +3905,7 @@ index e69f392..58009a1 100644
  
  // LDUMINAL LDUMINAL_32_memop:
  //   0 x Rt       0
-@@ -11976,9 +11802,7 @@ bool TryDecodeLDUMINA_32_MEMOP(const InstData &, Instruction &) {
+@@ -11976,9 +11800,7 @@ bool TryDecodeLDUMINA_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDUMINAL  <Ws>, <Wt>, [<Xn|SP>]
@@ -3900,7 +3916,7 @@ index e69f392..58009a1 100644
  
  // LDUMIN LDUMIN_32_memop:
  //   0 x Rt       0
-@@ -12014,9 +11838,7 @@ bool TryDecodeLDUMINAL_32_MEMOP(const InstData &, Instruction &) {
+@@ -12014,9 +11836,7 @@ bool TryDecodeLDUMINAL_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDUMIN  <Ws>, <Wt>, [<Xn|SP>]
@@ -3911,7 +3927,7 @@ index e69f392..58009a1 100644
  
  // LDUMINL LDUMINL_32_memop:
  //   0 x Rt       0
-@@ -12052,9 +11874,7 @@ bool TryDecodeLDUMIN_32_MEMOP(const InstData &, Instruction &) {
+@@ -12052,9 +11872,7 @@ bool TryDecodeLDUMIN_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDUMINL  <Ws>, <Wt>, [<Xn|SP>]
@@ -3922,7 +3938,7 @@ index e69f392..58009a1 100644
  
  // LDUMINA LDUMINA_64_memop:
  //   0 x Rt       0
-@@ -12090,9 +11910,7 @@ bool TryDecodeLDUMINL_32_MEMOP(const InstData &, Instruction &) {
+@@ -12090,9 +11908,7 @@ bool TryDecodeLDUMINL_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDUMINA  <Xs>, <Xt>, [<Xn|SP>]
@@ -3933,7 +3949,7 @@ index e69f392..58009a1 100644
  
  // LDUMINAL LDUMINAL_64_memop:
  //   0 x Rt       0
-@@ -12128,9 +11946,7 @@ bool TryDecodeLDUMINA_64_MEMOP(const InstData &, Instruction &) {
+@@ -12128,9 +11944,7 @@ bool TryDecodeLDUMINA_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDUMINAL  <Xs>, <Xt>, [<Xn|SP>]
@@ -3944,7 +3960,7 @@ index e69f392..58009a1 100644
  
  // LDUMIN LDUMIN_64_memop:
  //   0 x Rt       0
-@@ -12166,9 +11982,7 @@ bool TryDecodeLDUMINAL_64_MEMOP(const InstData &, Instruction &) {
+@@ -12166,9 +11980,7 @@ bool TryDecodeLDUMINAL_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDUMIN  <Xs>, <Xt>, [<Xn|SP>]
@@ -3955,7 +3971,7 @@ index e69f392..58009a1 100644
  
  // LDUMINL LDUMINL_64_memop:
  //   0 x Rt       0
-@@ -12204,9 +12018,7 @@ bool TryDecodeLDUMIN_64_MEMOP(const InstData &, Instruction &) {
+@@ -12204,9 +12016,7 @@ bool TryDecodeLDUMIN_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDUMINL  <Xs>, <Xt>, [<Xn|SP>]
@@ -3966,7 +3982,7 @@ index e69f392..58009a1 100644
  
  
  // STLXRH STLXRH_SR32_ldstexcl:
-@@ -12243,9 +12055,7 @@ bool TryDecodeLDUMINL_64_MEMOP(const InstData &, Instruction &) {
+@@ -12243,9 +12053,7 @@ bool TryDecodeLDUMINL_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STLXRH  <Ws>, <Wt>, [<Xn|SP>{,#0}]
@@ -3977,7 +3993,7 @@ index e69f392..58009a1 100644
  
  // STLLRH STLLRH_SL32_ldstexcl:
  //   0 x Rt       0
-@@ -12281,9 +12091,7 @@ bool TryDecodeSTLXRH_SR32_LDSTEXCL(const InstData &, Instruction &) {
+@@ -12281,9 +12089,7 @@ bool TryDecodeSTLXRH_SR32_LDSTEXCL(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STLLRH  <Wt>, [<Xn|SP>{,#0}]
@@ -3988,7 +4004,7 @@ index e69f392..58009a1 100644
  
  // LDUMINAH LDUMINAH_32_memop:
  //   0 x Rt       0
-@@ -12319,9 +12127,7 @@ bool TryDecodeSTLLRH_SL32_LDSTEXCL(const InstData &, Instruction &) {
+@@ -12319,9 +12125,7 @@ bool TryDecodeSTLLRH_SL32_LDSTEXCL(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDUMINAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -3999,7 +4015,7 @@ index e69f392..58009a1 100644
  
  // LDUMINALH LDUMINALH_32_memop:
  //   0 x Rt       0
-@@ -12357,9 +12163,7 @@ bool TryDecodeLDUMINAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -12357,9 +12161,7 @@ bool TryDecodeLDUMINAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDUMINALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4010,7 +4026,7 @@ index e69f392..58009a1 100644
  
  // LDUMINH LDUMINH_32_memop:
  //   0 x Rt       0
-@@ -12395,9 +12199,7 @@ bool TryDecodeLDUMINALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -12395,9 +12197,7 @@ bool TryDecodeLDUMINALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDUMINH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4021,7 +4037,7 @@ index e69f392..58009a1 100644
  
  // LDUMINLH LDUMINLH_32_memop:
  //   0 x Rt       0
-@@ -12433,9 +12235,7 @@ bool TryDecodeLDUMINH_32_MEMOP(const InstData &, Instruction &) {
+@@ -12433,9 +12233,7 @@ bool TryDecodeLDUMINH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDUMINLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4032,7 +4048,7 @@ index e69f392..58009a1 100644
  
  // CMGT CMGT_asisdmisc_Z:
  //   0 x Rd       0
-@@ -12547,9 +12347,7 @@ bool TryDecodeSMLAL_ASIMDELEM_L(const InstData &, Instruction &) {
+@@ -12547,9 +12345,7 @@ bool TryDecodeSMLAL_ASIMDELEM_L(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STCLR  <Ws>, [<Xn|SP>]
@@ -4043,7 +4059,7 @@ index e69f392..58009a1 100644
  
  // STCLRL STCLRL_32S_memop:
  //   0 1 Rt       0
-@@ -12585,9 +12383,7 @@ bool TryDecodeSTCLR_32S_MEMOP(const InstData &, Instruction &) {
+@@ -12585,9 +12381,7 @@ bool TryDecodeSTCLR_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STCLRL  <Ws>, [<Xn|SP>]
@@ -4054,7 +4070,7 @@ index e69f392..58009a1 100644
  
  // STCLR STCLR_64S_memop:
  //   0 1 Rt       0
-@@ -12623,9 +12419,7 @@ bool TryDecodeSTCLRL_32S_MEMOP(const InstData &, Instruction &) {
+@@ -12623,9 +12417,7 @@ bool TryDecodeSTCLRL_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STCLR  <Xs>, [<Xn|SP>]
@@ -4065,7 +4081,7 @@ index e69f392..58009a1 100644
  
  // STCLRL STCLRL_64S_memop:
  //   0 1 Rt       0
-@@ -12661,9 +12455,7 @@ bool TryDecodeSTCLR_64S_MEMOP(const InstData &, Instruction &) {
+@@ -12661,9 +12453,7 @@ bool TryDecodeSTCLR_64S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STCLRL  <Xs>, [<Xn|SP>]
@@ -4076,7 +4092,7 @@ index e69f392..58009a1 100644
  
  // CMEQ CMEQ_asisdsame_only:
  //   0 x Rd       0
-@@ -12927,9 +12719,7 @@ bool TryDecodeUADDLP_ASIMDMISC_P(const InstData &, Instruction &) {
+@@ -12927,9 +12717,7 @@ bool TryDecodeUADDLP_ASIMDMISC_P(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDEORAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4087,7 +4103,7 @@ index e69f392..58009a1 100644
  
  // LDEORALH LDEORALH_32_memop:
  //   0 x Rt       0
-@@ -12965,9 +12755,7 @@ bool TryDecodeLDEORAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -12965,9 +12753,7 @@ bool TryDecodeLDEORAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDEORALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4098,7 +4114,7 @@ index e69f392..58009a1 100644
  
  // LDEORH LDEORH_32_memop:
  //   0 x Rt       0
-@@ -13003,9 +12791,7 @@ bool TryDecodeLDEORALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -13003,9 +12789,7 @@ bool TryDecodeLDEORALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDEORH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4109,7 +4125,7 @@ index e69f392..58009a1 100644
  
  // LDEORLH LDEORLH_32_memop:
  //   0 x Rt       0
-@@ -13041,9 +12827,7 @@ bool TryDecodeLDEORH_32_MEMOP(const InstData &, Instruction &) {
+@@ -13041,9 +12825,7 @@ bool TryDecodeLDEORH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDEORLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4120,7 +4136,7 @@ index e69f392..58009a1 100644
  
  // USQADD USQADD_asisdmisc_R:
  //   0 x Rd       0
-@@ -13231,9 +13015,7 @@ bool TryDecodeFCVTZS_64H_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -13231,9 +13013,7 @@ bool TryDecodeFCVTZS_64H_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTZS  <Wd>, <Sn>, #<fbits>
@@ -4131,7 +4147,7 @@ index e69f392..58009a1 100644
  
  // FCVTZS FCVTZS_64S_float2fix:
  //   0 x Rd       0
-@@ -13269,9 +13051,7 @@ bool TryDecodeFCVTZS_32S_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -13269,9 +13049,7 @@ bool TryDecodeFCVTZS_32S_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTZS  <Xd>, <Sn>, #<fbits>
@@ -4142,7 +4158,7 @@ index e69f392..58009a1 100644
  
  // FCVTZS FCVTZS_32D_float2fix:
  //   0 x Rd       0
-@@ -13307,9 +13087,7 @@ bool TryDecodeFCVTZS_64S_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -13307,9 +13085,7 @@ bool TryDecodeFCVTZS_64S_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTZS  <Wd>, <Dn>, #<fbits>
@@ -4153,7 +4169,7 @@ index e69f392..58009a1 100644
  
  // FCVTZS FCVTZS_64D_float2fix:
  //   0 x Rd       0
-@@ -13345,9 +13123,7 @@ bool TryDecodeFCVTZS_32D_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -13345,9 +13121,7 @@ bool TryDecodeFCVTZS_32D_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTZS  <Xd>, <Dn>, #<fbits>
@@ -4164,7 +4180,7 @@ index e69f392..58009a1 100644
  
  // UQADD UQADD_asisdsame_only:
  //   0 x Rd       0
-@@ -13988,9 +13764,7 @@ bool TryDecodeFCVTZU_64H_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -13988,9 +13762,7 @@ bool TryDecodeFCVTZU_64H_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTZU  <Wd>, <Sn>, #<fbits>
@@ -4175,7 +4191,7 @@ index e69f392..58009a1 100644
  
  // FCVTZU FCVTZU_64S_float2fix:
  //   0 x Rd       0
-@@ -14026,9 +13800,7 @@ bool TryDecodeFCVTZU_32S_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -14026,9 +13798,7 @@ bool TryDecodeFCVTZU_32S_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTZU  <Xd>, <Sn>, #<fbits>
@@ -4186,7 +4202,7 @@ index e69f392..58009a1 100644
  
  // FCVTZU FCVTZU_32D_float2fix:
  //   0 x Rd       0
-@@ -14064,9 +13836,7 @@ bool TryDecodeFCVTZU_64S_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -14064,9 +13834,7 @@ bool TryDecodeFCVTZU_64S_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTZU  <Wd>, <Dn>, #<fbits>
@@ -4197,7 +4213,7 @@ index e69f392..58009a1 100644
  
  // FCVTZU FCVTZU_64D_float2fix:
  //   0 x Rd       0
-@@ -14102,9 +13872,7 @@ bool TryDecodeFCVTZU_32D_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -14102,9 +13870,7 @@ bool TryDecodeFCVTZU_32D_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTZU  <Xd>, <Dn>, #<fbits>
@@ -4208,7 +4224,7 @@ index e69f392..58009a1 100644
  
  // SHA1P SHA1P_QSV_cryptosha3:
  //   0 x Rd       0
-@@ -14175,9 +13943,7 @@ bool TryDecodeFCVTZU_64D_FLOAT2FIX(const InstData &, Instruction &) {
+@@ -14175,9 +13941,7 @@ bool TryDecodeFCVTZU_64D_FLOAT2FIX(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // TBL  <Vd>.<Ta>, { <Vn>.16B, <Vn+1>.16B, <Vn+2>.16B }, <Vm>.<Ta>
@@ -4219,7 +4235,7 @@ index e69f392..58009a1 100644
  
  // TBL TBL_asimdtbl_L4_4:
  //   0 x Rd       0
-@@ -14213,9 +13979,7 @@ bool TryDecodeTBL_ASIMDTBL_L3_3(const InstData &, Instruction &) {
+@@ -14213,9 +13977,7 @@ bool TryDecodeTBL_ASIMDTBL_L3_3(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // TBL  <Vd>.<Ta>, { <Vn>.16B, <Vn+1>.16B, <Vn+2>.16B, <Vn+3>.16B }, <Vm>.<Ta>
@@ -4230,7 +4246,7 @@ index e69f392..58009a1 100644
  
  // FMAXNMP FMAXNMP_asisdpair_only_H:
  //   0 x Rd       0
-@@ -15768,9 +15532,7 @@ bool TryDecodeFCVTNU_ASIMDMISC_R(const InstData &, Instruction &) {
+@@ -15768,9 +15530,7 @@ bool TryDecodeFCVTNU_ASIMDMISC_R(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STUMINB  <Ws>, [<Xn|SP>]
@@ -4241,7 +4257,7 @@ index e69f392..58009a1 100644
  
  // STUMINLB STUMINLB_32S_memop:
  //   0 1 Rt       0
-@@ -15806,9 +15568,7 @@ bool TryDecodeSTUMINB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -15806,9 +15566,7 @@ bool TryDecodeSTUMINB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STUMINLB  <Ws>, [<Xn|SP>]
@@ -4252,7 +4268,7 @@ index e69f392..58009a1 100644
  
  // STCLRH STCLRH_32S_memop:
  //   0 1 Rt       0
-@@ -15844,9 +15604,7 @@ bool TryDecodeSTUMINLB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -15844,9 +15602,7 @@ bool TryDecodeSTUMINLB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STCLRH  <Ws>, [<Xn|SP>]
@@ -4263,7 +4279,7 @@ index e69f392..58009a1 100644
  
  // STCLRLH STCLRLH_32S_memop:
  //   0 1 Rt       0
-@@ -15882,9 +15640,7 @@ bool TryDecodeSTCLRH_32S_MEMOP(const InstData &, Instruction &) {
+@@ -15882,9 +15638,7 @@ bool TryDecodeSTCLRH_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STCLRLH  <Ws>, [<Xn|SP>]
@@ -4274,7 +4290,7 @@ index e69f392..58009a1 100644
  
  // FCVTMU FCVTMU_asisdmiscfp16_R:
  //   0 x Rd       0
-@@ -16300,9 +16056,7 @@ bool TryDecodeFMOV_H64_FLOAT2INT(const InstData &, Instruction &) {
+@@ -16300,9 +16054,7 @@ bool TryDecodeFMOV_H64_FLOAT2INT(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDCLRAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4285,7 +4301,7 @@ index e69f392..58009a1 100644
  
  // LDCLRALH LDCLRALH_32_memop:
  //   0 x Rt       0
-@@ -16338,9 +16092,7 @@ bool TryDecodeLDCLRAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -16338,9 +16090,7 @@ bool TryDecodeLDCLRAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDCLRALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4296,7 +4312,7 @@ index e69f392..58009a1 100644
  
  // LDCLRH LDCLRH_32_memop:
  //   0 x Rt       0
-@@ -16376,9 +16128,7 @@ bool TryDecodeLDCLRALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -16376,9 +16126,7 @@ bool TryDecodeLDCLRALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDCLRH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4307,7 +4323,7 @@ index e69f392..58009a1 100644
  
  // LDCLRLH LDCLRLH_32_memop:
  //   0 x Rt       0
-@@ -16414,9 +16164,7 @@ bool TryDecodeLDCLRH_32_MEMOP(const InstData &, Instruction &) {
+@@ -16414,9 +16162,7 @@ bool TryDecodeLDCLRH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDCLRLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4318,7 +4334,7 @@ index e69f392..58009a1 100644
  
  // SABAL SABAL_asimddiff_L:
  //   0 x Rd       0
-@@ -16680,9 +16428,7 @@ bool TryDecodeSMLAL_ASIMDDIFF_L(const InstData &, Instruction &) {
+@@ -16680,9 +16426,7 @@ bool TryDecodeSMLAL_ASIMDDIFF_L(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSMINAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4329,7 +4345,7 @@ index e69f392..58009a1 100644
  
  // LDSMINALH LDSMINALH_32_memop:
  //   0 x Rt       0
-@@ -16718,9 +16464,7 @@ bool TryDecodeLDSMINAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -16718,9 +16462,7 @@ bool TryDecodeLDSMINAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSMINALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4340,7 +4356,7 @@ index e69f392..58009a1 100644
  
  // LDSMINH LDSMINH_32_memop:
  //   0 x Rt       0
-@@ -16756,9 +16500,7 @@ bool TryDecodeLDSMINALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -16756,9 +16498,7 @@ bool TryDecodeLDSMINALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSMINH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4351,7 +4367,7 @@ index e69f392..58009a1 100644
  
  // LDSMINLH LDSMINLH_32_memop:
  //   0 x Rt       0
-@@ -16794,9 +16536,7 @@ bool TryDecodeLDSMINH_32_MEMOP(const InstData &, Instruction &) {
+@@ -16794,9 +16534,7 @@ bool TryDecodeLDSMINH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSMINLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4362,7 +4378,7 @@ index e69f392..58009a1 100644
  
  // FRINTI FRINTI_H_floatdp1:
  //   0 x Rd       0
-@@ -17250,9 +16990,7 @@ bool TryDecodePRFM_P_LDST_REGOFF(const InstData &, Instruction &) {
+@@ -17250,9 +16988,7 @@ bool TryDecodePRFM_P_LDST_REGOFF(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STUMINH  <Ws>, [<Xn|SP>]
@@ -4373,7 +4389,7 @@ index e69f392..58009a1 100644
  
  // STUMINLH STUMINLH_32S_memop:
  //   0 1 Rt       0
-@@ -17288,9 +17026,7 @@ bool TryDecodeSTUMINH_32S_MEMOP(const InstData &, Instruction &) {
+@@ -17288,9 +17024,7 @@ bool TryDecodeSTUMINH_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STUMINLH  <Ws>, [<Xn|SP>]
@@ -4384,7 +4400,7 @@ index e69f392..58009a1 100644
  
  // ORR ORR_asimdimm_L_hl:
  //   0 x Rd       0
-@@ -17478,9 +17214,7 @@ bool TryDecodeFCVTAU_64H_FLOAT2INT(const InstData &, Instruction &) {
+@@ -17478,9 +17212,7 @@ bool TryDecodeFCVTAU_64H_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTAU  <Wd>, <Sn>
@@ -4395,7 +4411,7 @@ index e69f392..58009a1 100644
  
  // FCVTAU FCVTAU_64S_float2int:
  //   0 x Rd       0
-@@ -17516,9 +17250,7 @@ bool TryDecodeFCVTAU_32S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -17516,9 +17248,7 @@ bool TryDecodeFCVTAU_32S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTAU  <Xd>, <Sn>
@@ -4406,7 +4422,7 @@ index e69f392..58009a1 100644
  
  // FCVTAU FCVTAU_32D_float2int:
  //   0 x Rd       0
-@@ -17554,9 +17286,7 @@ bool TryDecodeFCVTAU_64S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -17554,9 +17284,7 @@ bool TryDecodeFCVTAU_64S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTAU  <Wd>, <Dn>
@@ -4417,7 +4433,7 @@ index e69f392..58009a1 100644
  
  // FCVTAU FCVTAU_64D_float2int:
  //   0 x Rd       0
-@@ -17592,9 +17322,7 @@ bool TryDecodeFCVTAU_32D_FLOAT2INT(const InstData &, Instruction &) {
+@@ -17592,9 +17320,7 @@ bool TryDecodeFCVTAU_32D_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTAU  <Xd>, <Dn>
@@ -4428,7 +4444,7 @@ index e69f392..58009a1 100644
  
  // SYS TLBI_SYS_CR_system:
  //   0 x Rt       0
-@@ -18200,9 +17928,7 @@ bool TryDecodeSQRDMULH_ASIMDSAME_ONLY(const InstData &, Instruction &) {
+@@ -18200,9 +17926,7 @@ bool TryDecodeSQRDMULH_ASIMDSAME_ONLY(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // SWPAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4439,7 +4455,7 @@ index e69f392..58009a1 100644
  
  // SWPALH SWPALH_32_memop:
  //   0 x Rt       0
-@@ -18238,9 +17964,7 @@ bool TryDecodeSWPAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -18238,9 +17962,7 @@ bool TryDecodeSWPAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // SWPALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4450,7 +4466,7 @@ index e69f392..58009a1 100644
  
  // SWPH SWPH_32_memop:
  //   0 x Rt       0
-@@ -18276,9 +18000,7 @@ bool TryDecodeSWPALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -18276,9 +17998,7 @@ bool TryDecodeSWPALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // SWPH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4461,7 +4477,7 @@ index e69f392..58009a1 100644
  
  // SWPLH SWPLH_32_memop:
  //   0 x Rt       0
-@@ -18314,9 +18036,7 @@ bool TryDecodeSWPH_32_MEMOP(const InstData &, Instruction &) {
+@@ -18314,9 +18034,7 @@ bool TryDecodeSWPH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // SWPLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -4472,7 +4488,7 @@ index e69f392..58009a1 100644
  
  // STLRH STLRH_SL32_ldstexcl:
  //   0 x Rt       0
-@@ -18352,9 +18072,7 @@ bool TryDecodeSWPLH_32_MEMOP(const InstData &, Instruction &) {
+@@ -18352,9 +18070,7 @@ bool TryDecodeSWPLH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STLRH  <Wt>, [<Xn|SP>{,#0}]
@@ -4483,7 +4499,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXA LDUMAXA_32_memop:
  //   0 x Rt       0
-@@ -18390,9 +18108,7 @@ bool TryDecodeSTLRH_SL32_LDSTEXCL(const InstData &, Instruction &) {
+@@ -18390,9 +18106,7 @@ bool TryDecodeSTLRH_SL32_LDSTEXCL(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDUMAXA  <Ws>, <Wt>, [<Xn|SP>]
@@ -4494,7 +4510,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXAL LDUMAXAL_32_memop:
  //   0 x Rt       0
-@@ -18428,9 +18144,7 @@ bool TryDecodeLDUMAXA_32_MEMOP(const InstData &, Instruction &) {
+@@ -18428,9 +18142,7 @@ bool TryDecodeLDUMAXA_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDUMAXAL  <Ws>, <Wt>, [<Xn|SP>]
@@ -4505,7 +4521,7 @@ index e69f392..58009a1 100644
  
  // LDUMAX LDUMAX_32_memop:
  //   0 x Rt       0
-@@ -18466,9 +18180,7 @@ bool TryDecodeLDUMAXAL_32_MEMOP(const InstData &, Instruction &) {
+@@ -18466,9 +18178,7 @@ bool TryDecodeLDUMAXAL_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDUMAX  <Ws>, <Wt>, [<Xn|SP>]
@@ -4516,7 +4532,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXL LDUMAXL_32_memop:
  //   0 x Rt       0
-@@ -18504,9 +18216,7 @@ bool TryDecodeLDUMAX_32_MEMOP(const InstData &, Instruction &) {
+@@ -18504,9 +18214,7 @@ bool TryDecodeLDUMAX_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDUMAXL  <Ws>, <Wt>, [<Xn|SP>]
@@ -4527,7 +4543,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXA LDUMAXA_64_memop:
  //   0 x Rt       0
-@@ -18542,9 +18252,7 @@ bool TryDecodeLDUMAXL_32_MEMOP(const InstData &, Instruction &) {
+@@ -18542,9 +18250,7 @@ bool TryDecodeLDUMAXL_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDUMAXA  <Xs>, <Xt>, [<Xn|SP>]
@@ -4538,7 +4554,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXAL LDUMAXAL_64_memop:
  //   0 x Rt       0
-@@ -18580,9 +18288,7 @@ bool TryDecodeLDUMAXA_64_MEMOP(const InstData &, Instruction &) {
+@@ -18580,9 +18286,7 @@ bool TryDecodeLDUMAXA_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDUMAXAL  <Xs>, <Xt>, [<Xn|SP>]
@@ -4549,7 +4565,7 @@ index e69f392..58009a1 100644
  
  // LDUMAX LDUMAX_64_memop:
  //   0 x Rt       0
-@@ -18618,9 +18324,7 @@ bool TryDecodeLDUMAXAL_64_MEMOP(const InstData &, Instruction &) {
+@@ -18618,9 +18322,7 @@ bool TryDecodeLDUMAXAL_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDUMAX  <Xs>, <Xt>, [<Xn|SP>]
@@ -4560,7 +4576,7 @@ index e69f392..58009a1 100644
  
  // LDUMAXL LDUMAXL_64_memop:
  //   0 x Rt       0
-@@ -18656,9 +18360,7 @@ bool TryDecodeLDUMAX_64_MEMOP(const InstData &, Instruction &) {
+@@ -18656,9 +18358,7 @@ bool TryDecodeLDUMAX_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDUMAXL  <Xs>, <Xt>, [<Xn|SP>]
@@ -4571,7 +4587,7 @@ index e69f392..58009a1 100644
  
  // SQNEG SQNEG_asisdmisc_R:
  //   0 x Rd       0
-@@ -19440,9 +19142,7 @@ bool TryDecodeSQDMLAL_ASIMDELEM_L(const InstData &, Instruction &) {
+@@ -19440,9 +19140,7 @@ bool TryDecodeSQDMLAL_ASIMDELEM_L(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STADDB  <Ws>, [<Xn|SP>]
@@ -4582,7 +4598,7 @@ index e69f392..58009a1 100644
  
  // STADDLB STADDLB_32S_memop:
  //   0 1 Rt       0
-@@ -19478,9 +19178,7 @@ bool TryDecodeSTADDB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -19478,9 +19176,7 @@ bool TryDecodeSTADDB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STADDLB  <Ws>, [<Xn|SP>]
@@ -4593,7 +4609,7 @@ index e69f392..58009a1 100644
  
  // STUMAX STUMAX_32S_memop:
  //   0 1 Rt       0
-@@ -19516,9 +19214,7 @@ bool TryDecodeSTADDLB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -19516,9 +19212,7 @@ bool TryDecodeSTADDLB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STUMAX  <Ws>, [<Xn|SP>]
@@ -4604,7 +4620,7 @@ index e69f392..58009a1 100644
  
  // STUMAXL STUMAXL_32S_memop:
  //   0 1 Rt       0
-@@ -19554,9 +19250,7 @@ bool TryDecodeSTUMAX_32S_MEMOP(const InstData &, Instruction &) {
+@@ -19554,9 +19248,7 @@ bool TryDecodeSTUMAX_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STUMAXL  <Ws>, [<Xn|SP>]
@@ -4615,7 +4631,7 @@ index e69f392..58009a1 100644
  
  // STUMAX STUMAX_64S_memop:
  //   0 1 Rt       0
-@@ -19592,9 +19286,7 @@ bool TryDecodeSTUMAXL_32S_MEMOP(const InstData &, Instruction &) {
+@@ -19592,9 +19284,7 @@ bool TryDecodeSTUMAXL_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STUMAX  <Xs>, [<Xn|SP>]
@@ -4626,7 +4642,7 @@ index e69f392..58009a1 100644
  
  // STUMAXL STUMAXL_64S_memop:
  //   0 1 Rt       0
-@@ -19630,9 +19322,7 @@ bool TryDecodeSTUMAX_64S_MEMOP(const InstData &, Instruction &) {
+@@ -19630,9 +19320,7 @@ bool TryDecodeSTUMAX_64S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STUMAXL  <Xs>, [<Xn|SP>]
@@ -4637,7 +4653,7 @@ index e69f392..58009a1 100644
  
  // SQDMULH SQDMULH_asisdelem_R:
  //   0 x Rd       0
-@@ -20694,9 +20384,7 @@ bool TryDecodeSLI_ASIMDSHF_R(const InstData &, Instruction &) {
+@@ -20694,9 +20382,7 @@ bool TryDecodeSLI_ASIMDSHF_R(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDAXRH  <Wt>, [<Xn|SP>{,#0}]
@@ -4648,7 +4664,7 @@ index e69f392..58009a1 100644
  
  // BFM BFI_BFM_32M_bitfield:
  //   0 x Rd       0
-@@ -20808,9 +20496,7 @@ bool TryDecodeBFI_BFM_64M_BITFIELD(const InstData &, Instruction &) {
+@@ -20808,9 +20494,7 @@ bool TryDecodeBFI_BFM_64M_BITFIELD(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDADDAB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4659,7 +4675,7 @@ index e69f392..58009a1 100644
  
  // LDADDALB LDADDALB_32_memop:
  //   0 x Rt       0
-@@ -20846,9 +20532,7 @@ bool TryDecodeLDADDAB_32_MEMOP(const InstData &, Instruction &) {
+@@ -20846,9 +20530,7 @@ bool TryDecodeLDADDAB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDADDALB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4670,7 +4686,7 @@ index e69f392..58009a1 100644
  
  // LDADDB LDADDB_32_memop:
  //   0 x Rt       0
-@@ -20884,9 +20568,7 @@ bool TryDecodeLDADDALB_32_MEMOP(const InstData &, Instruction &) {
+@@ -20884,9 +20566,7 @@ bool TryDecodeLDADDALB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDADDB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4681,7 +4697,7 @@ index e69f392..58009a1 100644
  
  // LDADDLB LDADDLB_32_memop:
  //   0 x Rt       0
-@@ -20922,9 +20604,7 @@ bool TryDecodeLDADDB_32_MEMOP(const InstData &, Instruction &) {
+@@ -20922,9 +20602,7 @@ bool TryDecodeLDADDB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDADDLB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4692,7 +4708,7 @@ index e69f392..58009a1 100644
  
  // SBFM SXTB_SBFM_32M_bitfield:
  //   0 x Rd       0
-@@ -21074,9 +20754,7 @@ bool TryDecodeERET_64E_BRANCH_REG(const InstData &, Instruction &) {
+@@ -21074,9 +20752,7 @@ bool TryDecodeERET_64E_BRANCH_REG(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STUMIN  <Ws>, [<Xn|SP>]
@@ -4703,7 +4719,7 @@ index e69f392..58009a1 100644
  
  // STUMINL STUMINL_32S_memop:
  //   0 1 Rt       0
-@@ -21112,9 +20790,7 @@ bool TryDecodeSTUMIN_32S_MEMOP(const InstData &, Instruction &) {
+@@ -21112,9 +20788,7 @@ bool TryDecodeSTUMIN_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STUMINL  <Ws>, [<Xn|SP>]
@@ -4714,7 +4730,7 @@ index e69f392..58009a1 100644
  
  // STUMIN STUMIN_64S_memop:
  //   0 1 Rt       0
-@@ -21150,9 +20826,7 @@ bool TryDecodeSTUMINL_32S_MEMOP(const InstData &, Instruction &) {
+@@ -21150,9 +20824,7 @@ bool TryDecodeSTUMINL_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STUMIN  <Xs>, [<Xn|SP>]
@@ -4725,7 +4741,7 @@ index e69f392..58009a1 100644
  
  // STUMINL STUMINL_64S_memop:
  //   0 1 Rt       0
-@@ -21188,9 +20862,7 @@ bool TryDecodeSTUMIN_64S_MEMOP(const InstData &, Instruction &) {
+@@ -21188,9 +20860,7 @@ bool TryDecodeSTUMIN_64S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STUMINL  <Xs>, [<Xn|SP>]
@@ -4736,7 +4752,7 @@ index e69f392..58009a1 100644
  
  // SHA1SU1 SHA1SU1_VV_cryptosha2:
  //   0 x Rd       0
-@@ -21636,9 +21308,7 @@ bool TryDecodeUMULL_ASIMDELEM_L(const InstData &, Instruction &) {
+@@ -21636,9 +21306,7 @@ bool TryDecodeUMULL_ASIMDELEM_L(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // SWPAB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4747,7 +4763,7 @@ index e69f392..58009a1 100644
  
  // SWPALB SWPALB_32_memop:
  //   0 x Rt       0
-@@ -21674,9 +21344,7 @@ bool TryDecodeSWPAB_32_MEMOP(const InstData &, Instruction &) {
+@@ -21674,9 +21342,7 @@ bool TryDecodeSWPAB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // SWPALB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4758,7 +4774,7 @@ index e69f392..58009a1 100644
  
  // SWPB SWPB_32_memop:
  //   0 x Rt       0
-@@ -21712,9 +21380,7 @@ bool TryDecodeSWPALB_32_MEMOP(const InstData &, Instruction &) {
+@@ -21712,9 +21378,7 @@ bool TryDecodeSWPALB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // SWPB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4769,7 +4785,7 @@ index e69f392..58009a1 100644
  
  // SWPLB SWPLB_32_memop:
  //   0 x Rt       0
-@@ -21750,9 +21416,7 @@ bool TryDecodeSWPB_32_MEMOP(const InstData &, Instruction &) {
+@@ -21750,9 +21414,7 @@ bool TryDecodeSWPB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // SWPLB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4780,7 +4796,7 @@ index e69f392..58009a1 100644
  
  // FMOV FMOV_asimdimm_H_h:
  //   0 x Rd       0
-@@ -21826,9 +21490,7 @@ bool TryDecodeFMOV_ASIMDIMM_H_H(const InstData &, Instruction &) {
+@@ -21826,9 +21488,7 @@ bool TryDecodeFMOV_ASIMDIMM_H_H(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // FMOV  <Vd>.<T>, #<imm>
@@ -4791,7 +4807,7 @@ index e69f392..58009a1 100644
  
  // FMOV FMOV_asimdimm_D2_d:
  //   0 x Rd       0
-@@ -21864,9 +21526,7 @@ bool TryDecodeFMOV_ASIMDIMM_S_S(const InstData &, Instruction &) {
+@@ -21864,9 +21524,7 @@ bool TryDecodeFMOV_ASIMDIMM_S_S(const InstData &, Instruction &) {
  //  30 1 Q        0
  //  31 0
  // FMOV  <Vd>.2D, #<imm>
@@ -4802,7 +4818,7 @@ index e69f392..58009a1 100644
  
  // FMIN FMIN_asimdsamefp16_only:
  //   0 x Rd       0
-@@ -22054,9 +21714,7 @@ bool TryDecodeSQXTUN_ASIMDMISC_N(const InstData &, Instruction &) {
+@@ -22054,9 +21712,7 @@ bool TryDecodeSQXTUN_ASIMDMISC_N(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDEORAB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4813,7 +4829,7 @@ index e69f392..58009a1 100644
  
  // LDEORALB LDEORALB_32_memop:
  //   0 x Rt       0
-@@ -22092,9 +21750,7 @@ bool TryDecodeLDEORAB_32_MEMOP(const InstData &, Instruction &) {
+@@ -22092,9 +21748,7 @@ bool TryDecodeLDEORAB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDEORALB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4824,7 +4840,7 @@ index e69f392..58009a1 100644
  
  // LDEORB LDEORB_32_memop:
  //   0 x Rt       0
-@@ -22130,9 +21786,7 @@ bool TryDecodeLDEORALB_32_MEMOP(const InstData &, Instruction &) {
+@@ -22130,9 +21784,7 @@ bool TryDecodeLDEORALB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDEORB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4835,7 +4851,7 @@ index e69f392..58009a1 100644
  
  // LDEORLB LDEORLB_32_memop:
  //   0 x Rt       0
-@@ -22168,9 +21822,7 @@ bool TryDecodeLDEORB_32_MEMOP(const InstData &, Instruction &) {
+@@ -22168,9 +21820,7 @@ bool TryDecodeLDEORB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDEORLB  <Ws>, <Wt>, [<Xn|SP>]
@@ -4846,7 +4862,7 @@ index e69f392..58009a1 100644
  
  // FCVTPS FCVTPS_asisdmiscfp16_R:
  //   0 x Rd       0
-@@ -22434,9 +22086,7 @@ bool TryDecodeFRINTP_ASIMDMISC_R(const InstData &, Instruction &) {
+@@ -22434,9 +22084,7 @@ bool TryDecodeFRINTP_ASIMDMISC_R(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDLARB  <Wt>, [<Xn|SP>{,#0}]
@@ -4857,7 +4873,7 @@ index e69f392..58009a1 100644
  
  // FNEG FNEG_asimdmiscfp16_R:
  //   0 x Rd       0
-@@ -23185,9 +22835,7 @@ bool TryDecodeUXTL_USHLL_ASIMDSHF_L(const InstData &, Instruction &) {
+@@ -23185,9 +22833,7 @@ bool TryDecodeUXTL_USHLL_ASIMDSHF_L(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDSMINA  <Ws>, <Wt>, [<Xn|SP>]
@@ -4868,7 +4884,7 @@ index e69f392..58009a1 100644
  
  // LDSMINAL LDSMINAL_32_memop:
  //   0 x Rt       0
-@@ -23223,9 +22871,7 @@ bool TryDecodeLDSMINA_32_MEMOP(const InstData &, Instruction &) {
+@@ -23223,9 +22869,7 @@ bool TryDecodeLDSMINA_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDSMINAL  <Ws>, <Wt>, [<Xn|SP>]
@@ -4879,7 +4895,7 @@ index e69f392..58009a1 100644
  
  // LDSMIN LDSMIN_32_memop:
  //   0 x Rt       0
-@@ -23261,9 +22907,7 @@ bool TryDecodeLDSMINAL_32_MEMOP(const InstData &, Instruction &) {
+@@ -23261,9 +22905,7 @@ bool TryDecodeLDSMINAL_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDSMIN  <Ws>, <Wt>, [<Xn|SP>]
@@ -4890,7 +4906,7 @@ index e69f392..58009a1 100644
  
  // LDSMINL LDSMINL_32_memop:
  //   0 x Rt       0
-@@ -23299,9 +22943,7 @@ bool TryDecodeLDSMIN_32_MEMOP(const InstData &, Instruction &) {
+@@ -23299,9 +22941,7 @@ bool TryDecodeLDSMIN_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDSMINL  <Ws>, <Wt>, [<Xn|SP>]
@@ -4901,7 +4917,7 @@ index e69f392..58009a1 100644
  
  // LDSMINA LDSMINA_64_memop:
  //   0 x Rt       0
-@@ -23337,9 +22979,7 @@ bool TryDecodeLDSMINL_32_MEMOP(const InstData &, Instruction &) {
+@@ -23337,9 +22977,7 @@ bool TryDecodeLDSMINL_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDSMINA  <Xs>, <Xt>, [<Xn|SP>]
@@ -4912,7 +4928,7 @@ index e69f392..58009a1 100644
  
  // LDSMINAL LDSMINAL_64_memop:
  //   0 x Rt       0
-@@ -23375,9 +23015,7 @@ bool TryDecodeLDSMINA_64_MEMOP(const InstData &, Instruction &) {
+@@ -23375,9 +23013,7 @@ bool TryDecodeLDSMINA_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDSMINAL  <Xs>, <Xt>, [<Xn|SP>]
@@ -4923,7 +4939,7 @@ index e69f392..58009a1 100644
  
  // LDSMIN LDSMIN_64_memop:
  //   0 x Rt       0
-@@ -23413,9 +23051,7 @@ bool TryDecodeLDSMINAL_64_MEMOP(const InstData &, Instruction &) {
+@@ -23413,9 +23049,7 @@ bool TryDecodeLDSMINAL_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDSMIN  <Xs>, <Xt>, [<Xn|SP>]
@@ -4934,7 +4950,7 @@ index e69f392..58009a1 100644
  
  // LDSMINL LDSMINL_64_memop:
  //   0 x Rt       0
-@@ -23451,9 +23087,7 @@ bool TryDecodeLDSMIN_64_MEMOP(const InstData &, Instruction &) {
+@@ -23451,9 +23085,7 @@ bool TryDecodeLDSMIN_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDSMINL  <Xs>, <Xt>, [<Xn|SP>]
@@ -4945,7 +4961,7 @@ index e69f392..58009a1 100644
  
  // PSB PSB_HC_system:
  //   0 1 Rt       0
-@@ -23565,9 +23199,7 @@ bool TryDecodeFMUL_ASISDELEM_RH_H(const InstData &, Instruction &) {
+@@ -23565,9 +23197,7 @@ bool TryDecodeFMUL_ASISDELEM_RH_H(const InstData &, Instruction &) {
  //  30 1
  //  31 0
  // FMUL  <V><d>, <V><n>, <Vm>.<Ts>[<index>]
@@ -4956,7 +4972,7 @@ index e69f392..58009a1 100644
  
  // FMUL FMUL_asimdelem_RH_H:
  //   0 x Rd       0
-@@ -24580,9 +24212,7 @@ bool TryDecodeFCMP_HZ_FLOATCMP(const InstData &, Instruction &) {
+@@ -24580,9 +24210,7 @@ bool TryDecodeFCMP_HZ_FLOATCMP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STSET  <Ws>, [<Xn|SP>]
@@ -4967,7 +4983,7 @@ index e69f392..58009a1 100644
  
  // STSETL STSETL_32S_memop:
  //   0 1 Rt       0
-@@ -24618,9 +24248,7 @@ bool TryDecodeSTSET_32S_MEMOP(const InstData &, Instruction &) {
+@@ -24618,9 +24246,7 @@ bool TryDecodeSTSET_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STSETL  <Ws>, [<Xn|SP>]
@@ -4978,7 +4994,7 @@ index e69f392..58009a1 100644
  
  // STSET STSET_64S_memop:
  //   0 1 Rt       0
-@@ -24656,9 +24284,7 @@ bool TryDecodeSTSETL_32S_MEMOP(const InstData &, Instruction &) {
+@@ -24656,9 +24282,7 @@ bool TryDecodeSTSETL_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STSET  <Xs>, [<Xn|SP>]
@@ -4989,7 +5005,7 @@ index e69f392..58009a1 100644
  
  // STSETL STSETL_64S_memop:
  //   0 1 Rt       0
-@@ -24694,9 +24320,7 @@ bool TryDecodeSTSET_64S_MEMOP(const InstData &, Instruction &) {
+@@ -24694,9 +24318,7 @@ bool TryDecodeSTSET_64S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STSETL  <Xs>, [<Xn|SP>]
@@ -5000,7 +5016,7 @@ index e69f392..58009a1 100644
  
  // MLA MLA_asimdsame_only:
  //   0 x Rd       0
-@@ -25142,9 +24766,7 @@ bool TryDecodeNEGS_SUBS_64_ADDSUB_SHIFT(const InstData &, Instruction &) {
+@@ -25142,9 +24764,7 @@ bool TryDecodeNEGS_SUBS_64_ADDSUB_SHIFT(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSMAXAH  <Ws>, <Wt>, [<Xn|SP>]
@@ -5011,7 +5027,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXALH LDSMAXALH_32_memop:
  //   0 x Rt       0
-@@ -25180,9 +24802,7 @@ bool TryDecodeLDSMAXAH_32_MEMOP(const InstData &, Instruction &) {
+@@ -25180,9 +24800,7 @@ bool TryDecodeLDSMAXAH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSMAXALH  <Ws>, <Wt>, [<Xn|SP>]
@@ -5022,7 +5038,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXH LDSMAXH_32_memop:
  //   0 x Rt       0
-@@ -25218,9 +24838,7 @@ bool TryDecodeLDSMAXALH_32_MEMOP(const InstData &, Instruction &) {
+@@ -25218,9 +24836,7 @@ bool TryDecodeLDSMAXALH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSMAXH  <Ws>, <Wt>, [<Xn|SP>]
@@ -5033,7 +5049,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXLH LDSMAXLH_32_memop:
  //   0 x Rt       0
-@@ -25256,9 +24874,7 @@ bool TryDecodeLDSMAXH_32_MEMOP(const InstData &, Instruction &) {
+@@ -25256,9 +24872,7 @@ bool TryDecodeLDSMAXH_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDSMAXLH  <Ws>, <Wt>, [<Xn|SP>]
@@ -5044,7 +5060,7 @@ index e69f392..58009a1 100644
  
  // UQXTN UQXTN_asisdmisc_N:
  //   0 x Rd       0
-@@ -25483,9 +25099,7 @@ bool TryDecodeFCVTZS_ASIMDMISCFP16_R(const InstData &, Instruction &) {
+@@ -25483,9 +25097,7 @@ bool TryDecodeFCVTZS_ASIMDMISCFP16_R(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // FCVTZS  <Vd>.<T>, <Vn>.<T>
@@ -5055,7 +5071,7 @@ index e69f392..58009a1 100644
  
  // FMAXNM FMAXNM_H_floatdp2:
  //   0 x Rd       0
-@@ -26281,9 +25895,7 @@ bool TryDecodeMVN_NOT_ASIMDMISC_R(const InstData &, Instruction &) {
+@@ -26281,9 +25893,7 @@ bool TryDecodeMVN_NOT_ASIMDMISC_R(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STSMIN  <Ws>, [<Xn|SP>]
@@ -5066,7 +5082,7 @@ index e69f392..58009a1 100644
  
  // STSMINL STSMINL_32S_memop:
  //   0 1 Rt       0
-@@ -26319,9 +25931,7 @@ bool TryDecodeSTSMIN_32S_MEMOP(const InstData &, Instruction &) {
+@@ -26319,9 +25929,7 @@ bool TryDecodeSTSMIN_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // STSMINL  <Ws>, [<Xn|SP>]
@@ -5077,7 +5093,7 @@ index e69f392..58009a1 100644
  
  // STSMIN STSMIN_64S_memop:
  //   0 1 Rt       0
-@@ -26357,9 +25967,7 @@ bool TryDecodeSTSMINL_32S_MEMOP(const InstData &, Instruction &) {
+@@ -26357,9 +25965,7 @@ bool TryDecodeSTSMINL_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STSMIN  <Xs>, [<Xn|SP>]
@@ -5088,7 +5104,7 @@ index e69f392..58009a1 100644
  
  // STSMINL STSMINL_64S_memop:
  //   0 1 Rt       0
-@@ -26395,9 +26003,7 @@ bool TryDecodeSTSMIN_64S_MEMOP(const InstData &, Instruction &) {
+@@ -26395,9 +26001,7 @@ bool TryDecodeSTSMIN_64S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // STSMINL  <Xs>, [<Xn|SP>]
@@ -5099,7 +5115,7 @@ index e69f392..58009a1 100644
  
  // TRN1 TRN1_asimdperm_only:
  //   0 x Rd       0
-@@ -26585,9 +26191,7 @@ bool TryDecodeFCCMPE_H_FLOATCCMP(const InstData &, Instruction &) {
+@@ -26585,9 +26189,7 @@ bool TryDecodeFCCMPE_H_FLOATCCMP(const InstData &, Instruction &) {
  //  30 0
  //  31 0 M        0
  // FCCMPE  <Sn>, <Sm>, #<nzcv>, <cond>
@@ -5110,7 +5126,7 @@ index e69f392..58009a1 100644
  
  // FCCMPE FCCMPE_D_floatccmp:
  //   0 x nzcv     0
-@@ -26623,9 +26227,7 @@ bool TryDecodeFCCMPE_S_FLOATCCMP(const InstData &, Instruction &) {
+@@ -26623,9 +26225,7 @@ bool TryDecodeFCCMPE_S_FLOATCCMP(const InstData &, Instruction &) {
  //  30 0
  //  31 0 M        0
  // FCCMPE  <Dn>, <Dm>, #<nzcv>, <cond>
@@ -5121,7 +5137,7 @@ index e69f392..58009a1 100644
  
  // FMAXP FMAXP_asimdsamefp16_only:
  //   0 x Rd       0
-@@ -27155,9 +26757,7 @@ bool TryDecodeWFI_HI_SYSTEM(const InstData &, Instruction &) {
+@@ -27155,9 +26755,7 @@ bool TryDecodeWFI_HI_SYSTEM(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // LDXRH  <Wt>, [<Xn|SP>{,#0}]
@@ -5132,7 +5148,7 @@ index e69f392..58009a1 100644
  
  // STLRB STLRB_SL32_ldstexcl:
  //   0 x Rt       0
-@@ -27193,9 +26793,7 @@ bool TryDecodeLDXRH_LR32_LDSTEXCL(const InstData &, Instruction &) {
+@@ -27193,9 +26791,7 @@ bool TryDecodeLDXRH_LR32_LDSTEXCL(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STLRB  <Wt>, [<Xn|SP>{,#0}]
@@ -5143,7 +5159,7 @@ index e69f392..58009a1 100644
  
  // ST3 ST3_asisdlse_R3:
  //   0 x Rt       0
-@@ -27573,9 +27171,7 @@ bool TryDecodeFCMEQ_ASIMDMISCFP16_FZ(const InstData &, Instruction &) {
+@@ -27573,9 +27169,7 @@ bool TryDecodeFCMEQ_ASIMDMISCFP16_FZ(const InstData &, Instruction &) {
  //  30 x Q        0
  //  31 0
  // FCMEQ  <Vd>.<T>, <Vn>.<T>, #0.0
@@ -5154,7 +5170,7 @@ index e69f392..58009a1 100644
  
  // FACGE FACGE_asisdsamefp16_only:
  //   0 x Rd       0
-@@ -27839,9 +27435,7 @@ bool TryDecodeFCVTAS_64H_FLOAT2INT(const InstData &, Instruction &) {
+@@ -27839,9 +27433,7 @@ bool TryDecodeFCVTAS_64H_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTAS  <Wd>, <Sn>
@@ -5165,7 +5181,7 @@ index e69f392..58009a1 100644
  
  // FCVTAS FCVTAS_64S_float2int:
  //   0 x Rd       0
-@@ -27877,9 +27471,7 @@ bool TryDecodeFCVTAS_32S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -27877,9 +27469,7 @@ bool TryDecodeFCVTAS_32S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTAS  <Xd>, <Sn>
@@ -5176,7 +5192,7 @@ index e69f392..58009a1 100644
  
  // FCVTAS FCVTAS_32D_float2int:
  //   0 x Rd       0
-@@ -27915,9 +27507,7 @@ bool TryDecodeFCVTAS_64S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -27915,9 +27505,7 @@ bool TryDecodeFCVTAS_64S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTAS  <Wd>, <Dn>
@@ -5187,7 +5203,7 @@ index e69f392..58009a1 100644
  
  // SSHLL SXTL_SSHLL_asimdshf_L:
  //   0 x Rd       0
-@@ -28140,9 +27730,7 @@ bool TryDecodeFCVTPU_64H_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28140,9 +27728,7 @@ bool TryDecodeFCVTPU_64H_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTPU  <Wd>, <Sn>
@@ -5198,7 +5214,7 @@ index e69f392..58009a1 100644
  
  // FCVTPU FCVTPU_64S_float2int:
  //   0 x Rd       0
-@@ -28178,9 +27766,7 @@ bool TryDecodeFCVTPU_32S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28178,9 +27764,7 @@ bool TryDecodeFCVTPU_32S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTPU  <Xd>, <Sn>
@@ -5209,7 +5225,7 @@ index e69f392..58009a1 100644
  
  // FCVTPU FCVTPU_32D_float2int:
  //   0 x Rd       0
-@@ -28216,9 +27802,7 @@ bool TryDecodeFCVTPU_64S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28216,9 +27800,7 @@ bool TryDecodeFCVTPU_64S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTPU  <Wd>, <Dn>
@@ -5220,7 +5236,7 @@ index e69f392..58009a1 100644
  
  // FCVTPU FCVTPU_64D_float2int:
  //   0 x Rd       0
-@@ -28254,9 +27838,7 @@ bool TryDecodeFCVTPU_32D_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28254,9 +27836,7 @@ bool TryDecodeFCVTPU_32D_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTPU  <Xd>, <Dn>
@@ -5231,7 +5247,7 @@ index e69f392..58009a1 100644
  
  // STSETH STSETH_32S_memop:
  //   0 1 Rt       0
-@@ -28292,9 +27874,7 @@ bool TryDecodeFCVTPU_64D_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28292,9 +27872,7 @@ bool TryDecodeFCVTPU_64D_FLOAT2INT(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STSETH  <Ws>, [<Xn|SP>]
@@ -5242,7 +5258,7 @@ index e69f392..58009a1 100644
  
  // STSETLH STSETLH_32S_memop:
  //   0 1 Rt       0
-@@ -28330,9 +27910,7 @@ bool TryDecodeSTSETH_32S_MEMOP(const InstData &, Instruction &) {
+@@ -28330,9 +27908,7 @@ bool TryDecodeSTSETH_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STSETLH  <Ws>, [<Xn|SP>]
@@ -5253,7 +5269,7 @@ index e69f392..58009a1 100644
  
  // DSB DSB_BO_system:
  //   0 1 Rt       0
-@@ -28482,9 +28060,7 @@ bool TryDecodeFCVTMS_64H_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28482,9 +28058,7 @@ bool TryDecodeFCVTMS_64H_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTMS  <Wd>, <Sn>
@@ -5264,7 +5280,7 @@ index e69f392..58009a1 100644
  
  // FCVTMS FCVTMS_64S_float2int:
  //   0 x Rd       0
-@@ -28520,9 +28096,7 @@ bool TryDecodeFCVTMS_32S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28520,9 +28094,7 @@ bool TryDecodeFCVTMS_32S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTMS  <Xd>, <Sn>
@@ -5275,7 +5291,7 @@ index e69f392..58009a1 100644
  
  // FCVTMS FCVTMS_32D_float2int:
  //   0 x Rd       0
-@@ -28558,9 +28132,7 @@ bool TryDecodeFCVTMS_64S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28558,9 +28130,7 @@ bool TryDecodeFCVTMS_64S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTMS  <Wd>, <Dn>
@@ -5286,7 +5302,7 @@ index e69f392..58009a1 100644
  
  // FCVTMS FCVTMS_64D_float2int:
  //   0 x Rd       0
-@@ -28596,9 +28168,7 @@ bool TryDecodeFCVTMS_32D_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28596,9 +28166,7 @@ bool TryDecodeFCVTMS_32D_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTMS  <Xd>, <Dn>
@@ -5297,7 +5313,7 @@ index e69f392..58009a1 100644
  
  // STSMINH STSMINH_32S_memop:
  //   0 1 Rt       0
-@@ -28634,9 +28204,7 @@ bool TryDecodeFCVTMS_64D_FLOAT2INT(const InstData &, Instruction &) {
+@@ -28634,9 +28202,7 @@ bool TryDecodeFCVTMS_64D_FLOAT2INT(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STSMINH  <Ws>, [<Xn|SP>]
@@ -5308,7 +5324,7 @@ index e69f392..58009a1 100644
  
  // STSMINLH STSMINLH_32S_memop:
  //   0 1 Rt       0
-@@ -28672,9 +28240,7 @@ bool TryDecodeSTSMINH_32S_MEMOP(const InstData &, Instruction &) {
+@@ -28672,9 +28238,7 @@ bool TryDecodeSTSMINH_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STSMINLH  <Ws>, [<Xn|SP>]
@@ -5319,7 +5335,7 @@ index e69f392..58009a1 100644
  
  // ST4 ST4_asisdlso_B4_4b:
  //   0 x Rt       0
-@@ -29585,9 +29151,7 @@ bool TryDecodeFRINTI_ASIMDMISC_R(const InstData &, Instruction &) {
+@@ -29585,9 +29149,7 @@ bool TryDecodeFRINTI_ASIMDMISC_R(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSMINAB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5330,7 +5346,7 @@ index e69f392..58009a1 100644
  
  // LDSMINALB LDSMINALB_32_memop:
  //   0 x Rt       0
-@@ -29623,9 +29187,7 @@ bool TryDecodeLDSMINAB_32_MEMOP(const InstData &, Instruction &) {
+@@ -29623,9 +29185,7 @@ bool TryDecodeLDSMINAB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSMINALB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5341,7 +5357,7 @@ index e69f392..58009a1 100644
  
  // LDSMINB LDSMINB_32_memop:
  //   0 x Rt       0
-@@ -29661,9 +29223,7 @@ bool TryDecodeLDSMINALB_32_MEMOP(const InstData &, Instruction &) {
+@@ -29661,9 +29221,7 @@ bool TryDecodeLDSMINALB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSMINB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5352,7 +5368,7 @@ index e69f392..58009a1 100644
  
  // LDSMINLB LDSMINLB_32_memop:
  //   0 x Rt       0
-@@ -29699,9 +29259,7 @@ bool TryDecodeLDSMINB_32_MEMOP(const InstData &, Instruction &) {
+@@ -29699,9 +29257,7 @@ bool TryDecodeLDSMINB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSMINLB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5363,7 +5379,7 @@ index e69f392..58009a1 100644
  
  // LD4 LD4_asisdlso_B4_4b:
  //   0 x Rt       0
-@@ -31672,9 +31230,7 @@ bool TryDecodeFCVTMU_64H_FLOAT2INT(const InstData &, Instruction &) {
+@@ -31672,9 +31228,7 @@ bool TryDecodeFCVTMU_64H_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTMU  <Wd>, <Sn>
@@ -5374,7 +5390,7 @@ index e69f392..58009a1 100644
  
  // FCVTMU FCVTMU_64S_float2int:
  //   0 x Rd       0
-@@ -31710,9 +31266,7 @@ bool TryDecodeFCVTMU_32S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -31710,9 +31264,7 @@ bool TryDecodeFCVTMU_32S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTMU  <Xd>, <Sn>
@@ -5385,7 +5401,7 @@ index e69f392..58009a1 100644
  
  // FCVTMU FCVTMU_32D_float2int:
  //   0 x Rd       0
-@@ -31748,9 +31302,7 @@ bool TryDecodeFCVTMU_64S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -31748,9 +31300,7 @@ bool TryDecodeFCVTMU_64S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTMU  <Wd>, <Dn>
@@ -5396,7 +5412,7 @@ index e69f392..58009a1 100644
  
  // FCVTMU FCVTMU_64D_float2int:
  //   0 x Rd       0
-@@ -31786,9 +31338,7 @@ bool TryDecodeFCVTMU_32D_FLOAT2INT(const InstData &, Instruction &) {
+@@ -31786,9 +31336,7 @@ bool TryDecodeFCVTMU_32D_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTMU  <Xd>, <Dn>
@@ -5407,7 +5423,7 @@ index e69f392..58009a1 100644
  
  // FCVTZU FCVTZU_64H_float2int:
  //   0 x Rd       0
-@@ -32613,9 +32163,7 @@ bool TryDecodeSQRDMLAH_ASIMDSAME2_ONLY(const InstData &, Instruction &) {
+@@ -32613,9 +32161,7 @@ bool TryDecodeSQRDMLAH_ASIMDSAME2_ONLY(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STSETB  <Ws>, [<Xn|SP>]
@@ -5418,7 +5434,7 @@ index e69f392..58009a1 100644
  
  // STSETLB STSETLB_32S_memop:
  //   0 1 Rt       0
-@@ -32651,9 +32199,7 @@ bool TryDecodeSTSETB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -32651,9 +32197,7 @@ bool TryDecodeSTSETB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STSETLB  <Ws>, [<Xn|SP>]
@@ -5429,7 +5445,7 @@ index e69f392..58009a1 100644
  
  // BFM BFC_BFM_32M_bitfield:
  //   0 x Rd       0
-@@ -33895,9 +33441,7 @@ bool TryDecodeFMLS_ASIMDSAME_ONLY(const InstData &, Instruction &) {
+@@ -33895,9 +33439,7 @@ bool TryDecodeFMLS_ASIMDSAME_ONLY(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDSMAXA  <Ws>, <Wt>, [<Xn|SP>]
@@ -5440,7 +5456,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXAL LDSMAXAL_32_memop:
  //   0 x Rt       0
-@@ -33933,9 +33477,7 @@ bool TryDecodeLDSMAXA_32_MEMOP(const InstData &, Instruction &) {
+@@ -33933,9 +33475,7 @@ bool TryDecodeLDSMAXA_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDSMAXAL  <Ws>, <Wt>, [<Xn|SP>]
@@ -5451,7 +5467,7 @@ index e69f392..58009a1 100644
  
  // LDSMAX LDSMAX_32_memop:
  //   0 x Rt       0
-@@ -33971,9 +33513,7 @@ bool TryDecodeLDSMAXAL_32_MEMOP(const InstData &, Instruction &) {
+@@ -33971,9 +33511,7 @@ bool TryDecodeLDSMAXAL_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDSMAX  <Ws>, <Wt>, [<Xn|SP>]
@@ -5462,7 +5478,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXL LDSMAXL_32_memop:
  //   0 x Rt       0
-@@ -34009,9 +33549,7 @@ bool TryDecodeLDSMAX_32_MEMOP(const InstData &, Instruction &) {
+@@ -34009,9 +33547,7 @@ bool TryDecodeLDSMAX_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 1 size     1
  // LDSMAXL  <Ws>, <Wt>, [<Xn|SP>]
@@ -5473,7 +5489,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXA LDSMAXA_64_memop:
  //   0 x Rt       0
-@@ -34047,9 +33585,7 @@ bool TryDecodeLDSMAXL_32_MEMOP(const InstData &, Instruction &) {
+@@ -34047,9 +33583,7 @@ bool TryDecodeLDSMAXL_32_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDSMAXA  <Xs>, <Xt>, [<Xn|SP>]
@@ -5484,7 +5500,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXAL LDSMAXAL_64_memop:
  //   0 x Rt       0
-@@ -34085,9 +33621,7 @@ bool TryDecodeLDSMAXA_64_MEMOP(const InstData &, Instruction &) {
+@@ -34085,9 +33619,7 @@ bool TryDecodeLDSMAXA_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDSMAXAL  <Xs>, <Xt>, [<Xn|SP>]
@@ -5495,7 +5511,7 @@ index e69f392..58009a1 100644
  
  // LDSMAX LDSMAX_64_memop:
  //   0 x Rt       0
-@@ -34123,9 +33657,7 @@ bool TryDecodeLDSMAXAL_64_MEMOP(const InstData &, Instruction &) {
+@@ -34123,9 +33655,7 @@ bool TryDecodeLDSMAXAL_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDSMAX  <Xs>, <Xt>, [<Xn|SP>]
@@ -5506,7 +5522,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXL LDSMAXL_64_memop:
  //   0 x Rt       0
-@@ -34161,9 +33693,7 @@ bool TryDecodeLDSMAX_64_MEMOP(const InstData &, Instruction &) {
+@@ -34161,9 +33691,7 @@ bool TryDecodeLDSMAX_64_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 1 size     1
  // LDSMAXL  <Xs>, <Xt>, [<Xn|SP>]
@@ -5517,7 +5533,7 @@ index e69f392..58009a1 100644
  
  // SYS SYS_CR_system:
  //   0 x Rt       0
-@@ -34313,9 +33843,7 @@ bool TryDecodeSQABS_ASIMDMISC_R(const InstData &, Instruction &) {
+@@ -34313,9 +33841,7 @@ bool TryDecodeSQABS_ASIMDMISC_R(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STADDH  <Ws>, [<Xn|SP>]
@@ -5528,7 +5544,7 @@ index e69f392..58009a1 100644
  
  // STADDLH STADDLH_32S_memop:
  //   0 1 Rt       0
-@@ -34351,9 +33879,7 @@ bool TryDecodeSTADDH_32S_MEMOP(const InstData &, Instruction &) {
+@@ -34351,9 +33877,7 @@ bool TryDecodeSTADDH_32S_MEMOP(const InstData &, Instruction &) {
  //  30 1 size     0
  //  31 0 size     1
  // STADDLH  <Ws>, [<Xn|SP>]
@@ -5539,7 +5555,7 @@ index e69f392..58009a1 100644
  
  // FCVTAS FCVTAS_asisdmiscfp16_R:
  //   0 x Rd       0
-@@ -34727,9 +34253,7 @@ bool TryDecodeFADDP_ASISDPAIR_ONLY_H(const InstData &, Instruction &) {
+@@ -34727,9 +34251,7 @@ bool TryDecodeFADDP_ASISDPAIR_ONLY_H(const InstData &, Instruction &) {
  //  30 1
  //  31 0
  // FADDP  <V><d>, <Vn>.<T>
@@ -5550,7 +5566,7 @@ index e69f392..58009a1 100644
  
  // SSHR SSHR_asisdshf_R:
  //   0 x Rd       0
-@@ -34989,9 +34513,7 @@ bool TryDecodeUMLSL_ASIMDDIFF_L(const InstData &, Instruction &) {
+@@ -34989,9 +34511,7 @@ bool TryDecodeUMLSL_ASIMDDIFF_L(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STSMAXB  <Ws>, [<Xn|SP>]
@@ -5561,7 +5577,7 @@ index e69f392..58009a1 100644
  
  // STSMAXLB STSMAXLB_32S_memop:
  //   0 1 Rt       0
-@@ -35027,9 +34549,7 @@ bool TryDecodeSTSMAXB_32S_MEMOP(const InstData &, Instruction &) {
+@@ -35027,9 +34547,7 @@ bool TryDecodeSTSMAXB_32S_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // STSMAXLB  <Ws>, [<Xn|SP>]
@@ -5572,7 +5588,7 @@ index e69f392..58009a1 100644
  
  // FCVTNS FCVTNS_32H_float2int:
  //   0 x Rd       0
-@@ -35141,9 +34661,7 @@ bool TryDecodeFCVTNS_64H_FLOAT2INT(const InstData &, Instruction &) {
+@@ -35141,9 +34659,7 @@ bool TryDecodeFCVTNS_64H_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTNS  <Wd>, <Sn>
@@ -5583,7 +5599,7 @@ index e69f392..58009a1 100644
  
  // FCVTNS FCVTNS_64S_float2int:
  //   0 x Rd       0
-@@ -35179,9 +34697,7 @@ bool TryDecodeFCVTNS_32S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -35179,9 +34695,7 @@ bool TryDecodeFCVTNS_32S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTNS  <Xd>, <Sn>
@@ -5594,7 +5610,7 @@ index e69f392..58009a1 100644
  
  // FCVTNS FCVTNS_32D_float2int:
  //   0 x Rd       0
-@@ -35217,9 +34733,7 @@ bool TryDecodeFCVTNS_64S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -35217,9 +34731,7 @@ bool TryDecodeFCVTNS_64S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTNS  <Wd>, <Dn>
@@ -5605,7 +5621,7 @@ index e69f392..58009a1 100644
  
  // FCVTNS FCVTNS_64D_float2int:
  //   0 x Rd       0
-@@ -35255,9 +34769,7 @@ bool TryDecodeFCVTNS_32D_FLOAT2INT(const InstData &, Instruction &) {
+@@ -35255,9 +34767,7 @@ bool TryDecodeFCVTNS_32D_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTNS  <Xd>, <Dn>
@@ -5616,7 +5632,7 @@ index e69f392..58009a1 100644
  
  // SQSHRN SQSHRN_asisdshf_N:
  //   0 x Rd       0
-@@ -36351,9 +35863,7 @@ bool TryDecodePRFUM_P_LDST_UNSCALED(const InstData &, Instruction &) {
+@@ -36351,9 +35861,7 @@ bool TryDecodePRFUM_P_LDST_UNSCALED(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSMAXAB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5627,7 +5643,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXALB LDSMAXALB_32_memop:
  //   0 x Rt       0
-@@ -36389,9 +35899,7 @@ bool TryDecodeLDSMAXAB_32_MEMOP(const InstData &, Instruction &) {
+@@ -36389,9 +35897,7 @@ bool TryDecodeLDSMAXAB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSMAXALB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5638,7 +5654,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXB LDSMAXB_32_memop:
  //   0 x Rt       0
-@@ -36427,9 +35935,7 @@ bool TryDecodeLDSMAXALB_32_MEMOP(const InstData &, Instruction &) {
+@@ -36427,9 +35933,7 @@ bool TryDecodeLDSMAXALB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSMAXB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5649,7 +5665,7 @@ index e69f392..58009a1 100644
  
  // LDSMAXLB LDSMAXLB_32_memop:
  //   0 x Rt       0
-@@ -36465,9 +35971,7 @@ bool TryDecodeLDSMAXB_32_MEMOP(const InstData &, Instruction &) {
+@@ -36465,9 +35969,7 @@ bool TryDecodeLDSMAXB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDSMAXLB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5660,7 +5676,7 @@ index e69f392..58009a1 100644
  
  // FABD FABD_asisdsamefp16_only:
  //   0 x Rd       0
-@@ -36731,9 +36235,7 @@ bool TryDecodeFCVTNU_64H_FLOAT2INT(const InstData &, Instruction &) {
+@@ -36731,9 +36233,7 @@ bool TryDecodeFCVTNU_64H_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTNU  <Wd>, <Sn>
@@ -5671,7 +5687,7 @@ index e69f392..58009a1 100644
  
  // FCVTNU FCVTNU_64S_float2int:
  //   0 x Rd       0
-@@ -36769,9 +36271,7 @@ bool TryDecodeFCVTNU_32S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -36769,9 +36269,7 @@ bool TryDecodeFCVTNU_32S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTNU  <Xd>, <Sn>
@@ -5682,7 +5698,7 @@ index e69f392..58009a1 100644
  
  // FCVTNU FCVTNU_32D_float2int:
  //   0 x Rd       0
-@@ -36807,9 +36307,7 @@ bool TryDecodeFCVTNU_64S_FLOAT2INT(const InstData &, Instruction &) {
+@@ -36807,9 +36305,7 @@ bool TryDecodeFCVTNU_64S_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 0 sf       0
  // FCVTNU  <Wd>, <Dn>
@@ -5693,7 +5709,7 @@ index e69f392..58009a1 100644
  
  // FCVTNU FCVTNU_64D_float2int:
  //   0 x Rd       0
-@@ -36845,9 +36343,7 @@ bool TryDecodeFCVTNU_32D_FLOAT2INT(const InstData &, Instruction &) {
+@@ -36845,9 +36341,7 @@ bool TryDecodeFCVTNU_32D_FLOAT2INT(const InstData &, Instruction &) {
  //  30 0
  //  31 1 sf       0
  // FCVTNU  <Xd>, <Dn>
@@ -5704,7 +5720,7 @@ index e69f392..58009a1 100644
  
  // MUL MUL_asimdsame_only:
  //   0 x Rd       0
-@@ -37947,9 +37443,7 @@ bool TryDecodeSTR_H_LDST_REGOFF(const InstData &, Instruction &) {
+@@ -37947,9 +37441,7 @@ bool TryDecodeSTR_H_LDST_REGOFF(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDCLRAB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5715,7 +5731,7 @@ index e69f392..58009a1 100644
  
  // LDCLRALB LDCLRALB_32_memop:
  //   0 x Rt       0
-@@ -37985,9 +37479,7 @@ bool TryDecodeLDCLRAB_32_MEMOP(const InstData &, Instruction &) {
+@@ -37985,9 +37477,7 @@ bool TryDecodeLDCLRAB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDCLRALB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5726,7 +5742,7 @@ index e69f392..58009a1 100644
  
  // LDCLRB LDCLRB_32_memop:
  //   0 x Rt       0
-@@ -38023,9 +37515,7 @@ bool TryDecodeLDCLRALB_32_MEMOP(const InstData &, Instruction &) {
+@@ -38023,9 +37513,7 @@ bool TryDecodeLDCLRALB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDCLRB  <Ws>, <Wt>, [<Xn|SP>]
@@ -5737,7 +5753,7 @@ index e69f392..58009a1 100644
  
  // LDCLRLB LDCLRLB_32_memop:
  //   0 x Rt       0
-@@ -38061,9 +37551,7 @@ bool TryDecodeLDCLRB_32_MEMOP(const InstData &, Instruction &) {
+@@ -38061,9 +37549,7 @@ bool TryDecodeLDCLRB_32_MEMOP(const InstData &, Instruction &) {
  //  30 0 size     0
  //  31 0 size     1
  // LDCLRLB  <Ws>, <Wt>, [<Xn|SP>]
@@ -6170,7 +6186,7 @@ index 925c016..e717962 100644
 +DEF_ISEL(FCVTZU_ASIMDMISC_R_4S) = FCVTZ_Vector<_ecv_u32v4_t, VIf32v4, uint32_t, 4>;
 +DEF_ISEL(FCVTZU_ASIMDMISC_R_2D) = FCVTZ_Vector<_ecv_u64v2_t, VIf64v2, uint64_t, 2>;
 diff --git a/backend/remill/lib/Arch/AArch64/Semantics/DATAXFER.cpp b/backend/remill/lib/Arch/AArch64/Semantics/DATAXFER.cpp
-index 6650856..4a6c29f 100644
+index 6650856..51a16cd 100644
 --- a/backend/remill/lib/Arch/AArch64/Semantics/DATAXFER.cpp
 +++ b/backend/remill/lib/Arch/AArch64/Semantics/DATAXFER.cpp
 @@ -28,6 +28,16 @@
@@ -6258,7 +6274,7 @@ index 6650856..4a6c29f 100644
  
  namespace {
  
-@@ -420,53 +408,34 @@ DEF_ISEL(MOVZ_64_MOVEWIDE) = Load<I64>;  // MOVZ  <Xd>, #<imm>{, LSL #<shift>}
+@@ -420,69 +408,60 @@ DEF_ISEL(MOVZ_64_MOVEWIDE) = Load<I64>;  // MOVZ  <Xd>, #<imm>{, LSL #<shift>}
  
  namespace {
  
@@ -6336,7 +6352,15 @@ index 6650856..4a6c29f 100644
    return {check, 0_u64};
  }
  
-@@ -476,13 +445,17 @@ DEF_ISEL(LDXR_LR32_LDSTEXCL) =
++DEF_SEM_U64(CLREX) {  // no address is monitored: the next exclusive store fails
++  return 0;
++}
++
+ }  // namespace
+ 
++DEF_ISEL(CLREX_BN_SYSTEM) = CLREX;  // CLREX  {#<imm>}
++
+ DEF_ISEL(LDXR_LR32_LDSTEXCL) =
      LDXR_32<M32>;  // LDAXR  <Wt>, [<Xn|SP>{,#0}] // LDXR  <Wt>, [<Xn|SP>{,#0}]
  DEF_ISEL(LDXR_LR64_LDSTEXCL) =
      LDXR_64<M64>;  // LDAXR  <Xt>, [<Xn|SP>{,#0}]  // LDXR  <Xt>, [<Xn|SP>{,#0}]
@@ -6360,7 +6384,7 @@ index 6650856..4a6c29f 100644
  DEF_ISEL(STXR_SR32_LDSTEXCL) = STXR<R32, M32W>;  // STXR  <Ws>, <Wt>, [<Xn|SP>{,#0}]
  DEF_ISEL(STXR_SR64_LDSTEXCL) = STXR<R64, M64W>;  // STXR  <Ws>, <Xt>, [<Xn|SP>{,#0}]
  DEF_ISEL(STXRB_SR32_LDSTEXCL) = STXR<R8, M8W>;  // STXRB  <Ws>, <Wt>, [<Xn|SP>{,#0}]
-@@ -897,8 +870,7 @@ namespace {
+@@ -897,8 +876,7 @@ namespace {
  
  template <typename S>
  DEF_SEM_T_RUN(LoadAcquire, S src) {
@@ -6370,7 +6394,7 @@ index 6650856..4a6c29f 100644
  }
  
  }  // namespace
-@@ -1757,15 +1729,28 @@ DEF_ISEL(UMOV_ASIMDINS_W_W_H) = UMovFromVec16<uint32_t>;  // UMOV  <Wd>, <Vn>.<T
+@@ -1757,15 +1735,28 @@ DEF_ISEL(UMOV_ASIMDINS_W_W_H) = UMovFromVec16<uint32_t>;  // UMOV  <Wd>, <Vn>.<T
  DEF_ISEL(UMOV_ASIMDINS_W_W_S) = UMovFromVec32<uint32_t>;  // UMOV  <Wd>, <Vn>.<Ts>[<index>]
  DEF_ISEL(UMOV_ASIMDINS_X_X_D) = UMovFromVec64<uint64_t>;  // UMOV  <Xd>, <Vn>.<Ts>[<index>]
  
@@ -6408,7 +6432,7 @@ index 6650856..4a6c29f 100644
  
  DEF_ISEL(SMOV_ASIMDINS_W_W_B) = SMovFromVec8<int32_t>;  // UMOV  <Wd>, <Vn>.<Ts>[<index>]
  DEF_ISEL(SMOV_ASIMDINS_W_W_H) = SMovFromVec16<int32_t>;  // UMOV  <Wd>, <Vn>.<Ts>[<index>]
-@@ -1849,6 +1834,9 @@ DEF_ISEL(MOVI_ASIMDIMM_L_SL_4S) = MOVI_L_SL<VIu32v4>;  // MOVI  <Vd>.<T>, #<imm8
+@@ -1849,6 +1840,9 @@ DEF_ISEL(MOVI_ASIMDIMM_L_SL_4S) = MOVI_L_SL<VIu32v4>;  // MOVI  <Vd>.<T>, #<imm8
  DEF_ISEL(MOVI_ASIMDIMM_M_SM_2S) = MOVI_L_SL<VIu32v2>;  // MOVI  <Vd>.<T>, #<imm8>, MSL #<amount>
  DEF_ISEL(MOVI_ASIMDIMM_M_SM_4S) = MOVI_L_SL<VIu32v4>;  // MOVI  <Vd>.<T>, #<imm8>, MSL #<amount>
  DEF_ISEL(MOVI_ASIMDIMM_D_DS) = MOVI_DS;  // MOVI  <Dd>, #<imm>
@@ -6418,7 +6442,7 @@ index 6650856..4a6c29f 100644
  
  DEF_ISEL(MVNI_ASIMDIMM_L_HL_4H) = MOVI_L_HL<VIu16v4>;  // MVNI  <Vd>.<T>, #<imm8>{, LSL #<amount>}
  DEF_ISEL(MVNI_ASIMDIMM_L_HL_8H) = MOVI_L_HL<VIu16v8>;  // MVNI  <Vd>.<T>, #<imm8>{, LSL #<amount>}
-@@ -1867,12 +1855,13 @@ namespace {
+@@ -1867,12 +1861,13 @@ namespace {
  
  template <typename T, typename D>
  DEF_SEM_T_RUN(CAS, T dst_src1, T src2, D dst_mem) {
@@ -6438,7 +6462,7 @@ index 6650856..4a6c29f 100644
  }
  }  // namespace
  
-@@ -1920,14 +1909,14 @@ namespace {
+@@ -1920,14 +1915,14 @@ namespace {
  
  #define MAKE_CNT(total_size, elem_num) \
    DEF_SEM_T(CNT_SIMD_VI##total_size, VIu8v##elem_num src) { \
@@ -6459,7 +6483,7 @@ index 6650856..4a6c29f 100644
      } \
      return res; \
    }  // namespace
-@@ -1941,3 +1930,357 @@ MAKE_CNT(128, 16)
+@@ -1941,3 +1936,357 @@ MAKE_CNT(128, 16)
  
  DEF_ISEL(CNT_ASIMDMISC_R_8B) = CNT_SIMD_VI64;  // CNT  <Vd>.<T>, <Vn>.<T>
  DEF_ISEL(CNT_ASIMDMISC_R_16B) = CNT_SIMD_VI128;  // CNT  <Vd>.<T>, <Vn>.<T>
