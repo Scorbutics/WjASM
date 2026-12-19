@@ -68,7 +68,9 @@ protected:
         nsecs_t nextWakeup = mQueue.nextWakeup(lock);
         std::chrono::nanoseconds duration = std::chrono::nanoseconds::max();
         if (nextWakeup < std::numeric_limits<nsecs_t>::max()) {
-            int timeout = nextWakeup - WorkQueue::clock::now();
+            // 64 bits (AOSP has an int): work posted to run at once has runAt 0, and 0 - now cut to 32
+            // bits is positive half of the time, up to 2.1 s of sleep with that work waiting.
+            nsecs_t timeout = nextWakeup - WorkQueue::clock::now();
             if (timeout < 0) timeout = 0;
             duration = std::chrono::nanoseconds(timeout);
         }

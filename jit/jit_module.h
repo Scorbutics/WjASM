@@ -33,6 +33,11 @@ typedef struct {
 uint8_t* wjit_compile_module(const WjitMethod* m, int* len, int* monitors, int** sites, int* site_count, char* why,
                              int why_size);
 
+// Many of those modules as one (malloc'd; its length in *len): function i goes into the table it imports
+// (env.table) at indices[i], by the module's own element segments. Their types and imports are the same
+// bytes and their code names only imports, so the code is copied as it is. nullptr when one differs.
+uint8_t* wjit_merge_modules(const uint8_t* const* modules, const int* lens, const int* indices, int count, int* len);
+
 #ifdef __cplusplus
 }
 #endif

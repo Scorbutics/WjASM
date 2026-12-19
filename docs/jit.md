@@ -31,9 +31,8 @@ Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/sn
 ## Next (not started)
 
 - **On-stack replacement**: a method already running (a long loop entered once) stays interpreted.
-- **Calls between compiled methods**: every call goes through `jit_op` and the interpreter's
-  `invoke_method`. A direct call when the callee is compiled, as the AOT tier's `aot_invoke_k` does,
-  is the biggest remaining gain.
+- **Calls from compiled code without a helper**: a call to a compiled method still goes through `jit_op`
+  (below); emitting it in the caller's own code would save that.
 
 ## Fields inline (2026-12-20)
 
@@ -152,3 +151,26 @@ For that, a snapshot must be possible with JIT'd frames on a stack: see part 2 b
 
 Milestones 2 to 5 change HotSpot (`deps/jdksrc`), which other builds share. Edit it only when no build
 runs there (see `aot/app-site.sh`'s check).
+
+## Modules merged at restore, direct calls (2026-12-20)
+
+- **Merged modules** (`wjit_merge_modules`, `jit_catch_up_slow`). A thread at least 64 modules behind (a
+  new one, or any of a restored snapshot) takes them as one module, made once by the first thread that
+  needs it and kept in memory. The module fills the thread's table through its own element segments.
+  Checked: `jit/test/merge.cpp` and `merge.mjs` merge the 58,495 modules of jit/test/check.sh, every
+  function at its index.
+- **Direct calls** (`jit_call`). A callee the JIT compiled is run from the caller's helper, its frame built
+  from the sizes in its entry, not through `invoke_method`, its ZeroEntry and the generic frame build.
+
+Against the build before both (laptop, a quiet machine, alternating runs; medians):
+
+| | before | after |
+|---|---|---|
+| Page load to ready (3 runs) | 3.10 s | 2.86 s |
+| The app's first launch (3 runs) | 3.49 s | 2.89 s |
+| jit/test/bench/CallBench, a round | 278 ms | 200 ms |
+| Field loop, a round | 260 ms | 212 ms |
+| Pictures per second, a 30 s drag (6 runs) | 46.6 | 47.4 |
+
+The first drag's first picture did not change (0.75-0.94 s). Both builds pause once for 145-250 ms in some
+30 s drags (2 runs of 6 before, 5 of 6 after); the cause is not known. No gap over 350 ms in either.

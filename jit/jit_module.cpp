@@ -55,3 +55,111 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+struct Span { const uint8_t* p = nullptr; size_t n = 0; };
+struct Sections { Span type, import, func, code; };
+
+bool read_u32(const uint8_t*& p, const uint8_t* end, uint32_t& v) {
+  v = 0;
+  for (int shift = 0; shift < 35; shift += 7) {
+    if (p >= end) return false;
+    uint8_t c = *p++;
+    v |= (uint32_t) (c & 0x7f) << shift;
+    if (!(c & 0x80)) return true;
+  }
+  return false;
+}
+
+bool read_sections(const uint8_t* p, int len, Sections& s) {
+  const uint8_t* end = p + len;
+  if (len < 8) return false;
+  p += 8;
+  while (p < end) {
+    uint8_t id = *p++;
+    uint32_t n;
+    if (!read_u32(p, end, n) || n > (size_t) (end - p)) return false;
+    Span sp; sp.p = p; sp.n = n;
+    if (id == 1) s.type = sp;
+    else if (id == 2) s.import = sp;
+    else if (id == 3) s.func = sp;
+    else if (id == 10) s.code = sp;
+    else if (id != 7) return false;
+    p += n;
+  }
+  // One function, one body.
+  return s.type.p && s.import.p && s.func.n >= 2 && s.func.p[0] == 1 && s.code.n >= 2 && s.code.p[0] == 1;
+}
+
+bool same(const Span& a, const Span& b) { return a.n == b.n && memcmp(a.p, b.p, a.n) == 0; }
+
+void section(Bytes& out, uint8_t id, const Bytes& s) { out.u8(id); out.sized(s); }
+}  // namespace
+
+extern "C" uint8_t* wjit_merge_modules(const uint8_t* const* modules, const int* lens, const int* indices, int count, int* len) {
+  if (count <= 0) return nullptr;
+  Sections first;
+  Bytes funcs, code;
+  size_t total = 0;
+  for (int i = 0; i < count; i++) total += (size_t) lens[i];
+  code.b.reserve(total);
+  funcs.u32((uint32_t) count);
+  code.u32((uint32_t) count);
+  for (int i = 0; i < count; i++) {
+    Sections s;
+    if (!read_sections(modules[i], lens[i], s)) return nullptr;
+    if (i == 0) first = s;
+    else if (!same(s.type, first.type) || !same(s.import, first.import)) return nullptr;
+    funcs.b.insert(funcs.b.end(), s.func.p + 1, s.func.p + s.func.n);
+    code.b.insert(code.b.end(), s.code.p + 1, s.code.p + s.code.n);
+  }
+  // Their imports, and the table. Functions only before it: the defined ones start after those.
+  const uint8_t* p = first.import.p;
+  const uint8_t* end = p + first.import.n;
+  uint32_t imports, defined = 0;
+  if (!read_u32(p, end, imports)) return nullptr;
+  Bytes import;
+  import.u32(imports + 1);
+  import.b.insert(import.b.end(), p, end);
+  import.name("env"); import.name("table"); import.u8(0x01); import.u8(0x70); import.u8(0x00); import.u32(0);
+  for (uint32_t i = 0, n; i < imports; i++) {
+    for (int k = 0; k < 2; k++) { if (!read_u32(p, end, n) || n > (size_t) (end - p)) return nullptr; p += n; }
+    if (p >= end) return nullptr;
+    uint8_t kind = *p++;
+    if (kind == 0x00) { defined++; if (!read_u32(p, end, n)) return nullptr; }
+    else if (kind == 0x02) {
+      if (p >= end) return nullptr;
+      uint8_t flags = *p++;
+      if (!read_u32(p, end, n) || ((flags & 1) && !read_u32(p, end, n))) return nullptr;
+    } else return nullptr;
+  }
+  // One element segment for each run of consecutive table indices.
+  Bytes elems;
+  uint32_t runs = 0;
+  for (int i = 0; i < count; i++) runs += i == 0 || indices[i] != indices[i - 1] + 1;
+  elems.u32(runs);
+  for (int i = 0; i < count;) {
+    int j = i + 1;
+    while (j < count && indices[j] == indices[j - 1] + 1) j++;
+    elems.u8(0x00);
+    elems.u8(op::i32_const); elems.s32(indices[i]); elems.u8(op::end);
+    elems.u32((uint32_t) (j - i));
+    for (; i < j; i++) elems.u32(defined + (uint32_t) i);
+  }
+  Bytes out, type;
+  const uint8_t head[] = {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+  out.b.insert(out.b.end(), head, head + 8);
+  type.b.assign(first.type.p, first.type.p + first.type.n);
+  section(out, 1, type);
+  section(out, 2, import);
+  section(out, 3, funcs);
+  section(out, 9, elems);
+  section(out, 10, code);
+  uint8_t* r = (uint8_t*) malloc(out.b.size());
+  if (r == nullptr) return nullptr;
+  memcpy(r, out.b.data(), out.b.size());
+  *len = (int) out.b.size();
+  return r;
+}
