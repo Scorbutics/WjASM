@@ -185,6 +185,7 @@ static void init_gles() {
   LIBC("eglCreateWindowSurface", +[](uint64_t, uint64_t, uint64_t window, const EGLint *) {
     auto *s = new GlSurface{1, 1, window};
     if (ecv_window_size) ecv_window_size(window, &s->w, &s->h);
+    if (s->w <= 0 || s->h <= 0) return delete s, egl_error = EGL_BAD_NATIVE_WINDOW, (uint64_t) 0;  // its view has gone
     return guest(s);
   });
   LIBC("eglDestroySurface", +[](uint64_t, GlSurface *s) {

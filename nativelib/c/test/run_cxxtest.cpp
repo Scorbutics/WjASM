@@ -41,6 +41,7 @@ int main(int argc, char **argv) {
   std::vector<char> out(65536);
   uint64_t x[2] = {(uint64_t) (uintptr_t) out.data(), out.size()};
   uint64_t n = ecv_call(l, ecv_sym(l, "cxx_test"), x, 2, nullptr, 0, nullptr);
+  ecv_call(l, ecv_sym(l, "take_std"), nullptr, 0, nullptr, 0, nullptr);
   fwrite(out.data(), 1, n, stdout);
   return 0;
 }

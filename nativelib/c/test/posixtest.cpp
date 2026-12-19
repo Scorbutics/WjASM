@@ -478,6 +478,52 @@ static void network(Line line) {
   line("gai %d %s, https %d", r == EAI_NONAME, gai_strerror(EAI_NONAME), s ? ntohs(s->s_port) : -1);
 }
 
+static void standard_streams(Line line, const char *dir) {
+  fflush(stdout);
+  int saved = dup(1), p[2];
+  char got[128] = "", path[128];
+  pipe(p);
+  int r = dup2(p[1], 1);
+  close(p[1]);
+  write(1, "raw ", 4);
+  printf("printf %d ", 7);
+  puts("puts");
+  fflush(stdout);
+  struct pollfd q = {p[0], POLLIN, 0};
+  int n = poll(&q, 1, 1000) == 1 ? (int) read(p[0], got, sizeof got - 1) : -1;
+  line("stdout to a pipe %d: %d '%.*s' fileno %d", r, n, n > 0 ? n - 1 : 0, got, fileno(stdout));
+  r = dup2(saved, 1);
+  n = (int) read(p[0], got, sizeof got);  // nobody writes to it any more
+  line("given back %d, the pipe ends %d", r, n);
+  close(p[0]);
+  close(saved);
+  saved = dup(2);
+  r = close(2);
+  errno = 0;
+  n = (int) write(2, "x", 1);
+  line("stderr closed %d, then %d %d, back %d, %d", r, n, errno == EBADF, dup2(saved, 2), (int) write(2, "", 0));
+  snprintf(path, sizeof path, "%s/err", dir);
+  r = freopen(path, "w", stderr) == stderr;
+  fprintf(stderr, "to a file");
+  fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  FILE *f = fopen(path, "r");
+  n = f ? (int) fread(got, 1, sizeof got, f) : -1;
+  line("freopen %d, %d '%.*s'", r, n, n > 0 ? n : 0, got);
+  if (f) fclose(f);
+  unlink(path);
+}
+// Run translated only, last: a library that keeps stdout and stderr must not take the host's.
+extern "C" void take_std(void) {
+  int null = open("/dev/null", O_WRONLY);
+  dup2(null, 1);
+  dup2(null, 2);
+  close(null);
+  printf("never seen\n");
+  fflush(stdout);
+}
+
 void posix_report(Line line) {
   char dir[] = "/tmp/nativelibXXXXXX";
   if (!mkdtemp(dir)) {
@@ -493,6 +539,7 @@ void posix_report(Line line) {
   patterns(line);
   tables(line);
   strings(line, dir);
+  standard_streams(line, dir);
   people(line);
   network(line);
   rmdir(dir);

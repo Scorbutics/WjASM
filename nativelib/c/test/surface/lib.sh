@@ -23,6 +23,8 @@ classes() {  # JAR EXTRA_CLASSPATH SOURCE...: Kotlin (with Compose) and Java, by
 }
 renderer() {  # MODE SCRIPT [SNAPSHOT]
   (cat "$CLASSPATH_FILE"; printf '%s\n' "${JARS[@]}") > "$T/classpath.txt"
+  # What Java answers on an arm64 phone; the wasm JVM says "emscripten", which an app's own checks refuse.
+  EXTRA_PROPS="-Dos.name=Linux -Dos.arch=aarch64 ${EXTRA_PROPS:-}" \
   DIRECT=1 NATIVE=1 CLASSPATH_FILE=$T/classpath.txt NODE_FLAGS="--liftoff-only --experimental-wasm-jspi" CAP 8G timeout "${LIMIT:-400}" \
     bash "$S/robo/run-node.sh" "$1" "$SITE" "${@:2}"
 }
@@ -34,6 +36,7 @@ ticks() {  # COMPOSABLE COUNT: the screen, then that many live frames
 warm() {  # COMPOSABLE: warm.snap, the renderer with that screen up. Native threads cannot be in a snapshot.
   printf '%s\n' '{"type":"hello","seq":1}' '{"type":"mount","seq":2,"slot":"p","target":"'"$1"'","seed":{},"frame":"none"}' '!snapshot' > "$T/warm.nrp"
   renderer snapshot "$T/warm.nrp" "$T/warm.snap" > "$T/warm.txt" 2>&1 || { tail -n 20 "$T/warm.txt"; return 1; }
+  ! grep -a '"type":"error"' "$T/warm.txt" || { echo "the screen failed: see $T/warm.txt"; return 1; }
 }
 in_node() {  # NAME COMPOSABLE COUNT: $T/NAME.txt; the files read go to $T/NAME-reads.json
   ticks "$2" "$3" > "$T/$1.nrp"

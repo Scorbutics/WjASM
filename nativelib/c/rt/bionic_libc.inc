@@ -543,15 +543,94 @@ static void init_numbers() {
 // The guest's stdin/stdout/stderr: &__sF[i] (bionic's 152-byte FILE), and the variables of API 23 and later.
 static uint64_t guest_sF[3 * 152 / 8];
 static uint64_t guest_std[3];
-static FILE *host_file(uint64_t f) {
+static int std_index(uint64_t f) {  // 0 to 2, or -1: another FILE
   uint64_t i = f - guest(guest_sF);
-  if (i >= sizeof(guest_sF)) return (FILE *) (uintptr_t) f;
-  return i / 152 == 0 ? stdin : i / 152 == 1 ? stdout : stderr;
+  return i >= sizeof(guest_sF) ? -1 : (int) (i / 152);
 }
+
+// Descriptors 0, 1 and 2 are shared with the host program, here the JVM. On Android a library may point 1 and 2 at
+// itself without taking Java's output, which goes to the log; so from the moment it does, the guest's 0 to 2 are host
+// descriptors of their own, and the host's stay as they are. (A closed one is not given out again by open.)
+static std::atomic<int> std_fd[3] = {0, 1, 2};  // -1: closed
+static std::atomic<FILE *> std_file[3];         // of its own descriptor
+static int std_own[3] = {-1, -1, -1}, std_mode[3] = {-1, -1, _IONBF};
+LASTING static std::mutex std_lock;
+static int host_fd(int fd) { return (unsigned) fd < 3 ? std_fd[fd].load() : fd; }
+static FILE *host_std(int i) {
+  if (FILE *f = std_file[i]) return f;
+  return i == 0 ? stdin : i == 1 ? stdout : stderr;
+}
+static FILE *host_file(uint64_t f) {
+  int i = std_index(f);
+  return i < 0 ? (FILE *) (uintptr_t) f : host_std(i);
+}
+static int std_point(int i, int host) {  // the guest's i now names what the host's descriptor does
+  std::lock_guard<std::mutex> l(std_lock);
+  if (std_own[i] >= 0) {
+    if (dup2(host, std_own[i]) < 0) return -1;
+  } else {
+    int own = fcntl(host, F_DUPFD, 512);  // out of the way of the guest's own numbers
+    if (own < 0) return -1;
+    FILE *f = fdopen(own, i ? "w" : "r");
+    if (!f) return -1;
+    if (std_mode[i] >= 0) setvbuf(f, nullptr, std_mode[i], BUFSIZ);
+    std_own[i] = own, std_file[i] = f;
+  }
+  std_fd[i] = std_own[i];
+  return i;
+}
+static int g_close(int fd) {
+  if ((unsigned) fd >= 3) return close(fd);
+  if (std_fd[fd] < 0) return (int) fail(EBADF);
+  int null = open("/dev/null", O_RDWR);  // what it named is let go; its FILE stays usable
+  if (null < 0) return -1;
+  int r = std_point(fd, null);
+  close(null);
+  if (r >= 0) std_fd[fd] = -1;
+  return r < 0 ? r : 0;
+}
+static int g_dup2(int from, int to, int flags) {
+  int host = host_fd(from);
+  if ((unsigned) to >= 3) return flags ? dup3(host, to, flags) : dup2(host, to);
+  if (fcntl(host, F_GETFD) < 0) return -1;
+  return from == to ? to : std_point(to, host);
+}
+static int g_fileno(uint64_t f) {
+  int i = std_index(f);
+  return i < 0 ? fileno(host_file(f)) : i;
+}
+static int g_fclose(uint64_t f) {
+  int i = std_index(f);
+  if (i < 0) return fclose(host_file(f));
+  fflush(host_std(i));
+  return g_close(i);
+}
+static int g_setvbuf(uint64_t f, char *b, int mode, size_t n) {
+  int i = std_index(f);
+  if (i >= 0) std_mode[i] = mode;
+  if (i >= 0 && !std_file[i]) return 0;  // the host's own keep their buffers
+  return setvbuf(host_file(f), b, mode, n);
+}
+static uint64_t g_freopen(const char *path, const char *mode, uint64_t f) {
+  int i = std_index(f);
+  if (i < 0) return (uint64_t) (uintptr_t) freopen(path, mode, host_file(f));
+  fflush(host_std(i));
+  if (!path) return f;
+  FILE *n = fopen(path, mode);
+  int r = n ? std_point(i, fileno(n)) : -1;
+  if (n) fclose(n);
+  return r < 0 ? 0 : f;
+}
+// A host function whose first argument is a descriptor of the guest's.
+template <typename T, T F> struct FdFirstOf;
+template <typename R, typename... A, R (*F)(int, A...)> struct FdFirstOf<R (*)(int, A...), F> {
+  static R call(Fd fd, A... a) { return F(fd.n, a...); }
+};
+#define FD1(...) (FdFirstOf<decltype(__VA_ARGS__), (__VA_ARGS__)>::call)
 
 static int64_t g_ftell(FILE *f) { return ftello(f); }
 static int g_fseek(FILE *f, int64_t o, int w) { return fseeko(f, o, w); }
-static int g_puts(const char *s) { return puts(s); }
+static int g_puts(const char *s) { return fputs(s, host_std(1)) < 0 || fputc('\n', host_std(1)) < 0 ? EOF : 1; }
 static int g_log_write(int prio, const char *tag, const char *msg) {
   say_line(prio, ("[" + std::string(tag ? tag : "") + "] " + (msg ? msg : "")).c_str());
   return 1;  // as Android's: callers take anything else for a failure
@@ -616,12 +695,12 @@ static void init_stdio() {
   VARIADIC("printf", {
     const char *f = u.get<const char *>();
     VarArgs va(u);
-    return write_out(format(f, va), stdout);
+    return write_out(format(f, va), host_std(1));
   });
   VARIADIC("vprintf", {
     const char *f = u.get<const char *>();
     VarArgs va(u.get<uint64_t>());
-    return write_out(format(f, va), stdout);
+    return write_out(format(f, va), host_std(1));
   });
   VARIADIC("fprintf", {
     FILE *o = u.get<FILE *>();
@@ -701,15 +780,15 @@ static void init_stdio() {
   LIBC("android_set_abort_message", g_set_abort_message);
 
   LIBCE("fopen", (FILE * (*) (const char *, const char *) ) fopen);
-  LIBCE("fdopen", (FILE * (*) (int, const char *) ) fdopen);
-  LIBCE("fclose", (int (*)(FILE *)) fclose);
+  LIBCE("fdopen", FD1((FILE * (*) (int, const char *) ) fdopen));
+  LIBCE("fclose", g_fclose);
   LIBCE("fflush", +[](uint64_t f) { return fflush(f ? host_file(f) : nullptr); });
   LIBCE("fread", (size_t(*)(void *, size_t, size_t, FILE *)) fread);
   LIBCE("fwrite", (size_t(*)(const void *, size_t, size_t, FILE *)) fwrite);
   LIBCE("fgets", (char *(*) (char *, int, FILE *) ) fgets);
   LIBCE("fputs", (int (*)(const char *, FILE *)) fputs);
   LIBCE("puts", g_puts);
-  LIBCE("putchar", (int (*)(int)) putchar);
+  LIBCE("putchar", +[](int c) { return fputc(c, host_std(1)); });
   LIBCE("fputc", (int (*)(int, FILE *)) fputc);
   LIBCE("putc", (int (*)(int, FILE *)) fputc);
   LIBCE("fgetc", (int (*)(FILE *)) fgetc);
@@ -726,8 +805,8 @@ static void init_stdio() {
   LIBC("feof", (int (*)(FILE *)) feof);
   LIBC("ferror", (int (*)(FILE *)) ferror);
   LIBC("clearerr", (void (*)(FILE *)) clearerr);
-  LIBCE("fileno", (int (*)(FILE *)) fileno);
-  LIBCE("setvbuf", (int (*)(FILE *, char *, int, size_t)) setvbuf);
+  LIBCE("fileno", g_fileno);
+  LIBCE("setvbuf", g_setvbuf);
 }
 
 // ---- files ----
@@ -913,35 +992,35 @@ static int64_t g_pathconf(const char *path, int name) {
 static void init_files() {
   LIBCE("stat", g_stat);
   LIBCE("lstat", g_lstat);
-  LIBCE("fstat", g_fstat);
+  LIBCE("fstat", FD1(&g_fstat));
   LIBCE("fstatat", g_fstatat);
   LIBCE("stat64", g_stat);
   LIBCE("lstat64", g_lstat);
-  LIBCE("fstat64", g_fstat);
+  LIBCE("fstat64", FD1(&g_fstat));
   LIBCE("statvfs", g_statvfs);
   LIBCE("open", g_open);
   LIBCE("open64", g_open);
   LIBCE("__open_2", g_open_2);
   LIBCE("openat", g_openat);
-  LIBCE("fcntl", g_fcntl);
-  LIBCE("ioctl", g_ioctl);
-  LIBCE("sendfile", g_sendfile);
+  LIBCE("fcntl", FD1(&g_fcntl));
+  LIBCE("ioctl", FD1(&g_ioctl));
+  LIBCE("sendfile", +[](Fd out, Fd in, int64_t *off, uint64_t n) { return g_sendfile(out, in, off, n); });
   LIBCE("sysconf", g_sysconf);
   LIBCE("pathconf", g_pathconf);
-  LIBCE("close", (int (*)(int)) close);
-  LIBCE("read", io_read);
-  LIBCE("write", io_write);
-  LIBCE("pread", io_pread);
-  LIBCE("pwrite", io_pwrite);
-  LIBCE("pread64", io_pread);
-  LIBCE("pwrite64", io_pwrite);
-  LIBCE("lseek", (off_t(*)(int, off_t, int)) lseek);
-  LIBCE("lseek64", (off_t(*)(int, off_t, int)) lseek);
-  LIBCE("ftruncate", io_ftruncate);
+  LIBCE("close", g_close);
+  LIBCE("read", FD1(&io_read));
+  LIBCE("write", FD1(&io_write));
+  LIBCE("pread", FD1(&io_pread));
+  LIBCE("pwrite", FD1(&io_pwrite));
+  LIBCE("pread64", FD1(&io_pread));
+  LIBCE("pwrite64", FD1(&io_pwrite));
+  LIBCE("lseek", FD1((off_t(*)(int, off_t, int)) lseek));
+  LIBCE("lseek64", FD1((off_t(*)(int, off_t, int)) lseek));
+  LIBCE("ftruncate", FD1(&io_ftruncate));
   LIBCE("truncate", +[](const char *p, off_t n) { return shared_truncated_at(p, truncate(p, n)); });
-  LIBCE("fsync", (int (*)(int)) fsync);
-  LIBCE("dup", (int (*)(int)) dup);
-  LIBCE("isatty", (int (*)(int)) isatty);
+  LIBCE("fsync", FD1((int (*)(int)) fsync));
+  LIBCE("dup", FD1((int (*)(int)) dup));
+  LIBCE("isatty", FD1((int (*)(int)) isatty));
   LIBCE("access", (int (*)(const char *, int)) access);
   LIBCE("unlink", (int (*)(const char *)) unlink);
   LIBCE("unlinkat", (int (*)(int, const char *, int)) unlinkat);

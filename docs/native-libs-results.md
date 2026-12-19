@@ -631,10 +631,18 @@ that the bar moves.
 
 - **Nothing in the app changes:** the library gets the `Surface` from Java as on a phone, and frames go through
   `dev.motu.android.Ndk` to motu's compositor.
-- **The first live frame is black**, as the library has not drawn yet.
+- **Frames are black until the library has drawn:** one here, some seconds for an engine that starts a language runtime first.
+- **A real engine draws this way too**, in Chrome, and all its frames are right with a fix to motu's `SurfaceLayers`:
+  `probes/apps/psdk/README.md`.
 - **A snapshot cannot hold a native thread's stack.** Take it with the library loaded and idle; show the surface after the
   restore.
-- **Not measured:** the time per frame. Each OpenGL frame still goes GPU to memory, then to a canvas.
+- **Time per frame:** see the same file. Each OpenGL frame still goes GPU to memory, then to a canvas.
+- **A stall of about 2 s every 4.3 s, found and explained:** it is in Android's host code, for any library that posts frames.
+  hwui's `ThreadBase::waitForWork` keeps its wait in an `int`. Work to do now is queued with the time 0, so the wait is
+  `0 - now` in 32 bits of nanoseconds: positive for half of every 2^32 ns, and the render thread sleeps with work in its queue.
+  With `nsecs_t` there instead, the probe's 600 frames had no stall, where there were ten. The fix belongs in
+  `aosp/patches/include/thread/ThreadBase.h` and is not there yet.
+- **A window whose view has gone** gives `EGL_BAD_NATIVE_WINDOW`, where the runtime used to stop the program.
 
 ### `libandroid` and JNI
 
@@ -666,6 +674,12 @@ the engine runs inside `java.wasm`, started from Java as the app starts it. Scri
 - **Android's log was written to stderr.** A library that redirects stderr into its own log got each line back to log
   again, without end. It goes to the console now, as do the runtime's own messages.
 - At exit the runtime's tables were destroyed while the library's threads still used them.
+- **A library that redirected stdout took the JVM's as well** (found on the app's screen): the two share descriptors 0 to 2
+  here, while on Android Java's output goes to the log. A library now has its own from the moment it redirects one.
+  `test/posixtest.cpp` checks `dup2`, `close`, `freopen` and stdio on them, as on arm64, and that the host's output survives.
+
+**Java's `os.name` is `emscripten` in WjASM**, where a phone says `Linux` (and `os.arch` `aarch64`). Code that chooses its
+library by them refuses to start. `test/surface/lib.sh` sets both; WjASM itself does not yet.
 
 ### Toward a translation layer in WjASM
 

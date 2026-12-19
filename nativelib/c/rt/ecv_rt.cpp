@@ -208,6 +208,11 @@ struct GuestObj {
 // Data imports (__sF, stdin, ...): name -> address.
 LASTING static std::unordered_map<std::string, uint64_t> data_syms;
 static FILE *host_file(uint64_t f);
+struct Fd {  // a descriptor the guest names: 0, 1 and 2 are its own (bionic_libc.inc)
+  int n;
+  operator int() const { return n; }
+};
+static int host_fd(int fd);
 static uint64_t find_symbol(const std::string &name);
 static ecv_lib *lib_of(uint64_t addr);
 
@@ -249,6 +254,8 @@ struct Unpack {
       return (T) (uintptr_t) g->host;
     } else if constexpr (std::is_same_v<T, FILE *>) {
       return host_file(next_x());
+    } else if constexpr (std::is_same_v<T, Fd>) {
+      return Fd{host_fd((int) next_x())};
     } else if constexpr (std::is_pointer_v<T>) {
       return (T) (uintptr_t) next_x();
     } else if constexpr (std::is_same_v<T, long double>) {

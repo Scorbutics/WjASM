@@ -1,0 +1,43 @@
+--- /mnt/dev/motu/packages/android/renderer/dev/motu/android/SurfaceLayers.kt	2026-12-16 20:16:04.012344461 +1000
++++ build/nativelib/c/motu-tear/SurfaceLayers.kt	2026-12-20 05:03:19.075325439 +1000
+@@ -38,7 +38,16 @@
+  */
+ object SurfaceLayers {
+     private class Layer(val view: SurfaceView, val reader: ImageReader) {
++        /** The latest buffer. Never written again while it is this, or [drawn]. */
+         var bitmap: Bitmap? = null
++        /** What the last recorded frame shows: rastered after [draw] has returned, so its pixels must stay. */
++        var drawn: Bitmap? = null
++        private val pool = ArrayList<Bitmap>(3)
++        fun spare(w: Int, h: Int): Bitmap = synchronized(this) {
++            pool.removeAll { it.width != w || it.height != h }
++            pool.firstOrNull { it !== bitmap && it !== drawn }
++                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { pool.add(it) }
++        }
+         var row: ByteArray? = null
+         val fresh = java.util.concurrent.atomic.AtomicBoolean()
+         fun close() { reader.setOnImageAvailableListener(null, null); synchronized(this) { reader.close(); bitmap?.recycle(); bitmap = null } }
+@@ -168,11 +177,9 @@
+                 for (y in 0 until h) { buffer.position(y * plane.rowStride); buffer.get(bytes, y * w * 4, w * 4) }
+                 ByteBuffer.wrap(bytes)
+             }
+-            synchronized(layer) {
+-                val bitmap = layer.bitmap?.takeIf { it.width == w && it.height == h }
+-                    ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { layer.bitmap?.recycle(); layer.bitmap = it }
+-                bitmap.copyPixelsFromBuffer(packed)
+-            }
++            val next = layer.spare(w, h)
++            next.copyPixelsFromBuffer(packed)
++            synchronized(layer) { layer.bitmap = next }
+             layer.fresh.set(true)
+         } finally {
+             image.close()
+@@ -191,7 +198,7 @@
+             if ((isAboveParent.invoke(layer.view) as Boolean) != above) continue
+             layer.view.getLocationInWindow(at)
+             val dst = Rect(at[0], at[1], at[0] + layer.view.width, at[1] + layer.view.height)
+-            synchronized(layer) { layer.bitmap?.let { canvas.drawBitmap(it, null, dst, null) } }
++            synchronized(layer) { layer.bitmap?.let { layer.drawn = it; canvas.drawBitmap(it, null, dst, null) } }
+         }
+     }
+ }

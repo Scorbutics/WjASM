@@ -228,6 +228,17 @@ static bool io_wait(int fd, short events) {
 }
 static int64_t ms_of(const struct timespec *t) { return t ? (int64_t) t->tv_sec * 1000 + (t->tv_nsec + 999999) / 1000000 : -1; }
 
+static int poll_guest(struct pollfd *p, uint64_t n, int64_t ms) {
+  bool own = false;
+  for (uint64_t i = 0; i < n; i++) own |= (unsigned) p[i].fd < 3;
+  if (!own) return poll_for(p, n, ms);
+  std::vector<struct pollfd> h(p, p + n);
+  for (auto &x : h) x.fd = host_fd(x.fd);
+  int r = poll_for(h.data(), n, ms);
+  for (uint64_t i = 0; i < n; i++) p[i].revents = h[i].revents;
+  return r;
+}
+
 struct MaskScope {  // ppoll and pselect wait under another signal mask
   Thread *t = thread();
   uint64_t old = t->sigmask;
@@ -241,9 +252,10 @@ static bool fd_in(const uint8_t *s, int fd) { return s && (s[fd / 8] >> (fd % 8)
 static int select_for(int n, uint8_t *rd, uint8_t *wr, uint8_t *ex, int64_t ms) {
   if (n < 0 || n > (int) A64_FD_SETSIZE) return (int) fail(EINVAL);
   std::vector<struct pollfd> p;
+  std::vector<int> names;  // the guest's
   for (int fd = 0; fd < n; fd++) {
     short e = (fd_in(rd, fd) ? POLLIN : 0) | (fd_in(wr, fd) ? POLLOUT : 0) | (fd_in(ex, fd) ? POLLPRI : 0);
-    if (e) p.push_back({fd, e, 0});
+    if (e) p.push_back({host_fd(fd), e, 0}), names.push_back(fd);
   }
   int r = poll_for(p.data(), p.size(), ms);
   if (r < 0) return r;
@@ -252,9 +264,11 @@ static int select_for(int n, uint8_t *rd, uint8_t *wr, uint8_t *ex, int64_t ms) 
   for (uint8_t *s : {rd, wr, ex})
     if (s) memset(s, 0, (n + 63) / 64 * 8);
   int count = 0;
-  for (auto &x : p) {
+  for (size_t i = 0; i < p.size(); i++) {
+    auto &x = p[i];
+    int fd = names[i];
     auto set = [&](uint8_t *s, int want, int got) {
-      if ((x.events & want) && (x.revents & got)) s[x.fd / 8] |= 1 << (x.fd % 8), count++;
+      if ((x.events & want) && (x.revents & got)) s[fd / 8] |= 1 << (fd % 8), count++;
     };
     set(rd, POLLIN, POLLIN | POLLHUP | POLLERR);
     set(wr, POLLOUT, POLLOUT | POLLERR);
@@ -294,10 +308,10 @@ static void init_polling() {
   LIBCE("sem_trywait", g_sem_trywait);
   LIBCE("sem_post", g_sem_post);
   LIBCE("sem_getvalue", +[](std::atomic<int32_t> *s, int *v) { return *v = s->load(), 0; });
-  LIBCE("poll", +[](struct pollfd *p, uint32_t n, int ms) { return poll_for(p, n, ms); });
+  LIBCE("poll", +[](struct pollfd *p, uint32_t n, int ms) { return poll_guest(p, n, ms); });
   LIBCE("ppoll", +[](struct pollfd *p, uint32_t n, const struct timespec *t, const uint64_t *mask) {
     MaskScope m(mask);
-    return poll_for(p, n, ms_of(t));
+    return poll_guest(p, n, ms_of(t));
   });
   LIBCE("select", g_select);
   LIBCE("pselect", +[](int n, uint8_t *r, uint8_t *w, uint8_t *e, const struct timespec *t, const uint64_t *mask) {
@@ -1291,10 +1305,10 @@ static void init_more() {
   data_syms["_ctype_"] = guest(&ctype_var);
 
   // The checked variants: a buffer overflow ends the process.
-  LIBCE("__read_chk", +[](int fd, void *b, size_t n, uint64_t size) { return check_size(n, size, "read"), io_read(fd, b, n); });
-  LIBCE("__write_chk", +[](int fd, const void *b, size_t n, uint64_t size) { return check_size(n, size, "write"), io_write(fd, b, n); });
-  LIBCE("__pread_chk", +[](int fd, void *b, size_t n, off_t o, uint64_t size) { return check_size(n, size, "pread"), io_pread(fd, b, n, o); });
-  LIBCE("__pwrite_chk", +[](int fd, const void *b, size_t n, off_t o, uint64_t size) { return check_size(n, size, "pwrite"), io_pwrite(fd, b, n, o); });
+  LIBCE("__read_chk", +[](Fd fd, void *b, size_t n, uint64_t size) { return check_size(n, size, "read"), io_read(fd, b, n); });
+  LIBCE("__write_chk", +[](Fd fd, const void *b, size_t n, uint64_t size) { return check_size(n, size, "write"), io_write(fd, b, n); });
+  LIBCE("__pread_chk", +[](Fd fd, void *b, size_t n, off_t o, uint64_t size) { return check_size(n, size, "pread"), io_pread(fd, b, n, o); });
+  LIBCE("__pwrite_chk", +[](Fd fd, const void *b, size_t n, off_t o, uint64_t size) { return check_size(n, size, "pwrite"), io_pwrite(fd, b, n, o); });
   LIBCE("__fwrite_chk", +[](const void *b, size_t n, size_t k, FILE *f, uint64_t size) { return check_size((uint64_t) n * k, size, "fwrite"), fwrite(b, n, k, f); });
   LIBCE("__readlink_chk", +[](const char *p, char *b, size_t n, uint64_t size) { return check_size(n, size, "readlink"), readlink(p, b, n); });
   LIBC("__memchr_chk", +[](const void *s, int c, size_t n, uint64_t size) { return check_size(n, size, "memchr"), (const void *) memchr(s, c, n); });
@@ -1312,21 +1326,21 @@ static void init_more() {
   LIBC("umask", (mode_t(*)(mode_t)) umask);
   LIBCE("__openat_2", +[](int fd, const char *p, int flags) { return g_openat(fd, p, flags, 0); });
 
-  LIBCE("readv", +[](int fd, uint64_t v, int n) { return iov_each(fd, v, n, false); });
-  LIBCE("writev", +[](int fd, uint64_t v, int n) { return iov_each(fd, v, n, true); });
+  LIBCE("readv", +[](Fd fd, uint64_t v, int n) { return iov_each(fd, v, n, false); });
+  LIBCE("writev", +[](Fd fd, uint64_t v, int n) { return iov_each(fd, v, n, true); });
   LIBCE("pipe", (int (*)(int *)) pipe);
   LIBCE("pipe2", +[](int *p, int flags) { return pipe2(p, flags_to_host(flags)); });
-  LIBCE("dup2", (int (*)(int, int)) dup2);
-  LIBCE("dup3", +[](int a, int b, int flags) { return dup3(a, b, flags_to_host(flags)); });
+  LIBCE("dup2", +[](int a, int b) { return g_dup2(a, b, 0); });
+  LIBCE("dup3", +[](int a, int b, int flags) { return a == b ? (int) fail(EINVAL) : g_dup2(a, b, flags_to_host(flags)); });
   LIBCE("eventfd", +[](unsigned, int) { return (int) fail(ENOSYS); });  // callers fall back to a pipe
   LIBCE("chown", (int (*)(const char *, uid_t, gid_t)) chown);
   LIBCE("lchown", (int (*)(const char *, uid_t, gid_t)) lchown);
   LIBCE("fchown", (int (*)(int, uid_t, gid_t)) fchown);
-  LIBCE("fdatasync", (int (*)(int)) fdatasync);
+  LIBCE("fdatasync", FD1((int (*)(int)) fdatasync));
   LIBCP("posix_fadvise", +[](int, int64_t, int64_t, int) { return 0; });
   // Locks are between processes, and there is one.
-  LIBCE("flock", +[](int fd, int) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; });
-  LIBCE("lockf", +[](int fd, int, int64_t) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; });
+  LIBCE("flock", +[](Fd fd, int) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; });
+  LIBCE("lockf", +[](Fd fd, int, int64_t) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; });
   LIBCE("fpathconf", +[](int, int name) { return g_pathconf("/", name); });
   LIBCE("dirfd", (int (*)(DIR *)) dirfd);
   LIBC("rewinddir", (void (*)(DIR *)) rewinddir);
@@ -1343,12 +1357,12 @@ static void init_more() {
     for (int i = 0; i < 2; i++) s[i].tv_sec = t[i].tv_sec, s[i].tv_nsec = t[i].tv_usec * 1000;
     return utimensat(AT_FDCWD, p, s, AT_SYMLINK_NOFOLLOW);
   });
-  LIBCE("freopen", +[](const char *p, const char *m, FILE *f) { return freopen(p, m, f); });
+  LIBCE("freopen", g_freopen);
   LIBC("setbuf", (void (*)(FILE *, char *)) setbuf);
   LIBC("perror", +[](const char *s) {
     const char *e = strerror(errno_to_host(thread()->err));
-    if (s && *s) fprintf(stderr, "%s: %s\n", s, e);
-    else fprintf(stderr, "%s\n", e);
+    if (s && *s) fprintf(host_std(2), "%s: %s\n", s, e);
+    else fprintf(host_std(2), "%s\n", e);
   });
   LIBC("dirname", g_dirname);
   LIBC("fnmatch", +[](const char *p, const char *s, int g) {

@@ -8,6 +8,8 @@ and never a reason for a special case in it.
   half an hour and 9 GB; later ones only relink. `nativelib/c/test/run.sh` must have run before.
 - `engine-jvm.sh [SITE] [-v]`: the engine inside `java.wasm`, started from Java as the app does (`src/nativelib/EngineProbe.java`).
   First `nativelib/c/translate_app.py APK build/nativelib/c/app-psdk`, then `nativelib/jvm/link.sh app build/nativelib/c/app-psdk`.
+- `surface.sh classes|snapshot|chrome [COUNT]|speed [FRAMES]`: the engine drawing on the app's own `SurfaceView`, with the app's published
+  classes, in motu's renderer inside `java.wasm` (`surface/Engine.kt`, `surface/drawing.rb`). `GL_TRACE=1` logs its WebGL calls.
 - `src/nativelib/KdfProbe.java`: `libepsakdf.so` from Java.
 - `src/com/`: stand-ins for the app's classes whose native methods the libraries export.
 
@@ -30,7 +32,19 @@ and never a reason for a special case in it.
 script takes 3.9 s (Ruby starts) and later ones 20 to 120 ms. Fibers, threads, files, `LiteRGSS` and a script that raises are
 right.
 
-**Not tested:** the engine drawing or playing sound (the layer has no OpenSL ES), Android's real classes, a browser, the app.
+**Drawing, in Chrome** (`surface.sh chrome`): the engine draws four coloured quadrants and a moving bar on the `SurfaceView`
+of a Compose screen, at 720x400. The first 10 to 15 live frames are black, while Ruby starts; all 136 after them are right.
+
+- **Torn frames, in motu:** with motu as it is, 8 of 386 drawn frames showed the older frame above a point and the newer one
+  below. Its `SurfaceLayers.draw` records a bitmap that `take` may fill again before the frame is rastered. With a copy of that
+  class that never reuses a bitmap still in use (`nativelib/c/test/surface/motu-surface-layers.patch`): 0 of 386. The figures here are with that copy; motu itself is not changed.
+- **Memory:** flat at 1.2 GB over 15,000 frames without a rate limit. After the renderer's `shutdown` it fills up: motu does
+  not remove the views then, so the engine is not told and goes on drawing.
+- **Time per frame** (`surface.sh speed`, no limit of 60 a second, two runs on a quiet machine): 9 to 10 ms for most, 17 ms on
+  average, before the fix below. The difference is one stall of about 2 s every 4.3 s: see "Drawing on an app's `SurfaceView`" in
+  `docs/native-libs-results.md`.
+
+**Not tested:** sound (the layer has no OpenSL ES), touch, a real game, the app's own screens.
 
 **Open risk:** Ruby may free a texture from whichever thread collects garbage; a second thread using the WebGL context stops
 the program with a message.
