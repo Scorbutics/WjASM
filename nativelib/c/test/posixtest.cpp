@@ -112,6 +112,44 @@ static void mappings(Line line, const std::string &dir) {
   errno = 0;
   void *bad = mmap(nullptr, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   line("file mapping %d, private %c, empty %d %d, unmap %d", ok, c, bad == MAP_FAILED, errno == EINVAL, munmap(m, sizeof text));
+  // A shared view of a file that is written afterwards: the new text, or no view; never the old text.
+  m = (char *) mmap(nullptr, sizeof text, PROT_READ, MAP_SHARED, fd, 0);
+  pwrite(fd, "Z", 1, 0);
+  ok = m == MAP_FAILED || m[0] == 'Z';
+  if (m != MAP_FAILED) munmap(m, sizeof text);
+  p = (unsigned char *) mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  memset(p, 5, 2 * page);
+  p = (unsigned char *) mremap(p, 2 * page, 40 * page, MREMAP_MAYMOVE);
+  bool grown = p != MAP_FAILED && p[0] == 5 && p[2 * page - 1] == 5 && p[2 * page] == 0 && p[40 * page - 1] == 0;
+  auto *q = (unsigned char *) mremap(p, 40 * page, page, 0);
+  line("shared view %d, mremap %d %d, unmap %d", ok, grown, q == p && q[page - 1] == 5, munmap(q, page));
+  // Two views of a file, and the file itself: what any of them writes, all of them read.
+  ftruncate(fd, 3 * page);
+  auto *a = (char *) mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  int other = open(f.c_str(), O_RDWR);
+  auto *b = (char *) mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_SHARED, other, page);
+  if (a == MAP_FAILED || b == MAP_FAILED) return line("shared mappings refused: %d", errno);
+  strcpy(a + page, "from a");
+  strcpy(b + 10, "from b");
+  char t[4][16] = {};
+  pread(fd, t[0], 7, page), pread(other, t[1], 7, page + 10);
+  pwrite(other, "file", 5, 100), strcpy(t[2], a + 100);
+  lseek(fd, page + 200, SEEK_SET), write(fd, "here", 5), strcpy(t[3], b + 200);
+  line("shared: %s, %s, %s, %s, %s", a + page + 10, t[0], t[1], t[2], t[3]);
+  strcpy(a, "kept");
+  r = munmap(a, 2 * page);
+  strcpy(b + 20, "still");
+  r |= munmap(b, page);
+  char u[2][8] = {};
+  pread(fd, u[0], 5, 0), pread(fd, u[1], 6, page + 20);
+  a = (char *) mmap(nullptr, 3 * page, PROT_READ, MAP_SHARED, fd, 0);
+  ftruncate(fd, 2), ftruncate(fd, 3 * page);
+  line("after unmap %d: %s %s, truncated: %c%c %d %d", r, u[0], u[1], a[0], a[1], a[2], a[page + 20]);
+  munmap(a, 3 * page);
+  int ro = open(f.c_str(), O_RDONLY);
+  a = (char *) mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0);
+  line("writable view of a read-only file: %d %d", a == MAP_FAILED, errno == EACCES);
+  close(ro), close(other);
   close(fd);
   unlink(f.c_str());
 }

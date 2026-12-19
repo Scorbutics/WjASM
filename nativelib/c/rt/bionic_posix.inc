@@ -310,12 +310,13 @@ static void init_polling() {
 //
 // A mapping is a block of the heap: neither host maps at a chosen address, and wasm has no page protection.
 // Parts can be unmapped (an allocator trims a block to its alignment); the block is freed with its last page.
-// A private or read-only mapping of a file is a copy of it; a shared one that can be written is refused.
+// A private mapping of a file is a copy of it; a shared one is kept like the file (shared_files.inc).
 
 struct Mapping {
   uint64_t size;
   std::vector<bool> gone;  // unmapped pages
   uint64_t left;
+  bool file;
 };
 static std::map<uint64_t, Mapping> maps;
 static std::mutex map_lock;
@@ -332,7 +333,11 @@ static uint64_t g_mmap(uint64_t want, uint64_t n, int prot, int flags, int fd, i
   const uint64_t failed = ~0ULL;
   if (!n || (off & (MAP_PAGE - 1))) return fail(EINVAL), failed;
   bool file = !(flags & A64_MAP_ANONYMOUS);
-  if (file && (flags & A64_MAP_SHARED) && (prot & A64_PROT_WRITE)) return fail(ENODEV), failed;
+  if (file && (flags & A64_MAP_SHARED)) {
+    if (flags & A64_MAP_FIXED) return fail(ENODEV), failed;
+    uint8_t *p = shared_map((n + MAP_PAGE - 1) & ~(MAP_PAGE - 1), prot & A64_PROT_WRITE, fd, (uint64_t) off);
+    return p ? guest(p) : failed;
+  }
   n = (n + MAP_PAGE - 1) & ~(MAP_PAGE - 1);
   uint8_t *p;
   if (flags & A64_MAP_FIXED) {  // only over a part of an earlier one
@@ -348,7 +353,7 @@ static uint64_t g_mmap(uint64_t want, uint64_t n, int prot, int flags, int fd, i
     p = (uint8_t *) aligned_alloc((size_t) map_align(), (size_t) size);
     if (!p) return fail(ENOMEM), failed;
     std::lock_guard<std::mutex> g(map_lock);
-    maps[guest(p)] = {n, std::vector<bool>(n / MAP_PAGE), n / MAP_PAGE};
+    maps[guest(p)] = {n, std::vector<bool>(n / MAP_PAGE), n / MAP_PAGE, file};
   }
   memset(p, 0, n);
   if (file) {
@@ -375,6 +380,7 @@ static uint64_t g_mmap(uint64_t want, uint64_t n, int prot, int flags, int fd, i
 static int g_munmap(uint64_t p, uint64_t n) {
   if (!n || (p & (MAP_PAGE - 1))) return (int) fail(EINVAL);
   n = (n + MAP_PAGE - 1) & ~(MAP_PAGE - 1);
+  if (shared_unmap(p, n)) return 0;
   std::lock_guard<std::mutex> g(map_lock);
   auto it = map_of(p, n);
   if (it == maps.end()) {
@@ -392,13 +398,37 @@ static int g_munmap(uint64_t p, uint64_t n) {
   }
   return 0;
 }
+static uint64_t g_mremap(uint64_t p, uint64_t from, uint64_t to, int flags) {
+  const uint64_t failed = ~0ULL;
+  if ((p & (MAP_PAGE - 1)) || !from || !to || (flags & ~1)) return fail(EINVAL), failed;  // 1: MREMAP_MAYMOVE
+  from = (from + MAP_PAGE - 1) & ~(MAP_PAGE - 1), to = (to + MAP_PAGE - 1) & ~(MAP_PAGE - 1);
+  if (shared_at(p, from, [](auto) {})) {  // a larger one: the caller can map the file again
+    if (to > from) return fail(ENOMEM), failed;
+  } else {
+    std::lock_guard<std::mutex> g(map_lock);
+    auto it = map_of(p, from);
+    if (it == maps.end()) return fail(EFAULT), failed;
+    for (uint64_t k = (p - it->first) / MAP_PAGE, e = k + from / MAP_PAGE; k < e; k++)
+      if (it->second.gone[k]) return fail(EFAULT), failed;
+    // A larger view of a file would need the file, which may be closed by now.
+    if (to > from && (it->second.file || !(flags & 1))) return fail(ENOMEM), failed;
+  }
+  if (to == from) return p;
+  if (to < from) return g_munmap(p + to, from - to) ? failed : p;
+  uint64_t q = g_mmap(0, to, A64_PROT_READ | A64_PROT_WRITE, A64_MAP_PRIVATE | A64_MAP_ANONYMOUS, -1, 0);
+  if (q == failed) return failed;
+  memcpy((void *) (uintptr_t) q, (void *) (uintptr_t) p, from);
+  g_munmap(p, from);
+  return q;
+}
 static int g_madvise(uint64_t p, uint64_t n, int advice) {
   if (p & (MAP_PAGE - 1)) return (int) fail(EINVAL);
-  if (advice == A64_MADV_DONTNEED) {  // anonymous pages read zero afterwards: callers rely on it
+  if (advice == A64_MADV_DONTNEED && !shared_at(p, 1, [](auto) {})) {  // anonymous pages read zero afterwards
     n = (n + MAP_PAGE - 1) & ~(MAP_PAGE - 1);
     std::lock_guard<std::mutex> g(map_lock);
-    if (map_of(p, n) == maps.end()) return (int) fail(ENOMEM);
-    memset((void *) (uintptr_t) p, 0, n);
+    auto it = map_of(p, n);
+    if (it == maps.end()) return (int) fail(ENOMEM);
+    if (!it->second.file) memset((void *) (uintptr_t) p, 0, n);
   }
   return 0;
 }
@@ -407,9 +437,22 @@ static void init_mappings() {
   LIBCE("mmap", g_mmap);
   LIBCE("mmap64", g_mmap);
   LIBCE("munmap", g_munmap);
+  LIBCE("mremap", g_mremap);
   LIBCE("madvise", g_madvise);
-  LIBCE("mprotect", +[](uint64_t p, uint64_t, int) { return p & (MAP_PAGE - 1) ? (int) fail(EINVAL) : 0; });
-  LIBCE("msync", +[](uint64_t, uint64_t, int) { return 0; });
+  LIBCE("mprotect", +[](uint64_t p, uint64_t, int prot) {
+    if (p & (MAP_PAGE - 1)) return (int) fail(EINVAL);
+    int r = 0;
+    if (prot & A64_PROT_WRITE)
+      shared_at(p, 1, [&](auto s) {
+        if ((fcntl(s->fd, F_GETFL) & O_ACCMODE) == O_RDWR) s->writable = true;
+        else r = (int) fail(EACCES);
+      });
+    return r;
+  });
+  LIBCE("msync", +[](uint64_t p, uint64_t, int) {
+    shared_at(p, 1, [](auto s) { shared_store(*s); });
+    return 0;
+  });
   LIBCE("mlock", +[](uint64_t, uint64_t) { return 0; });
   LIBCE("munlock", +[](uint64_t, uint64_t) { return 0; });
   LIBC("malloc_usable_size", +[](void *p) { return (uint64_t) (p ? malloc_usable_size(p) : 0); });
@@ -1010,7 +1053,19 @@ static void init_processes() {
 static int64_t iov_each(int fd, uint64_t iov, int n, bool out) {
   if (n < 0 || n > 1024) return fail(EINVAL);
   auto v = iov_in(iov, n);
-  return out ? writev(fd, v.data(), n) : readv(fd, v.data(), n);
+  if (!out) return shared_before_read(fd), readv(fd, v.data(), n);
+  if (shared_count.load(std::memory_order_acquire)) {  // one by one: each goes to the mapping too
+    int64_t done = 0;
+    for (auto &b : v) {
+      if (!b.iov_len) continue;
+      ssize_t r = io_write(fd, b.iov_base, b.iov_len);
+      if (r < 0) return done ? done : r;
+      done += r;
+      if ((size_t) r < b.iov_len) break;
+    }
+    return done;
+  }
+  return writev(fd, v.data(), n);
 }
 static const char *g_dirname(const char *p) {
   static thread_local std::string d;
@@ -1165,10 +1220,10 @@ static void init_more() {
   data_syms["_ctype_"] = guest(&ctype_var);
 
   // The checked variants: a buffer overflow ends the process.
-  LIBCE("__read_chk", +[](int fd, void *b, size_t n, uint64_t size) { return check_size(n, size, "read"), read(fd, b, n); });
-  LIBCE("__write_chk", +[](int fd, const void *b, size_t n, uint64_t size) { return check_size(n, size, "write"), write(fd, b, n); });
-  LIBCE("__pread_chk", +[](int fd, void *b, size_t n, off_t o, uint64_t size) { return check_size(n, size, "pread"), pread(fd, b, n, o); });
-  LIBCE("__pwrite_chk", +[](int fd, const void *b, size_t n, off_t o, uint64_t size) { return check_size(n, size, "pwrite"), pwrite(fd, b, n, o); });
+  LIBCE("__read_chk", +[](int fd, void *b, size_t n, uint64_t size) { return check_size(n, size, "read"), io_read(fd, b, n); });
+  LIBCE("__write_chk", +[](int fd, const void *b, size_t n, uint64_t size) { return check_size(n, size, "write"), io_write(fd, b, n); });
+  LIBCE("__pread_chk", +[](int fd, void *b, size_t n, off_t o, uint64_t size) { return check_size(n, size, "pread"), io_pread(fd, b, n, o); });
+  LIBCE("__pwrite_chk", +[](int fd, const void *b, size_t n, off_t o, uint64_t size) { return check_size(n, size, "pwrite"), io_pwrite(fd, b, n, o); });
   LIBCE("__fwrite_chk", +[](const void *b, size_t n, size_t k, FILE *f, uint64_t size) { return check_size((uint64_t) n * k, size, "fwrite"), fwrite(b, n, k, f); });
   LIBCE("__readlink_chk", +[](const char *p, char *b, size_t n, uint64_t size) { return check_size(n, size, "readlink"), readlink(p, b, n); });
   LIBC("__memchr_chk", +[](const void *s, int c, size_t n, uint64_t size) { return check_size(n, size, "memchr"), (const void *) memchr(s, c, n); });

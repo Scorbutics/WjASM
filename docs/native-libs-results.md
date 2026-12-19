@@ -423,7 +423,7 @@ them (`catch`, then `ThrowNew`). PSDK's three libraries, translated again and re
 ### Phase 4: the rest of bionic, for the game engine
 
 `librgss_runtime.so` imported 197 libc functions the runtime lacked. All have an answer now
-(`rt/bionic_posix.inc`). The same C++ test, with `test/posixtest.cpp` added, prints the same 83 lines translated
+(`rt/bionic_posix.inc`). The same C++ test, with `test/posixtest.cpp` added, prints the same 87 lines translated
 (wasm, x86_64, and through `translate_app.py` as an APK) as on arm64 with bionic itself.
 
 - **zlib needed no work, and neither EGL, GLES nor OpenSL ES block loading.** The engine lists these libraries as
@@ -433,7 +433,7 @@ them (`catch`, then `ThrowNew`). PSDK's three libraries, translated again and re
   One sent to another thread ends that thread's `poll`, `select`, `sem_wait` or sleep with `EINTR`, after its
   handler, which is how an interpreter stops a blocked thread. A blocking `read` or `recv` is not ended.
 - **Mappings** are blocks of the heap: anonymous ones and copies of files, unmapped in parts if asked, zeroed by
-  `MADV_DONTNEED`. `mprotect` accepts and does nothing. A writable shared mapping of a file is refused.
+  `MADV_DONTNEED`. `mprotect` accepts and does nothing. Shared mappings of a file follow it (`rt/shared_files.inc`).
 - **A thread's stack bounds** (`pthread_getattr_np`) are the guest stack's, which Ruby's garbage collector scans,
   and the stack size a library asks for is given.
 - **Users and names** are Android's (`u0_a123`), and the process describes itself as Linux on aarch64.
@@ -493,9 +493,8 @@ the library, not the translation: the same file run as real arm64 code gives the
 
 **What is not covered:**
 
-- The tests compare single instructions. Control flow, and code around it, is covered by the C++ test and the
-  harnesses and the engine's test (below), not yet by a set of real libraries run on both sides. That is the next
-  thing to add.
+- The instruction tests compare single instructions. Control flow, and code around it, is covered by the C++ test, the
+  harnesses, the engine's test (below) and SQLCipher on both sides (next section). More libraries should follow.
 - The oracle is itself an emulator. A second one (QEMU, or a phone) would catch a fault both share.
 - 166 encodings could not be compared because unkernel lacks them (`ldar` with unusual bits, `sqrdmlah`).
 - **Coroutines written in assembly** (Ruby's `Fiber`, and what uses it, such as `Enumerator#next`): wasm code cannot
@@ -520,6 +519,35 @@ first part, which takes 15 minutes and 3.2 GB; the others take about a minute an
 Fibers are the known gap: the program stops at `coroutine_transfer` with a message. Not tested: graphics, audio, and
 anything that needs the 59 missing imports.
 
+### A whole library on both sides: SQLCipher
+
+`test/real.sh` runs one test over a shipped arm64 library (`test/real_arm64.cpp` loads it in a static program under
+unkernel) and over its translation (wasm, under Node), and compares the output. The first is SQLCipher 4.6.1
+(`libsqlcipher.so`, 5.8 MB, OpenSSL 3.0.14 and SQLite 3.46.1 inside), through its C functions.
+
+**Result: the same 98 lines.**
+
+- **OpenSSL:** 15 digests at 600 lengths each, HMAC, 21 ciphers at up to 27 lengths, encrypted in two pieces and decrypted;
+  big numbers, 6 elliptic curves, Ed25519, Ed448, X25519, X448.
+- **SQLite:** numbers to the bit, text, dates, JSON, 20,000 rows, joins, window functions, triggers, savepoints, full
+  text, r-tree, bound values, error messages.
+- **SQLCipher:** key, wrong key, rekey, `VACUUM`, WAL, a raw key, the formats of versions 1 to 4, four threads writing.
+- **Each side read the encrypted database the other one made.**
+
+**What it found,** all in the runtime, none in the translated code:
+
+- `mremap` was missing: the build refused the library for it.
+- **A read-only shared mapping of a file was a copy, so later writes to the file did not show in it.** SQLite with
+  `mmap_size` set could have read old data with no message.
+- **SQLite's WAL mode failed** ("disk I/O error"): it needs a shared mapping it can write. Shared mappings are now
+  kept the same as their file (`rt/shared_files.inc`). Not covered: stdio on a file while it is mapped.
+
+Translating it took 29 minutes and 3.1 GB, two compilers at a time, on a machine busy with another build. Most of it
+was one part of the module, the functions with jump tables (SQLite's interpreter loop).
+
+**Not tested:** its 32 JNI natives (`net.zetetic.database`), which need `android.database` classes, and the library inside
+`java.wasm`.
+
 ### Toward a translation layer in WjASM
 
 Where the spike stands: the risky part, translating correctly and running inside `java.wasm` (snapshot
@@ -543,8 +571,8 @@ conformance test, and a static relink with a hand-written shim per library.
    Emscripten's `dlopen` can't (threads plus Asyncify). Open risk: a module loaded this way is not
    Asyncify-instrumented, so a snapshot or park while translated code is on the stack (a JNI callback
    into Java) must be ruled out or handled.
-5. **Instruction coverage as a build gate:** done (above), with unkernel as the oracle. Still to add: a set of real
-   libraries compared as a whole, SQLCipher first, and a second oracle (`qemu-aarch64`, or a phone).
+5. **Instruction coverage as a build gate:** done (above), with unkernel as the oracle. Whole libraries:
+   SQLCipher done (above). Still to add: more of them, and a second oracle (`qemu-aarch64`, or a phone).
 6. **Speed:** keeping `State` fields in locals (most of the 4.7× on float code), and the 250 ns
    per call.
 
@@ -697,12 +725,11 @@ These are in the tables above.
   (`aot/screens-bench.sh`) was not measured.
 - **A static:** adds no code to existing hot paths, only the library and dlsym table entries. Frame
   time was not re-measured.
-- **SQLCipher:** not built for either path. Its import list (192 libc and liblog imports, pthreads,
+- **SQLCipher:** not built for A or B (for C, see above). Its import list (192 libc and liblog imports, pthreads,
   sockets, `dlopen`, OpenSSL 3.0.14 inside) sizes the work above.
 - **PSDK's `librgss_runtime.so`:** not attempted under A or B (for C, see phase 4). It needs EGL, GLESv3, OpenSLES and libandroid, which
   rules out B (native pointers everywhere).
-- **C:** SQLCipher was not
-  translated. C's speed was not optimised at all beyond folding remill's annotation calls.
+- **C:** SQLCipher was not run inside `java.wasm`. C's speed was not optimised at all beyond folding remill's annotation calls.
 - **Chrome:** not run. Every timing is under Node.
 
 ## Recommendation
@@ -773,7 +800,8 @@ These are in the tables above.
     it does not know either;
   - `tools/split.cpp`: a large translated library in parts, for the compiler;
   - `test/`: `run.sh` builds and runs the C++ test, as arm64, x86_64 and wasm; `engine.sh` the engine's
-    (`enginetest.cpp`; first run about half an hour, 9 GB); `fuzzdecode.py` makes random instruction words for the lifter;
+    (`enginetest.cpp`); `real.sh` a library on both sides (`real*.cpp`, `real.h`, `sqlciphertest.cpp`).
+    The engine's first run takes about half an hour and 9 GB; `fuzzdecode.py` makes random instruction words for the lifter;
   - `build.sh [native]`: the translated harness, native and wasm; `bench.sh`: native, A and C
     interleaved;
   - `conform/`: the instruction conformance test (`gen.py`, `run.c`, `build.sh`, `oracle.mjs`,

@@ -815,9 +815,17 @@ static int flags_to_guest(int h) {
     if (f.host && (h & f.host) == f.host) g |= f.guest, h &= ~f.host;
   return g;
 }
-static int g_open(const char *p, int flags, int mode) { return open(p, flags_to_host(flags), mode); }
-static int g_open_2(const char *p, int flags) { return open(p, flags_to_host(flags), 0); }
-static int g_openat(int fd, const char *p, int flags, int mode) { return openat(fd, p, flags_to_host(flags), mode); }
+static bool too_big(uint64_t n);
+#include "shared_files.inc"
+static int g_openat(int fd, const char *p, int flags, int mode) {
+  int f = flags_to_host(flags);
+  return io_opened(openat(fd, p, f, mode), f);
+}
+static int g_open(const char *p, int flags, int mode) {
+  int f = flags_to_host(flags);
+  return io_opened(open(p, f, mode), f);
+}
+static int g_open_2(const char *p, int flags) { return g_open(p, flags, 0); }
 static int g_fcntl(int fd, int cmd, uint64_t arg) {
   switch (cmd) {
     case A64_F_DUPFD: return fcntl(fd, F_DUPFD, (int) arg);
@@ -852,11 +860,11 @@ static int64_t g_sendfile(int out, int in, int64_t *off, uint64_t n) {
   uint64_t done = 0;
   while (done < n) {
     size_t want = std::min<uint64_t>(sizeof(buf), n - done);
-    ssize_t r = off ? pread(in, buf, want, *off) : read(in, buf, want);
+    ssize_t r = off ? io_pread(in, buf, want, *off) : io_read(in, buf, want);
     if (r < 0) return done ? (int64_t) done : -1;
     if (r == 0) break;
     for (ssize_t w = 0; w < r;) {
-      ssize_t k = write(out, buf + w, r - w);
+      ssize_t k = io_write(out, buf + w, r - w);
       if (k < 0) return done + w ? (int64_t) (done + w) : -1;
       w += k;
     }
@@ -921,16 +929,16 @@ static void init_files() {
   LIBCE("sysconf", g_sysconf);
   LIBCE("pathconf", g_pathconf);
   LIBCE("close", (int (*)(int)) close);
-  LIBCE("read", (ssize_t(*)(int, void *, size_t)) read);
-  LIBCE("write", (ssize_t(*)(int, const void *, size_t)) write);
-  LIBCE("pread", (ssize_t(*)(int, void *, size_t, off_t)) pread);
-  LIBCE("pwrite", (ssize_t(*)(int, const void *, size_t, off_t)) pwrite);
-  LIBCE("pread64", (ssize_t(*)(int, void *, size_t, off_t)) pread);
-  LIBCE("pwrite64", (ssize_t(*)(int, const void *, size_t, off_t)) pwrite);
+  LIBCE("read", io_read);
+  LIBCE("write", io_write);
+  LIBCE("pread", io_pread);
+  LIBCE("pwrite", io_pwrite);
+  LIBCE("pread64", io_pread);
+  LIBCE("pwrite64", io_pwrite);
   LIBCE("lseek", (off_t(*)(int, off_t, int)) lseek);
   LIBCE("lseek64", (off_t(*)(int, off_t, int)) lseek);
-  LIBCE("ftruncate", (int (*)(int, off_t)) ftruncate);
-  LIBCE("truncate", (int (*)(const char *, off_t)) truncate);
+  LIBCE("ftruncate", io_ftruncate);
+  LIBCE("truncate", +[](const char *p, off_t n) { return shared_truncated_at(p, truncate(p, n)); });
   LIBCE("fsync", (int (*)(int)) fsync);
   LIBCE("dup", (int (*)(int)) dup);
   LIBCE("isatty", (int (*)(int)) isatty);
@@ -1696,7 +1704,7 @@ static void init_process() {
   LIBC("__errno", g_errno);
   LIBC("abort", g_abort);
   LIBC("exit", (void (*)(int)) exit);
-  LIBC("_exit", (void (*)(int)) _exit);
+  LIBC("_exit", +[](int code) { shared_store_all(), _exit(code); });
   LIBC("getenv", (char *(*) (const char *) ) getenv);
   LIBC("getauxval", +[](uint64_t) { return (uint64_t) 0; });  // AT_HWCAP: a plain armv8.0 CPU
   LIBC("dl_iterate_phdr", g_dl_iterate_phdr);
