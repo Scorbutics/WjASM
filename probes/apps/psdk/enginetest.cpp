@@ -4,6 +4,9 @@
 #include <emscripten.h>
 #include <emscripten/heap.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -156,11 +159,63 @@ static void ruby_tests() {
   check("ruby_cleanup", std::to_string((int) call("ruby_cleanup", {0})), "0");  // ends its timer thread
 }
 
-int main() {
+// The engine's own Ruby, started as an app does (embedded-ruby-vm): its files unpacked, an interpreter created, scripts
+// queued. It runs on threads of the engine's, which talk over socket pairs and take over descriptors 1 and 2.
+static void vm_tests() {
+  int console = dup(1);
+  static uint8_t error[8192];
+  static const char dir[] = "/tmp/ruby-vm";
+  mkdir(dir, 0755);
+  double t0 = emscripten_get_now();
+  uint64_t layout = call("assets_bootstrap", {P(dir), P(error)});
+  if (!layout) {
+    dprintf(console, "FAIL assets_bootstrap\n");
+    _Exit(1);
+  }
+  auto *l = (const char *) (uintptr_t) layout;  // AssetsLayout: three paths of 512 bytes first
+  dprintf(console, "ok   files in %s, %.0f ms\n", l, emscripten_get_now() - t0);
+  // A log listener makes the engine collect its output; any harmless function of the library will do.
+  uint64_t listener[3] = {0, 0, ecv_sym(lib, "OpenSSL_version_num")};
+  uint64_t vm = call("ruby_interpreter_create", {P("."), P(l), P(l + 1024), P(listener)});
+  struct { const char *what, *code, *want; } scripts[] = {
+      {"version", "RUBY_VERSION", "3.0.7"},
+      {"fibers", "f = Fiber.new { 3.times { |i| Fiber.yield i }; :end }; 4.times.map { f.resume }.inspect", "[0, 1, 2, :end]"},
+      {"fibers in a thread", "Thread.new { f = Fiber.new { 100.times { |i| Fiber.yield i }; 0 }; 101.times.sum { f.resume } }.value", "4950"},
+      {"printing", "puts 'x' * 100_000; $stderr.puts 'y'; 1", "1"},
+      {"standard library", "require 'json'; require 'set'; JSON.parse('{\"a\": [1, 2.5]}').to_a.inspect", "[[\"a\", [1, 2.5]]]"},
+      {"the game library", "require 'LiteRGSS'; LiteRGSS::Color.new(1, 2, 3, 4).green", "2"},
+  };
+  for (auto &s : scripts) {
+    std::string code = "r = begin; (" + std::string(s.code) + ").to_s; rescue Exception => e; \"#{e.class}: #{e.message}\"; end\n"
+                       "File.write('/tmp/out.new', r); File.rename('/tmp/out.new', '/tmp/out')\n";
+    unlink("/tmp/out");
+    t0 = emscripten_get_now();
+    uint64_t script = call("ruby_script_create_from_content", {P(code.c_str()), code.size()});
+    int r = (int) call("ruby_interpreter_enqueue", {vm, script, 0, 0});
+    std::string got = r ? "enqueue: " + std::to_string(r) : "no answer";
+    for (int i = 0; !r && i < 3000; i++, usleep(10000))
+      if (FILE *f = fopen("/tmp/out", "r")) {
+        char b[4096];
+        got.assign(b, fread(b, 1, sizeof b, f));
+        fclose(f);
+        break;
+      }
+    bool ok = got == s.want;
+    failed += !ok;
+    dprintf(console, "%s %s: %s (%.0f ms)\n", ok ? "ok  " : "FAIL", s.what, got.substr(0, 300).c_str(), emscripten_get_now() - t0);
+  }
+  dprintf(console, "%d failed\n", failed);
+}
+
+int main(int argc, char **argv) {
   ecv_load(&cxx_desc);
   lib = ecv_load(&ecv_rgss_runtime_desc);
   printf("loaded, %s\n", (const char *) (uintptr_t) call("OpenSSL_version", {0}));
   fflush(stdout);
+  if (argc > 1 && !strcmp(argv[1], "vm")) {
+    vm_tests();
+    emscripten_force_exit(failed != 0);
+  }
   crypto();
   zlib();
   // On a thread the runtime made, as the engine's own are: the first one cannot change stacks.

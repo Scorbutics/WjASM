@@ -5,7 +5,6 @@ set -euo pipefail
 S=$(cd "$(dirname "$0")/../.." && pwd)
 H=$S/build/nativelib/harness; C=$S/build/nativelib/c/harness; OUT=$S/build/nativelib/results/c-bench.txt
 G=$(ls -d "$HOME"/.gradle/caches/9.8.0/transforms/*/transformed/graphics-path-1.1.0/jni | head -1)
-P=$HOME/dev/PSDK-android/app/build/intermediates/stripped_native_libs/release/stripReleaseDebugSymbols/out/lib
 R=${R:-5}
 : > "$OUT"
 run() {  # label, workload..., command...
@@ -13,8 +12,8 @@ run() {  # label, workload..., command...
   echo "$label $(taskset -c 6-11 "$@" | tail -1)" >> "$OUT"
 }
 for i in $(seq "$R"); do
-  for w in "conic 50000" "iter 2000" "kdf 2000 1024" "kdf 20 1048576"; do
-    lib=$G/x86_64/libandroidx.graphics.path.so; [[ $w == kdf* ]] && lib=$P/x86_64/libepsakdf.so
+  for w in "conic 50000" "iter 2000"; do
+    lib=$G/x86_64/libandroidx.graphics.path.so
     run "x86_64.so $w" "$H/harness-x86_64" "$lib" $w
     run "A.wasm $w" node "$H/harness.js" - $w
     run "C.x86_64 $w" "$C/harness-c-x86_64" - $w

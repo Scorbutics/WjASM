@@ -48,7 +48,7 @@ import gen_bridges  # noqa: E402
 
 LINK0, LINK_STEP = 0x7E5700000000, 0x10000000  # each library gets 256 MB of link space
 PART_BYTES = 15 << 20  # a module above this size is compiled in parts (tools/split.cpp)
-SYSTEM_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so"}  # answered by the runtime's thunks
+SYSTEM_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so"}  # answered by the runtime's thunks
 JNI_INC = os.environ.get("JNI_INC", os.path.join(ROOT, "build/wasm/images/static-jdk/include"))
 REMILL_INC = os.path.join(ROOT, "build/nativelib/c/elfconv/backend/remill/include")
 
@@ -62,15 +62,32 @@ def run(cmd, **kw):
 
 def runtime_imports():
     """The import names the runtime answers (rt/bionic_*.inc): thunks and data symbols."""
-    src = "".join(open(os.path.join(HERE, "rt", f)).read() for f in ("bionic_libc.inc", "bionic_posix.inc"))
+    src = "".join(open(os.path.join(HERE, "rt", f)).read() for f in ("bionic_libc.inc", "bionic_posix.inc", "android.inc"))
     names = set(re.findall(r'\b(?:LIBC[EPR]?|VARIADIC)\("([^"]+)"', src))
     names |= set(re.findall(r'data_syms\["([^"]+)"\]', src))
     names |= set(re.findall(r'\bCT\((\w+)\);', src))
+    names |= set(re.findall(r'\b(?:NDK|NOT_HERE)\((\w+)\);', src))
+    for f in re.findall(r'\bCFG\((\w+)\);', src):
+        names |= {"AConfiguration_get" + f, "AConfiguration_set" + f}
     for f in re.findall(r'\bWT\((\w+)\);', src):
         names |= {f, f + "_l"}
     for f in re.findall(r'\bD[12]\((\w+)\);', src):
         names |= {f, f + "f"}
     return names
+
+
+def gles_imports():
+    """The EGL and OpenGL ES functions of rt/gles.inc, which is compiled in for an app that uses them."""
+    src = open(os.path.join(HERE, "rt", "gles.inc")).read()
+    return set(re.findall(r'\bLIBC\("([^"]+)"', src)) | set(re.findall(r'\bGL1\((\w+)\)', src)) - {"name"}
+
+
+def uses_gles(path, imports):
+    """Whether a library imports EGL or OpenGL ES functions, or names their libraries (to dlopen them)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    return any(re.match(r"(egl|gl)[A-Z]", i) for i in imports) or any(
+        b"\0" + x + b"\0" in data for x in (b"libEGL.so", b"libGLESv2.so", b"libGLESv3.so"))
 
 
 def elf_info(path):
@@ -276,6 +293,8 @@ def main():
     no_verify = "--no-verify" in sys.argv
     if len(args) != 2:
         sys.exit(__doc__)
+    if not shutil.which("emcc") or not shutil.which("em++"):
+        sys.exit("emcc is not on the PATH: source emsdk_env.sh first")
     apk, out = os.path.abspath(args[0]), os.path.abspath(args[1])
     so_dir, work, obj = (os.path.join(out, d) for d in ("so", "work", "obj"))
     for d in (so_dir, work, obj):
@@ -298,6 +317,9 @@ def main():
     ok = []
     info = {os.path.basename(n): elf_info(os.path.join(so_dir, os.path.basename(n))) for n in libs}
     shipped = set(info)
+    gles = report["gles"] = any(uses_gles(os.path.join(so_dir, x), info[x][2]) for x in info)
+    if gles:
+        have |= gles_imports()
 
     def closure(lib, seen=()):
         """The shipped libraries lib needs, directly or not, each after the ones it needs itself."""
@@ -363,7 +385,7 @@ def main():
         # Instructions the lifter could not decode: each became a warning call at its address.
         und, r["unreachable"], r["interpreted"] = undecoded(os.path.join(work, prefix + ".lib.bc"), os.path.join(work, prefix + ".so"))
         r["undecoded"] = und
-        # Coroutines written in assembly (Ruby's fibers): rt/fibers.inc, which needs JSPI. Reported, not refused: a
+        # Functions that may change stacks (stack.py, rt/fibers.inc), which needs JSPI. Reported, not refused: a
         # library may hold them and the app never use them.
         r["stack_switches"] = [hex(f - link) for f in eh.analyse(
             os.path.join(work, prefix + ".so"), os.path.join(work, prefix + ".funcs"))["switch"]]
@@ -468,11 +490,18 @@ def main():
         run(["em++", "-pthread", "-O2", "-std=c++20"] + jni + ["-I" + rt_inc, "-c", glue,
                                                                "-o", os.path.join(obj, "glue.o")])
         run(["em++", "-pthread", "-O2", "-std=c++20", "-mexception-handling"] + jni + ["-I" + rt_inc, "-I" + REMILL_INC,
-            '-DECV_BRIDGES="%s"' % os.path.join(out, "bridges.inc"), "-Wno-deprecated-declarations",
+            '-DECV_BRIDGES="%s"' % os.path.join(out, "bridges.inc"), "-Wno-deprecated-declarations"] + (["-DECV_GLES"] if gles else []) + [
             "-c", os.path.join(rt_inc, "ecv_rt.cpp"), "-o", os.path.join(obj, "ecv_rt.o")])
         objects += [os.path.join(obj, "glue.o"), os.path.join(obj, "ecv_rt.o")]
     with open(os.path.join(out, "objects.txt"), "w") as f:
         f.write("".join(o + "\n" for o in objects))
+    # What the link needs besides: musl's printf rounds long double to double unless asked.
+    with open(os.path.join(out, "link.txt"), "w") as f:
+        f.write("-sPRINTF_LONG_DOUBLE=1\n")
+        for js in ("fibers.js", "sockets.js"):
+            f.write("--js-library\n%s\n" % os.path.join(rt_inc, js))
+        if gles:
+            f.write("-sMIN_WEBGL_VERSION=2\n-sMAX_WEBGL_VERSION=2\n-sFULL_ES2=1\n")
     report["seconds"] = round(time.time() - t0, 1)
     with open(os.path.join(out, "report.json"), "w") as f:
         json.dump(report, f, indent=1)
@@ -484,7 +513,7 @@ def main():
             print("  translated %-34s %s, entry %s, %d Java_* bound, %d imports" % (
                 r["library"], r["link"], r["entry"], r["java_exports_bound"], r["imports"]))
             if r["stack_switches"]:
-                print("             changes stacks by hand at +%s (coroutines, fibers): needs JSPI in the browser" %
+                print("             may change stacks at +%s, which needs JSPI in the browser" %
                       ", +".join(r["stack_switches"]))
         else:
             print("  refused    %-34s %s" % (r["library"], "; ".join(r["reasons"])))

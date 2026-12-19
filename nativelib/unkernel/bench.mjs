@@ -1,7 +1,7 @@
 // Path B's engine: graphics-path's shipped arm64 .so, loaded by the static arm64 harness
 // (nativelib/harness), run inside unkernel's base system (busybox, no distro) under Node.
-//   node --experimental-wasm-jspi nativelib/unkernel/bench.mjs <workload> <N> [runs] [--size=B] [--jit=0] [--mem=MiB] [--snap]
-// workload conic|iter|all: graphics-path; kdf: PSDK's libepsakdf over a --size-byte input (default 1024).
+//   node --experimental-wasm-jspi nativelib/unkernel/bench.mjs <workload> <N> [runs] [--jit=0] [--mem=MiB] [--snap]
+// workload conic|iter|all: graphics-path.
 // Prints one JSON line per run: boot, copy-in, harness output, exec() round trip; with --snap, the
 // snapshot's encoded size, and the same workload after a restore.
 // unkernel is resolved from build/nativelib/unkernel (npm install unkernel@0.3.0-261211-8c60aa6 there).
@@ -21,13 +21,11 @@ const [workload = "all", n = "100000", runs = "1"] = pos;
 const jit = flag("jit", "1") !== "0";
 const memoryMiB = +flag("mem", "256");
 const snap = args.includes("--snap");
-const size = flag("size", "1024");
 
 const gradle = join(process.env.HOME, ".gradle/caches/9.8.0/transforms");
 const dir = readdirSync(gradle).map((d) => join(gradle, d, "transformed/graphics-path-1.1.0/jni/arm64-v8a"))
   .find((d) => { try { return readdirSync(d).length; } catch { return false; } });
-const psdk = join(process.env.HOME, "dev/PSDK-android/app/build/intermediates/stripped_native_libs/release/stripReleaseDebugSymbols/out/lib/arm64-v8a");
-const lib = readFileSync(process.env.LIB ?? (workload === "kdf" ? join(psdk, "libepsakdf.so") : join(dir, "libandroidx.graphics.path.so")));
+const lib = readFileSync(process.env.LIB ?? join(dir, "libandroidx.graphics.path.so"));
 const harness = readFileSync(process.env.HARNESS ?? join(S, "build/nativelib/harness/harness-arm64"));
 
 async function put(vm, path, bytes) {
@@ -36,7 +34,7 @@ async function put(vm, path, bytes) {
 }
 
 async function run(vm) {
-  const r = await vm.exec("/tmp/harness", ["/tmp/lib.so", workload, n, ...(workload === "kdf" ? [size] : [])], { user: "root" });
+  const r = await vm.exec("/tmp/harness", ["/tmp/lib.so", workload, n], { user: "root" });
   if (r.exitCode !== 0) throw new Error(`harness: ${r.exitCode} ${r.stderr}`);
   return r.stdout.trim().split("\n");
 }

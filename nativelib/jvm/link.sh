@@ -28,8 +28,7 @@ if [[ "$V" == app ]]; then
   V="app-$(basename "$APP")"; OUT="$S/build/nativelib/jvm-$V"; mkdir -p "$OUT"
   mapfile -t EXTRA < "$APP/objects.txt"
   EXTRA+=("$@")
-  # musl's printf rounds long double to double unless asked; the libraries' printf goes through it.
-  LINK_EXTRA=(-sPRINTF_LONG_DOUBLE=1 --js-library "$CR/fibers.js")
+  mapfile -t LINK_EXTRA < "$APP/link.txt"
 fi
 if [[ "$V" == c ]]; then
   # Option C: the shipped arm64 .so translated by nativelib/c/lift.sh (build/nativelib/c/work/gpath.lib.bc).

@@ -8,6 +8,7 @@
 //
 // Build: -I<elfconv>/backend/remill/include -DECV_BRIDGES=\"bridges.inc\"
 #ifdef __wasm__
+#include <emscripten/console.h>
 #include <emscripten/stack.h>
 #endif
 
@@ -62,15 +63,39 @@ struct ecv_lib {
   std::vector<uint8_t> phdrs;  // the program headers, relative to base (dl_iterate_phdr)
   uint64_t tls_image = 0, tls_filesz = 0, tls_memsz = 0, tls_align = 1;  // PT_TLS
 };
-static std::vector<ecv_lib *> libs;  // in load order
+// Never destroyed: at exit a library's threads may still run, and need the runtime as they need libc on Android.
+#define LASTING [[clang::no_destroy]]
+LASTING static std::vector<ecv_lib *> libs;  // in load order
 
+// What the runtime and Android's log say goes to the console, not to stderr: a library may have redirected descriptor 2
+// to itself, and would be given what it logs to log again, without end. level: Android's, 2 to 7.
+static void say_line(int level, const char *text) {
+#ifdef __EMSCRIPTEN__
+  if (level >= 6) emscripten_console_error(text);
+  else if (level == 5) emscripten_console_warn(text);
+  else emscripten_console_log(text);
+#else
+  (void) level;
+  fprintf(stderr, "%s\n", text);
+#endif
+}
+static void say_v(int level, const char *fmt, va_list ap) {
+  char text[1024] = "ecv: ";
+  vsnprintf(text + 5, sizeof(text) - 5, fmt, ap);
+  say_line(level, text);
+}
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  say_v(5, fmt, ap);
+  va_end(ap);
+}
 [[noreturn]] static void die(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void die(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  fprintf(stderr, "ecv: ");
-  vfprintf(stderr, fmt, ap);
-  fputc('\n', stderr);
+  say_v(6, fmt, ap);
   va_end(ap);
   abort();
 }
@@ -120,8 +145,8 @@ static void run_key_destructors(Thread *);
 static void drop_context(Context *);
 static void drop_contexts(Thread *, uint64_t from, uint64_t to);
 static thread_local Thread *self;
-static std::map<pthread_t, Thread *> threads;  // those that have run guest code
-static std::mutex threads_lock;
+LASTING static std::map<pthread_t, Thread *> threads;  // those that have run guest code
+LASTING static std::mutex threads_lock;
 static void thread_exit(void *p) {
   self = (Thread *) p;  // the destructors are guest code: they need this State
   run_key_destructors(self);
@@ -160,9 +185,9 @@ static inline Thread *thread() { return self ? self : new_thread(); }
 // ---- thunks ----
 
 typedef void (*Thunk)(State *);
-static std::vector<std::pair<std::string, Thunk>> thunks;
-static std::unordered_map<std::string, uint64_t> thunk_by_name;
-static std::mutex thunk_lock;
+LASTING static std::vector<std::pair<std::string, Thunk>> thunks;
+LASTING static std::unordered_map<std::string, uint64_t> thunk_by_name;
+LASTING static std::mutex thunk_lock;
 
 static uint64_t add_thunk(const std::string &name, Thunk t) {
   std::lock_guard<std::mutex> g(thunk_lock);
@@ -181,7 +206,7 @@ struct GuestObj {
 };
 
 // Data imports (__sF, stdin, ...): name -> address.
-static std::unordered_map<std::string, uint64_t> data_syms;
+LASTING static std::unordered_map<std::string, uint64_t> data_syms;
 static FILE *host_file(uint64_t f);
 static uint64_t find_symbol(const std::string &name);
 static ecv_lib *lib_of(uint64_t addr);
@@ -285,6 +310,7 @@ static void call_host(State *st, R (*fn)(A...)) {
 #ifdef ECV_GLES
 #include "gles.inc"
 #endif
+#include "android.inc"
 
 // ---- JNI ----
 
@@ -293,8 +319,8 @@ static uint64_t env_table[sizeof(EnvFns) / sizeof(void *)];
 static uint64_t vm_table[sizeof(VmFns) / sizeof(void *)];
 
 static GuestObj *guest_obj(void *host, uint64_t *table) {
-  static std::mutex m;
-  static std::unordered_map<void *, GuestObj *> objs;
+  LASTING static std::mutex m;
+  LASTING static std::unordered_map<void *, GuestObj *> objs;
   std::lock_guard<std::mutex> g(m);
   auto &o = objs[host];
   if (!o) o = new GuestObj{(uint64_t) (uintptr_t) table, (uint64_t) (uintptr_t) host};
@@ -333,7 +359,7 @@ static inline double b2d(uint64_t b) {
 }
 #  include ECV_BRIDGES
 void *ecv_bridge(ecv_lib *l, uint64_t addr, const char *sig) {
-  static std::mutex m;
+  LASTING static std::mutex m;
   std::lock_guard<std::mutex> g(m);
   for (auto &b : bridge_table) {
     if (strcmp(b.sig, sig)) continue;
@@ -368,12 +394,97 @@ static jint g_GetEnv(JavaVM *vm, uint64_t *out, jint version) {
   *out = r == JNI_OK ? ecv_guest_env(env) : 0;
   return r;
 }
-static jint g_AttachCurrentThread(JavaVM *vm, uint64_t *out, void *args) {
+struct GuestAttachArgs {
+  jint version;
+  uint64_t name, group;
+};
+static jint attach_thread(JavaVM *vm, uint64_t *out, const GuestAttachArgs *g, bool daemon) {
   JNIEnv *env = nullptr;
-  jint r = vm->functions->AttachCurrentThread(vm, (AttachOut) &env, args);
+  JavaVMAttachArgs args = {};
+  if (g) args.version = g->version, args.name = (char *) (uintptr_t) g->name, args.group = (jobject) (uintptr_t) g->group;
+  auto f = daemon ? vm->functions->AttachCurrentThreadAsDaemon : vm->functions->AttachCurrentThread;
+  jint r = f(vm, (AttachOut) &env, g ? &args : nullptr);
   *out = r == JNI_OK ? ecv_guest_env(env) : 0;
   return r;
 }
+static jint g_AttachCurrentThread(JavaVM *vm, uint64_t *out, const GuestAttachArgs *g) { return attach_thread(vm, out, g, false); }
+static jint g_AttachCurrentThreadAsDaemon(JavaVM *vm, uint64_t *out, const GuestAttachArgs *g) { return attach_thread(vm, out, g, true); }
+static jint g_GetJavaVM(JNIEnv *env, uint64_t *out) {
+  JavaVM *vm = nullptr;
+  jint r = env->GetJavaVM(&vm);
+  *out = r == JNI_OK ? ecv_guest_vm(vm) : 0;
+  return r;
+}
+
+// A method's argument types, by its ID: what a variadic call of it has to read.
+LASTING static std::unordered_map<jmethodID, std::string> method_args;
+LASTING static std::mutex method_lock;
+static jmethodID known_method(jmethodID m, const char *sig) {
+  if (!m) return m;
+  std::string args;
+  for (const char *p = sig + 1; *p && *p != ')'; p++) {
+    bool array = *p == '[';
+    while (*p == '[') p++;
+    args += array || *p == 'L' ? 'L' : *p;
+    if (*p == 'L') p = strchr(p, ';');
+  }
+  std::lock_guard<std::mutex> g(method_lock);
+  method_args[m] = args;
+  return m;
+}
+static jmethodID g_GetMethodID(JNIEnv *env, jclass c, const char *name, const char *sig) { return known_method(env->GetMethodID(c, name, sig), sig); }
+static jmethodID g_GetStaticMethodID(JNIEnv *env, jclass c, const char *name, const char *sig) {
+  return known_method(env->GetStaticMethodID(c, name, sig), sig);
+}
+static std::vector<jvalue> method_values(jmethodID m, VarArgs &va) {
+  std::string args;
+  {
+    std::lock_guard<std::mutex> g(method_lock);
+    auto it = method_args.find(m);
+    if (it == method_args.end()) die("JNI: a call of a method whose ID did not come from GetMethodID: not supported");
+    args = it->second;
+  }
+  std::vector<jvalue> v(args.size() + 1);
+  for (size_t i = 0; i < args.size(); i++) {
+    v[i].j = 0;
+    switch (args[i]) {
+      case 'F': v[i].f = (jfloat) va.next_double(); break;
+      case 'D': v[i].d = va.next_double(); break;
+      case 'L': v[i].l = (jobject) (uintptr_t) va.next_int(); break;
+      case 'Z': v[i].z = (jboolean) va.next_int(); break;
+      case 'B': v[i].b = (jbyte) va.next_int(); break;
+      case 'C': v[i].c = (jchar) va.next_int(); break;
+      case 'S': v[i].s = (jshort) va.next_int(); break;
+      case 'I': v[i].i = (jint) va.next_int(); break;
+      default: v[i].j = (jlong) va.next_int();
+    }
+  }
+  return v;
+}
+// fn(env, object or class, [class,] method, jvalue *) for a guest call with the arguments themselves.
+template <bool NONVIRTUAL, bool LIST, typename F>
+static void call_method(State *st, F fn) {
+  Unpack u{st};
+  auto *env = u.get<JNIEnv *>();
+  auto on = u.get<jobject>();
+  jclass c = nullptr;
+  if constexpr (NONVIRTUAL) c = u.get<jclass>();
+  auto m = u.get<jmethodID>();
+  VarArgs va = LIST ? VarArgs(u.next_x()) : VarArgs(u);
+  std::vector<jvalue> v = method_values(m, va);
+  auto call = [&] {
+    if constexpr (NONVIRTUAL) return fn(env, on, c, m, v.data());
+    else return fn(env, (std::conditional_t<std::is_invocable_v<F, JNIEnv *, jclass, jmethodID, const jvalue *>, jclass, jobject>) on, m, v.data());
+  };
+  if constexpr (std::is_void_v<decltype(call())>) call();
+  else put(st, call());
+}
+#define CALL_FN(F, A, NONVIRTUAL, LIST) \
+  env_table[offsetof(EnvFns, F) / sizeof(void *)] = add_thunk("JNI." #F, [](State *st) { \
+    call_method<NONVIRTUAL, LIST>(st, ((JNIEnv *) (uintptr_t) ((GuestObj *) (uintptr_t) st->gpr.x0.qword)->host)->functions->A); \
+  });
+#define ENV_FN(F, ...) env_table[offsetof(EnvFns, F) / sizeof(void *)] = add_thunk("JNI." #F, [](State *st) { call_host(st, __VA_ARGS__); })
+#define VM_FN(F, ...) vm_table[offsetof(VmFns, F) / sizeof(void *)] = add_thunk("JavaVM." #F, [](State *st) { call_host(st, __VA_ARGS__); })
 
 // A thunk that calls the host JNIEnv's own function F with the guest's arguments.
 #define JNI_FN(F) \
@@ -397,52 +508,64 @@ static void init_jni() {
       add_thunk("JavaVM.AttachCurrentThread", [](State *st) { call_host(st, g_AttachCurrentThread); });
   env_table[offsetof(EnvFns, RegisterNatives) / sizeof(void *)] =
       add_thunk("JNI.RegisterNatives", [](State *st) { call_host(st, g_RegisterNatives); });
-  JNI_FN(GetVersion);
-  JNI_FN(FindClass);
-  JNI_FN(ExceptionCheck);
-  JNI_FN(ExceptionOccurred);
-  JNI_FN(ExceptionClear);
-  JNI_FN(ExceptionDescribe);
-  JNI_FN(ThrowNew);
-  JNI_FN(NewGlobalRef);
-  JNI_FN(DeleteGlobalRef);
-  JNI_FN(DeleteLocalRef);
-  JNI_FN(NewLocalRef);
-  JNI_FN(GetObjectClass);
-  JNI_FN(IsInstanceOf);
-  JNI_FN(GetFieldID);
-  JNI_FN(GetStaticFieldID);
-  JNI_FN(GetMethodID);
-  JNI_FN(GetStaticMethodID);
-  JNI_FN(GetLongField);
-  JNI_FN(GetIntField);
-  JNI_FN(GetFloatField);
-  JNI_FN(GetObjectField);
-  JNI_FN(SetLongField);
-  JNI_FN(SetIntField);
-  JNI_FN(GetArrayLength);
-  JNI_FN(NewByteArray);
-  JNI_FN(NewIntArray);
-  JNI_FN(NewFloatArray);
-  JNI_FN(GetByteArrayElements);
-  JNI_FN(ReleaseByteArrayElements);
-  JNI_FN(GetIntArrayElements);
-  JNI_FN(ReleaseIntArrayElements);
-  JNI_FN(GetFloatArrayElements);
-  JNI_FN(ReleaseFloatArrayElements);
-  JNI_FN(GetByteArrayRegion);
-  JNI_FN(SetByteArrayRegion);
-  JNI_FN(GetIntArrayRegion);
-  JNI_FN(SetIntArrayRegion);
-  JNI_FN(GetFloatArrayRegion);
-  JNI_FN(SetFloatArrayRegion);
-  JNI_FN(GetPrimitiveArrayCritical);
-  JNI_FN(ReleasePrimitiveArrayCritical);
-  JNI_FN(NewStringUTF);
-  JNI_FN(GetStringUTFChars);
-  JNI_FN(ReleaseStringUTFChars);
-  JNI_FN(GetStringUTFLength);
-  JNI_FN(GetJavaVM);
+  // Every function whose arguments pass as they are (a jvalue is the same 8 bytes on both sides).
+  JNI_FN(GetVersion); JNI_FN(DefineClass); JNI_FN(FindClass); JNI_FN(FromReflectedMethod); JNI_FN(FromReflectedField);
+  JNI_FN(ToReflectedMethod); JNI_FN(GetSuperclass); JNI_FN(IsAssignableFrom); JNI_FN(ToReflectedField); JNI_FN(Throw);
+  JNI_FN(ThrowNew); JNI_FN(ExceptionOccurred); JNI_FN(ExceptionDescribe); JNI_FN(ExceptionClear); JNI_FN(FatalError);
+  JNI_FN(PushLocalFrame); JNI_FN(PopLocalFrame); JNI_FN(NewGlobalRef); JNI_FN(DeleteGlobalRef);
+  JNI_FN(DeleteLocalRef); JNI_FN(IsSameObject); JNI_FN(NewLocalRef); JNI_FN(EnsureLocalCapacity); JNI_FN(AllocObject);
+  JNI_FN(NewObjectA); JNI_FN(GetObjectClass); JNI_FN(IsInstanceOf); JNI_FN(CallObjectMethodA);
+  JNI_FN(CallBooleanMethodA); JNI_FN(CallByteMethodA); JNI_FN(CallCharMethodA); JNI_FN(CallShortMethodA);
+  JNI_FN(CallIntMethodA); JNI_FN(CallLongMethodA); JNI_FN(CallFloatMethodA); JNI_FN(CallDoubleMethodA);
+  JNI_FN(CallVoidMethodA); JNI_FN(CallNonvirtualObjectMethodA); JNI_FN(CallNonvirtualBooleanMethodA);
+  JNI_FN(CallNonvirtualByteMethodA); JNI_FN(CallNonvirtualCharMethodA); JNI_FN(CallNonvirtualShortMethodA);
+  JNI_FN(CallNonvirtualIntMethodA); JNI_FN(CallNonvirtualLongMethodA); JNI_FN(CallNonvirtualFloatMethodA);
+  JNI_FN(CallNonvirtualDoubleMethodA); JNI_FN(CallNonvirtualVoidMethodA); JNI_FN(GetFieldID); JNI_FN(GetObjectField);
+  JNI_FN(GetBooleanField); JNI_FN(GetByteField); JNI_FN(GetCharField); JNI_FN(GetShortField); JNI_FN(GetIntField);
+  JNI_FN(GetLongField); JNI_FN(GetFloatField); JNI_FN(GetDoubleField); JNI_FN(SetObjectField);
+  JNI_FN(SetBooleanField); JNI_FN(SetByteField); JNI_FN(SetCharField); JNI_FN(SetShortField); JNI_FN(SetIntField);
+  JNI_FN(SetLongField); JNI_FN(SetFloatField); JNI_FN(SetDoubleField); JNI_FN(CallStaticObjectMethodA);
+  JNI_FN(CallStaticBooleanMethodA); JNI_FN(CallStaticByteMethodA); JNI_FN(CallStaticCharMethodA);
+  JNI_FN(CallStaticShortMethodA); JNI_FN(CallStaticIntMethodA); JNI_FN(CallStaticLongMethodA);
+  JNI_FN(CallStaticFloatMethodA); JNI_FN(CallStaticDoubleMethodA); JNI_FN(CallStaticVoidMethodA);
+  JNI_FN(GetStaticFieldID); JNI_FN(GetStaticObjectField); JNI_FN(GetStaticBooleanField); JNI_FN(GetStaticByteField);
+  JNI_FN(GetStaticCharField); JNI_FN(GetStaticShortField); JNI_FN(GetStaticIntField); JNI_FN(GetStaticLongField);
+  JNI_FN(GetStaticFloatField); JNI_FN(GetStaticDoubleField); JNI_FN(SetStaticObjectField);
+  JNI_FN(SetStaticBooleanField); JNI_FN(SetStaticByteField); JNI_FN(SetStaticCharField); JNI_FN(SetStaticShortField);
+  JNI_FN(SetStaticIntField); JNI_FN(SetStaticLongField); JNI_FN(SetStaticFloatField); JNI_FN(SetStaticDoubleField);
+  JNI_FN(NewString); JNI_FN(GetStringLength); JNI_FN(GetStringChars); JNI_FN(ReleaseStringChars);
+  JNI_FN(NewStringUTF); JNI_FN(GetStringUTFLength); JNI_FN(GetStringUTFChars); JNI_FN(ReleaseStringUTFChars);
+  JNI_FN(GetArrayLength); JNI_FN(NewObjectArray); JNI_FN(GetObjectArrayElement); JNI_FN(SetObjectArrayElement);
+  JNI_FN(NewBooleanArray); JNI_FN(NewByteArray); JNI_FN(NewCharArray); JNI_FN(NewShortArray); JNI_FN(NewIntArray);
+  JNI_FN(NewLongArray); JNI_FN(NewFloatArray); JNI_FN(NewDoubleArray); JNI_FN(GetBooleanArrayElements);
+  JNI_FN(GetByteArrayElements); JNI_FN(GetCharArrayElements); JNI_FN(GetShortArrayElements);
+  JNI_FN(GetIntArrayElements); JNI_FN(GetLongArrayElements); JNI_FN(GetFloatArrayElements);
+  JNI_FN(GetDoubleArrayElements); JNI_FN(ReleaseBooleanArrayElements); JNI_FN(ReleaseByteArrayElements);
+  JNI_FN(ReleaseCharArrayElements); JNI_FN(ReleaseShortArrayElements); JNI_FN(ReleaseIntArrayElements);
+  JNI_FN(ReleaseLongArrayElements); JNI_FN(ReleaseFloatArrayElements); JNI_FN(ReleaseDoubleArrayElements);
+  JNI_FN(GetBooleanArrayRegion); JNI_FN(GetByteArrayRegion); JNI_FN(GetCharArrayRegion); JNI_FN(GetShortArrayRegion);
+  JNI_FN(GetIntArrayRegion); JNI_FN(GetLongArrayRegion); JNI_FN(GetFloatArrayRegion); JNI_FN(GetDoubleArrayRegion);
+  JNI_FN(SetBooleanArrayRegion); JNI_FN(SetByteArrayRegion); JNI_FN(SetCharArrayRegion); JNI_FN(SetShortArrayRegion);
+  JNI_FN(SetIntArrayRegion); JNI_FN(SetLongArrayRegion); JNI_FN(SetFloatArrayRegion); JNI_FN(SetDoubleArrayRegion);
+  JNI_FN(UnregisterNatives); JNI_FN(MonitorEnter); JNI_FN(MonitorExit); JNI_FN(GetStringRegion);
+  JNI_FN(GetStringUTFRegion); JNI_FN(GetPrimitiveArrayCritical); JNI_FN(ReleasePrimitiveArrayCritical);
+  JNI_FN(GetStringCritical); JNI_FN(ReleaseStringCritical); JNI_FN(NewWeakGlobalRef); JNI_FN(DeleteWeakGlobalRef);
+  JNI_FN(ExceptionCheck); JNI_FN(NewDirectByteBuffer); JNI_FN(GetDirectBufferAddress);
+  JNI_FN(GetDirectBufferCapacity); JNI_FN(GetObjectRefType);
+  // Those with a method's arguments in registers and on the stack, or in a va_list.
+#define CALLS(T) \
+  CALL_FN(Call##T##Method, Call##T##MethodA, false, false) CALL_FN(Call##T##MethodV, Call##T##MethodA, false, true) \
+  CALL_FN(CallStatic##T##Method, CallStatic##T##MethodA, false, false) CALL_FN(CallStatic##T##MethodV, CallStatic##T##MethodA, false, true) \
+  CALL_FN(CallNonvirtual##T##Method, CallNonvirtual##T##MethodA, true, false) CALL_FN(CallNonvirtual##T##MethodV, CallNonvirtual##T##MethodA, true, true)
+  CALLS(Object) CALLS(Boolean) CALLS(Byte) CALLS(Char) CALLS(Short) CALLS(Int) CALLS(Long) CALLS(Float) CALLS(Double) CALLS(Void)
+  CALL_FN(NewObject, NewObjectA, false, false) CALL_FN(NewObjectV, NewObjectA, false, true)
+#undef CALLS
+  ENV_FN(GetMethodID, g_GetMethodID);
+  ENV_FN(GetStaticMethodID, g_GetStaticMethodID);
+  ENV_FN(GetJavaVM, g_GetJavaVM);
+  VM_FN(AttachCurrentThreadAsDaemon, g_AttachCurrentThreadAsDaemon);
+  VM_FN(DetachCurrentThread, +[](JavaVM *vm) { return vm->DetachCurrentThread(); });
+  VM_FN(DestroyJavaVM, +[](JavaVM *) { return (jint) JNI_ERR; });
 }
 
 // ---- loading ----
@@ -461,6 +584,7 @@ static void init_once() {
 #ifdef ECV_GLES
     init_gles();
 #endif
+    init_android();
   });
 }
 
@@ -623,6 +747,7 @@ uint64_t ecv_sym(ecv_lib *l, const char *name) {
 }
 
 jint ecv_onload(ecv_lib *l, JavaVM *vm) {
+  android_onload(vm);
   uint64_t f = ecv_sym(l, "JNI_OnLoad");
   if (!f) return JNI_VERSION_1_6;
   uint64_t x[2] = {ecv_guest_vm(vm), 0};

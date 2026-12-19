@@ -131,7 +131,7 @@ NOINLINE static long jumps(long a, long b, double d) {
   if (n < 100) jump_alloca(64 + n, 30);
   return n * 1000000L + x + y + (long)(e * 100);
 }
-// Ruby's shape: protected calls nest, an error unwinds to the innermost one that wants it.
+// Interpreters' shape: protected calls nest, an error unwinds to the innermost one that wants it.
 static int protect(int level, int target) {
   jmp_buf saved;
   memcpy(&saved, &env, sizeof env);

@@ -353,7 +353,7 @@ What it took:
   code loads both, and the test's lines are again arm64's.
 - **In `java.wasm`,** relinked with the three libraries: graphics-path and epsakdf give arm64's results
   from Java, as in phase 1 (conic sum −52,039.892271; `4af6586fc307302b` and `9cbc5491218a9dbe`).
-- **What `librgss_runtime.so` still needs:** 59 functions of `libandroid` (looper, input, assets, window),
+- **What `librgss_runtime.so` still needed then** (all answered since, OpenSL ES aside): 59 functions of `libandroid` (looper, input, assets, window),
   69 for processes, users and signals, 31 for sockets and names, `dladdr`, and 96 others of libc; then EGL, GLES 3, OpenSL ES and zlib.
 
 ### Phase 3: C++ exceptions and `longjmp`
@@ -367,7 +367,7 @@ Both work, through one mechanism. The same test as phase 2's, extended (`test/eh
 - exceptions thrown inside `libc++_shared.so` and caught in the app's library, and stream exceptions;
 - `std::async`, four threads throwing at once, `call_once` with a function that throws;
 - a throw through the host's `qsort`, from its comparison function;
-- `setjmp`/`longjmp`: nested as Ruby's protected calls are, over `alloca` frames, and out of a `catch` block.
+- `setjmp`/`longjmp`: nested as an interpreter's protected calls are, over `alloca` frames, and out of a `catch` block.
 
 **How it works.** The library's own unwinder (LLVM's, linked into it) is translated like any other code, and
 it runs as it is: the guest stack holds the real frames and return addresses, and `dl_iterate_phdr` gives it
@@ -411,7 +411,7 @@ them (`catch`, then `ThrowNew`). PSDK's three libraries, translated again and re
   tail call leads to it: every throw returned to the thrower. `funcs.py` now follows those. The NDK's build
   of the same library did not show it, so test with an app's own.
 - **Labels taken for functions** (`funcs.py`): pointers into the middle of a function, such as the ones
-  Ruby's interpreter loop uses, no longer split it in two.
+  interpreter loops use, no longer split it in two.
 - `dl_iterate_phdr` reported the difference with the link address, which the unwinder rejects.
 
 **Not covered:**
@@ -434,7 +434,7 @@ them (`catch`, then `ThrowNew`). PSDK's three libraries, translated again and re
   handler, which is how an interpreter stops a blocked thread. A blocking `read` or `recv` is not ended.
 - **Mappings** are blocks of the heap: anonymous ones and copies of files, unmapped in parts if asked, zeroed by
   `MADV_DONTNEED`. `mprotect` accepts and does nothing. Shared mappings of a file follow it (`rt/shared_files.inc`).
-- **A thread's stack bounds** (`pthread_getattr_np`) are the guest stack's, which Ruby's garbage collector scans,
+- **A thread's stack bounds** (`pthread_getattr_np`) are the guest stack's, which conservative garbage collectors scan,
   and the stack size a library asks for is given.
 - **Users and names** are Android's (`u0_a123`), and the process describes itself as Linux on aarch64.
 - **What cannot be done fails with an `errno`:** `fork` and `exec` (`ENOSYS`), terminals, changing user.
@@ -482,10 +482,10 @@ run time with the address; never silently wrong. What stands behind it:
 - `fmov h0, #imm` (half precision) wrote a single-precision number. unkernel lacks it; QEMU showed it;
 - `dup` from a lane in the upper half; `fmax` lost a NaN; `frinta` and `fcvtas` rounded wrongly.
 
-**Two more, in our own layer,** found by running the engine's Ruby (below), not by comparing instructions:
+**Two more, in our own layer,** found by running a game engine (below), not by comparing instructions:
 
 - a jump into the middle of a function that cannot be entered there began at its first instruction. It now stops;
-- an assembly function without a symbol type was not in the function list (Ruby's `coroutine_transfer`).
+- an assembly function without a symbol type was not in the function list.
 
 The earlier test missed them because it took only instructions of the libraries at hand, skipped writeback and
 register-offset addressing, and had no edge values.
@@ -497,7 +497,7 @@ the library, not the translation: the same file run as real arm64 code gives the
 **What is not covered:**
 
 - The instruction tests compare single instructions. Control flow, and code around it, is covered by the C++ test, the
-  harnesses, the engine's test (below) and SQLCipher on both sides (next section). More libraries should follow.
+  harnesses, a game engine's test (below) and SQLCipher on both sides (next section). More libraries should follow.
 - Both oracles are emulators. A fault they share would not show; a phone would settle it.
 - 91 encodings could not be compared because both lack them (`ldar` and `stlr` with unusual bits, `at`, `tlbi`).
 - Code made or decrypted at run time (JITs, packers) cannot be translated ahead of time.
@@ -506,51 +506,53 @@ the library, not the translation: the same file run as real arm64 code gives the
 **The engine (`librgss_runtime.so`, 8.5 MB of code) translates completely:** 35,786 functions, 5 min 23 s and 7.4 GB of memory.
 Of its 20,361 instruction encodings tested, none is wrong in either emulator: 120 differ only in which NaN, and 21 have no
 translation. SQLCipher and PSDK's other three libraries: 17,150 encodings, none wrong, 8 and 22. 3,863
-places use the interpreter. The app step still refuses it for its 59 imports from `libandroid`.
+places use the interpreter. The app step accepts it: all its imports are answered.
 
-**It also runs, in wasm** (`test/engine.sh`, under Node 24 with `--experimental-wasm-jspi`). One piece is too much for the compiler (killed at 6 GB), so
-`tools/split.cpp` cuts a large library into parts: 12 here. The functions with jump tables must stay together, in the
-first part, which takes 15 minutes and 3.2 GB; the others take about a minute and 1 GB each. The test program, with
-`libc++_shared`, is 100 MB of wasm, not optimised for size. 39 checks against known answers, all right:
+**It also runs, in wasm:** 46 checks against known answers, all right (`probes/apps/psdk/README.md`). One piece is too much for
+the compiler (killed at 6 GB), so `tools/split.cpp` cuts a large library into parts: 12 here. The functions with jump tables
+must stay together, in the first part, which takes 15 minutes and 3.2 GB; the others take about a minute and 1 GB each.
 
-- **OpenSSL 1.1.1m:** SHA-256, SHA-512, SHA3-256, MD5, PBKDF2 and AES-256-GCM against published test vectors;
-- **zlib:** a CRC, and 1 MB compressed and restored;
-- **Ruby 3.0.7,** started and used as an app would: big integers, floats, UTF-8, regular expressions, exceptions
-  (`longjmp`), `catch`/`throw`, garbage collection, 200,000 strings, a stack overflow caught, classes, threads, `pack`,
-  and fibers (next section).
+### Changes of stack (coroutines, fibers)
 
-Not tested: graphics, audio, and anything that needs the 59 missing imports.
+Any arm64 code may point SP at another stack: coroutine libraries and many language runtimes do. wasm hides its own call stack,
+so the layer has to act when that happens.
 
-### Coroutines: Ruby's fibers
+**Which functions: a proof, not a pattern** (`stack.py`). For each function that moves SP otherwise than by a constant, it
+follows SP and the return address along every path. The function is cleared only if it always ends on its caller's stack, or
+always returns to its caller; in the second case its callers are examined in turn. All others run in a wrapper that compares SP
+when they return, so one reported for nothing does no harm. What it knows is arm64, not any library.
 
-PSDK needs them: its map events run in a `Fiber` (`024 Interpreter_1.rb`, `create_fiber`). Ruby changes stacks in
-assembly (`coroutine_transfer`): save the registers, load another SP, load the registers from there, return.
+- `test/stack.sh`: 13 ways to change stacks (SP from memory, from a register, through a helper, through `x29`, left by `br`,
+  by `retaa`, stacks that are copied) are all reported, and what only looks like one is all cleared, at seven compiler settings:
+  arrays of variable size, jump tables, computed gotos, `catch` and `setjmp` over them, a callback on another stack.
+- In the libraries translated so far: 2 functions of 35,786 in the engine (its one real switch, and libffi's
+  `ffi_call`, which is harmless), none in SQLCipher or `libc++_shared`.
+- The pattern search it replaces had two faults. It took a minimal switch for an unwinder's register restore. And at `-Oz`
+  compilers move SP in a helper that functions share, which would have been taken for a change of stack.
 
-**They work** (`rt/fibers.inc`, `rt/fibers.js`). Translated, the function already exchanges the registers and the guest's
+**How** (`rt/fibers.inc`, `rt/fibers.js`). Translated, the function already exchanges the registers and the guest's
 stack. What is left is wasm's own stack, which JSPI can park: `WebAssembly.promising` runs a call on a stack of its own and
-`WebAssembly.Suspending` sets it aside. Everything stays on one thread, so locks, `thread_local` variables, Ruby's
-global lock and the WebGL context keep working. One thread per fiber would have broken the last two.
+`WebAssembly.Suspending` sets it aside. Everything stays on one thread, so locks, `thread_local` variables and the WebGL
+context keep working; one thread per stack would have broken the last two.
 
-**Checked:**
-
-- `test/fibertest.cpp`, with its own assembly, prints the same 8 lines as on arm64 (95 with the rest of the C++ test):
-  60 coroutines parked 100 calls deep, exceptions and `longjmp` inside, one started from another, 3,000 abandoned on
-  one stack, four threads.
-- Ruby 3.0.7, 13 checks in `test/engine.sh`: values both ways, `Enumerator#next`, exceptions out of a fiber, 500 at
-  once, 20,000 with half left suspended, fibers in threads, a stack overflow inside one, an event loop like PSDK's.
-- In Chrome, a WebGL frame drawn from inside a coroutine has the same pixels as one drawn outside.
-
-A switch there and back takes 1.2 µs; a Ruby `resume`, 14 µs (Node).
+**Checked:** `test/fibertest.cpp` prints the same 10 lines as on arm64 (107 with the rest of the C++ test), with SP from memory
+and from a register: 60 coroutines parked 100 calls deep, exceptions and `longjmp` inside, one started from another, 3,000
+abandoned on one stack, four threads. In Chrome, a WebGL frame drawn inside a coroutine has the same pixels as one drawn
+outside. A switch there and back takes 1.2 µs (Node).
 
 **Limits:**
 
+- **Stacks that are copied are found but not supported.** Some libraries (as far as we know `greenlet`, so Python's `gevent`;
+  not tested with it) copy a stack away and another into its place. They start one by returning a second time from an old call,
+  whose host frames are gone. The program stops with a message at the first such switch. Supporting it means running any
+  function from any return address, by interpreting it there.
 - **Needs JSPI:** Chrome since 137; Mozilla announced it for Firefox 153; Safari is unclear. Node 24 needs a flag. Without
   it everything else works and the first switch stops the program with a message.
-- **Only on threads the library made** (`pthread_create`). The engine's Ruby threads are such. On a Java thread that
-  calls in, a switch stops the program with a message.
-- **Memory:** each suspended fiber holds its stacks: 256 KB of ours and Ruby's own. Android only reserves them.
-- **Functions that jump to the other side** (`br`) instead of returning to it are not supported.
-- **A snapshot** of a parked stack is not possible, and fibers are not tested inside `java.wasm`.
+- **Only on threads the library made** (`pthread_create`). On a Java thread that calls in, a switch stops the program with
+  a message.
+- **Memory:** each suspended stack holds 256 KB of ours besides the library's own.
+- A helper that moves SP for its callers is followed inside one library only, and only through direct calls.
+- **A snapshot** of a parked stack is not possible.
 
 ### A whole library on both sides: SQLCipher
 
@@ -586,7 +588,7 @@ was one part of the module, the functions with jump tables (SQLite's interpreter
 ### Graphics: OpenGL ES over WebGL 2
 
 **It works.** `rt/gles.inc` (built with `-DECV_GLES`) gives translated code EGL and OpenGL ES 2 over WebGL 2, in a worker
-thread. `test/gl/run.sh` runs a small arm64 library that does what the engine's SFML does: a context shared with a second
+thread. `test/gl/run.sh` runs a small arm64 library that does what a 2D game library does: a context shared with a second
 one, a window, textures, shaders, sprites from memory arrays, blending, scissor, drawing into a texture, reading back.
 
 **Its frame matches this machine's own OpenGL ES driver.** Of 1,228,800 colour bytes, 25,103 differ, all by 1 (rounding).
@@ -603,14 +605,44 @@ How it is built, and its limits:
 - **Shared contexts are one WebGL context.** WebGL cannot share, so each guest context's settings are saved and put back.
   Settings outside the saved list (stencil and depth functions, pixel alignment) leak from one context to the other.
 - **One thread only.** A WebGL context belongs to the thread that made it; a second thread using it stops the program with
-  a message. The PSDK script threads read load data, play audio or use the network, and do not draw. Open risk: Ruby may free
-  a texture from whichever thread collects garbage.
+  a message, also when it only frees a texture.
 - **A window's frame is read back** and given to `ecv_window_post`. Nothing puts it in the app's page yet.
 - **Link options:** hwui's WebGL pipeline in `java.wasm` uses `-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2`. This needs
-  `-sFULL_ES2=1` as well: SFML draws from memory arrays, which WebGL lacks. With that option
+  `-sFULL_ES2=1` as well: many libraries draw from memory arrays, which WebGL lacks. With that option
   the app's own Skia drawing gives the same final pixels and answer times (WjASM session, Chromium's software renderer;
   the drawing alone was not timed). `build.sh` takes it in `AOSP_GL_LDFLAGS`.
-- **Not tested:** the engine itself drawing, Firefox and Safari, and this inside `java.wasm`.
+- **Not tested:** a real app's library drawing, Firefox and Safari, and this inside `java.wasm`.
+
+### `libandroid` and JNI
+
+`rt/android.inc` answers the NDK's `libandroid` as motu's `packages/android/ndk` does: through the static methods of
+`dev.motu.android.Ndk`, so assets, the configuration, windows and sensors are the app's own. Frames drawn with OpenGL ES
+go to the app's `Surface` through it as well (read back, then drawn by the framework: correct, not fast).
+
+- **The looper** has no file descriptors, because Emscripten has no `epoll`. `ALooper_addFd` is missing, and the build
+  refuses a library that imports it.
+- **30 functions stop the program with a message:** input queues and their events, and the NativeActivity's own calls.
+  Only an app built on `NativeActivity` is given such objects.
+
+**JNI was incomplete, and is now whole** up to JNI 1.8's table. The runtime had bridged only what the first libraries used:
+no `Call...Method` at all. Two functions were wrong: `GetJavaVM` gave the library a host pointer, and
+`AttachCurrentThread` read its arguments with the wrong layout.
+
+`test/ndk.sh` runs `ndktest.c`, translated, in this machine's JVM with stand-ins for Android's classes: 25 checks, all right.
+Not tested: the real `dev.motu.android.Ndk`.
+
+### A whole app, and its engine inside `java.wasm`
+
+The sample app is PSDK: a game engine with a language runtime inside. `translate_app.py` refuses none of its 4 libraries, and
+the engine runs inside `java.wasm`, started from Java as the app starts it. Scripts and figures: `probes/apps/psdk/`.
+
+**Starting it found four faults, all in the runtime, none in the translated code:**
+
+- `socketpair` does not exist in Emscripten (`rt/sockets.js` now).
+- A blocking `read` of an empty pipe failed at once instead of waiting.
+- **Android's log was written to stderr.** A library that redirects stderr into its own log got each line back to log
+  again, without end. It goes to the console now, as do the runtime's own messages.
+- At exit the runtime's tables were destroyed while the library's threads still used them.
 
 ### Toward a translation layer in WjASM
 
@@ -627,8 +659,8 @@ conformance test, and a static relink with a hand-written shim per library.
 1. **An automatic build step:** done (phase 1, above), with the conformance test as part of it. Still
    to add: bridges for natives with more than 8 integer or float arguments (stack arguments).
 2. **The bionic ABI layer and linking between libraries:** libc, libm and linking are done (phase 2,
-   above), and the rest of what the engine imports from libc (phase 4). Of the NDK libraries, EGL and GLES
-   have a first version (above); `libandroid` and OpenSL ES are not started; see below.
+   above), and the rest of what the engine imports from libc (phase 4). Of the NDK libraries, EGL, GLES and
+   `libandroid` have a first version (above); OpenSL ES is not started; see below.
 3. **C++ exceptions and `longjmp`:** done (phase 3, above).
 4. **A loader of its own instead of the relink** (2–3 weeks): one wasm module per app, instantiated
    against `java.wasm`'s memory and table, instantiated again at the same slots after a restore.
@@ -860,15 +892,16 @@ These are in the tables above.
   - `rt/`: `ecv_rt.cpp` (the loader, linking, thunks, JNI and dispatch), `bionic_libc.inc` and
     `bionic_posix.inc` (bionic's libc over Emscripten's), `abi_arm64.h` (generated by `abi/layout.py header`), `ecv.h`,
     `gen_bridges.py`;
-  - `rt/fibers.inc`, `rt/fibers.js` (link with `--js-library`): coroutines written in assembly;
+  - `rt/android.inc`: `libandroid` over motu's `Ndk` class; `test/ndk.sh` and `test/ndk/` test it, and JNI;
+  - `rt/sockets.js` (link with `--js-library`): `socketpair`, which Emscripten lacks;
+  - `stack.py`, `rt/fibers.inc`, `rt/fibers.js` (link with `--js-library`): changes of stack; `test/stack.sh` tests the first;
   - `rt/gles.inc`: EGL and OpenGL ES 2 over WebGL 2; `test/gl/run.sh` compares it with the host's driver;
   - `eh.py`: the places where an exception or `longjmp` can resume a function;
   - `rt/ecv_interp.inc`: the interpreter for what the lifter does not translate; `rt/interp_check.cpp` lists the words
     it does not know either;
   - `tools/split.cpp`: a large translated library in parts, for the compiler;
-  - `test/`: `run.sh` builds and runs the C++ test, as arm64, x86_64 and wasm; `engine.sh` the engine's
-    (`enginetest.cpp`); `real.sh` a library on both sides (`real*.cpp`, `real.h`, `sqlciphertest.cpp`).
-    The engine's first run takes about half an hour and 9 GB; `fuzzdecode.py` makes random instruction words for the lifter;
+  - `test/`: `run.sh` builds and runs the C++ test, as arm64, x86_64 and wasm; `real.sh` a library on both sides (`real*.cpp`, `real.h`, `sqlciphertest.cpp`).
+    `fuzzdecode.py` makes random instruction words for the lifter;
   - `build.sh [native]`: the translated harness, native and wasm; `bench.sh`: native, A and C
     interleaved;
   - `conform/`: the instruction conformance test (`gen.py`, `run.c`, `build.sh`, `oracle.mjs`,
@@ -876,8 +909,9 @@ These are in the tables above.
   - `jvm/gpath_c_onload.c`: the `java.wasm` shim; `nativelib/jvm/link.sh c` builds `out/nl-c`.
 - **`nativelib/c/translate_app.py`, `nativelib/c/dex.py`:** phase 1, an APK to linkable objects;
   `nativelib/c/jvm/gpath_probe.c`: the probe's synthetic path, beside them.
-- **`probes/nativelib/src/nativelib/KdfProbe.java`, `com/psdk/zip/EpsaKdfNative.java`:** epsakdf
-  from Java; **`LoadLibs.java`** loads the libraries it is given with `System.loadLibrary`; **`CxxTest.java`** runs the
+- **`probes/apps/psdk/`:** what is about the sample app: its tests, probes and results. Its `libepsakdf` workload (`kdf` in
+  the tables above) is no longer in the harness, only there, from Java.
+- **`probes/nativelib/src/nativelib/`:** `LoadLibs.java` loads the libraries it is given with `System.loadLibrary`; `CxxTest.java` runs the
   C++ and exception test.
 - **`build/nativelib/results/`:** raw output of every run (C: `c-bench.txt`, `jvm-c.txt`, and
   `jvm-a2.txt` for A on the same JVM build).

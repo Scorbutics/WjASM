@@ -1,3 +1,4 @@
+#include <poll.h>
 // Shared mappings of files (mmap with MAP_SHARED), such as the index of SQLite's write-ahead log.
 //
 // Neither host can map a file into this memory, so a range of a file that is mapped shared is a block of the heap, one
@@ -16,8 +17,8 @@ struct SharedFile {
   uint64_t used;                // their sum
 };
 static const uint64_t SHARED_PAGE = 4096;
-static std::vector<SharedFile> shared_files;
-static std::mutex shared_lock;
+LASTING static std::vector<SharedFile> shared_files;
+LASTING static std::mutex shared_lock;
 static std::atomic<int> shared_count;  // without any, the file functions cost nothing more
 
 static void shared_store(SharedFile &s) {  // holding shared_lock
@@ -148,12 +149,25 @@ static int io_opened(int fd, int flags) {  // host flags
   if (fd >= 0 && (flags & O_TRUNC)) shared_truncated(fd);
   return fd;
 }
-static ssize_t io_read(int fd, void *b, size_t n) { return shared_before_read(fd), read(fd, b, n); }
+// Emscripten's pipes never block, whatever their flags: waits for what a blocking descriptor is to wait for.
+static bool io_wait(int fd, short events);
+template <typename F>
+static ssize_t io_blocking(int fd, short events, F call) {
+  ssize_t r = call();
+#ifdef __EMSCRIPTEN__
+  while (r < 0 && errno == EAGAIN && io_wait(fd, events)) r = call();
+#endif
+  return r;
+}
+static ssize_t io_read(int fd, void *b, size_t n) {
+  shared_before_read(fd);
+  return io_blocking(fd, POLLIN, [&] { return read(fd, b, n); });
+}
 static ssize_t io_pread(int fd, void *b, size_t n, off_t o) { return shared_before_read(fd), pread(fd, b, n, o); }
 // Where n bytes just written without an offset of their own went: they end at the file's position.
 static uint64_t io_end(int fd, ssize_t n) { return (uint64_t) (lseek(fd, 0, SEEK_CUR) - n); }
 static ssize_t io_write(int fd, const void *b, size_t n) {
-  ssize_t r = write(fd, b, n);
+  ssize_t r = io_blocking(fd, POLLOUT, [&] { return write(fd, b, n); });
   if (r > 0 && shared_count.load(std::memory_order_acquire)) {
     int e = errno;
     off_t end = lseek(fd, 0, SEEK_CUR);

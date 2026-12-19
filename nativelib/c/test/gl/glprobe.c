@@ -164,8 +164,8 @@ int gl_frame(int k, int sprites, unsigned char *out) {
 }
 
 #ifndef HOST
-// The same frame drawn from a coroutine, which is left and entered again before each: PSDK's map events run in a
-// Ruby fiber and may draw. The switch is Ruby's (coroutine/arm64), cut down.
+// The same frame drawn from a coroutine, which is left and entered again before each: drawing must
+// not care which stack it runs on.
 void co_switch(void **save, void *const *load);
 __asm__(".text\n.globl co_switch\n.type co_switch, %function\n.p2align 2\nco_switch:\n"
         "  sub sp, sp, #0x70\n  stp x19, x20, [sp]\n  stp x21, x22, [sp, #0x10]\n  stp x23, x24, [sp, #0x20]\n"

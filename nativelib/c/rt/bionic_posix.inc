@@ -48,7 +48,7 @@ struct Action {  // struct sigaction, as bionic lays it out
 static_assert(sizeof(Action) == A64_SIZEOF_STRUCT_SIGACTION && offsetof(Action, handler) == A64_OFF_sigaction_sa_handler);
 static_assert(offsetof(Action, mask) == A64_OFF_sigaction_sa_mask && A64_SIZEOF_SIGSET_T == 8);
 static Action actions[65];
-static std::mutex action_lock;
+LASTING static std::mutex action_lock;
 
 static uint64_t sig_bit(int s) { return 1ULL << (s - 1); }
 static bool bad_signal(int s) { return s < 1 || s > 64; }
@@ -218,6 +218,14 @@ static int poll_for(struct pollfd *p, uint64_t n, int64_t ms) {
   int w = wait_until(ms, [&] { return (r = poll(p, (nfds_t) n, 0)) != 0; });
   return w < 0 ? -1 : r;
 }
+// After an EAGAIN: false, with errno, if the descriptor is a non-blocking one or a signal came first.
+static bool io_wait(int fd, short events) {
+  int flags = fcntl(fd, F_GETFL);
+  if (flags < 0) return false;
+  if (flags & O_NONBLOCK) return errno = EAGAIN, false;
+  struct pollfd p = {fd, events, 0};
+  return poll_for(&p, 1, -1) >= 0;
+}
 static int64_t ms_of(const struct timespec *t) { return t ? (int64_t) t->tv_sec * 1000 + (t->tv_nsec + 999999) / 1000000 : -1; }
 
 struct MaskScope {  // ppoll and pselect wait under another signal mask
@@ -318,8 +326,8 @@ struct Mapping {
   uint64_t left;
   bool file;
 };
-static std::map<uint64_t, Mapping> maps;
-static std::mutex map_lock;
+LASTING static std::map<uint64_t, Mapping> maps;
+LASTING static std::mutex map_lock;
 static const uint64_t MAP_PAGE = 4096;
 static uint64_t map_align() { return std::max<uint64_t>((uint64_t) sysconf(_SC_PAGESIZE), 16384); }
 
@@ -424,7 +432,7 @@ static uint64_t g_mremap(uint64_t p, uint64_t from, uint64_t to, int flags) {
 }
 static int g_madvise(uint64_t p, uint64_t n, int advice) {
   if (p & (MAP_PAGE - 1)) return (int) fail(EINVAL);
-  // Contents given up: as Ruby does with a finished or collected fiber's stack.
+  // Contents given up: how a library lets go of a finished coroutine's stack.
   if (self && n && (advice == A64_MADV_DONTNEED || advice == 8 /* MADV_FREE */)) drop_contexts(self, p, p + n - 1);
   if (advice == A64_MADV_DONTNEED && !shared_at(p, 1, [](auto) {})) {  // anonymous pages read zero afterwards
     n = (n + MAP_PAGE - 1) & ~(MAP_PAGE - 1);
@@ -704,27 +712,78 @@ static int g_getifaddrs(uint64_t *out) {
   return 0;
 }
 
+// The socket calls on an end of a socketpair, which in wasm is no socket of Emscripten's (rt/sockets.js): tried once
+// the host has refused the descriptor.
+#ifdef __EMSCRIPTEN__
+extern "C" void ecv_socketpair(int *fds, int nonblock);
+extern "C" int ecv_pair_end(int fd, int how);
+static bool pair_end(int64_t r, int fd, int how = 0) {
+  if (r >= 0) return false;
+  int e = errno;
+  bool is = (e == EBADF || e == ENOTSOCK) && ecv_pair_end(fd, how);
+  errno = e;
+  return is;
+}
+static int g_socketpair(int domain, int type, int protocol, int *fds) {
+  if (domain != AF_UNIX) return (int) fail(EAFNOSUPPORT);
+  if ((type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) != SOCK_STREAM || protocol) return (int) fail(EPROTONOSUPPORT);
+  ecv_socketpair(fds, !!(type & SOCK_NONBLOCK));
+  return 0;
+}
+static ssize_t pair_io(int fd, void *b, size_t n, int flags, bool out) {
+  if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL)) return fail(EOPNOTSUPP);
+  if (!(flags & MSG_DONTWAIT)) return out ? io_write(fd, b, n) : io_read(fd, b, n);
+  if (!out) return read(fd, b, n);  // (never blocks)
+  struct pollfd p = {fd, POLLOUT, 0};
+  if (poll(&p, 1, 0) <= 0) return fail(EAGAIN);
+  return write(fd, b, n);
+}
+static int pair_name(struct sockaddr *a, socklen_t *n) {
+  sa_family_t f = AF_UNIX;
+  memcpy(a, &f, std::min<size_t>(*n, sizeof f));
+  *n = sizeof f;
+  return 0;
+}
+static int pair_option(int l, int o, void *v, socklen_t *n) {
+  if (l != SOL_SOCKET || *n < 4) return (int) fail(EINVAL);
+  *(int *) v = o == A64_SO_TYPE ? SOCK_STREAM : o == A64_SO_SNDBUF || o == A64_SO_RCVBUF ? 65536 : 0;
+  *n = 4;
+  return 0;
+}
+#define PAIR(call, fd, other) ({ auto r_ = call; pair_end(r_, fd) ? (decltype(r_)) (other) : r_; })
+#else
+static int g_socketpair(int domain, int type, int protocol, int *fds) { return socketpair(domain, type, protocol, fds); }
+#define PAIR(call, fd, other) (call)
+#endif
+static int g_shutdown(int fd, int how) {
+  int r = shutdown(fd, how);
+#ifdef __EMSCRIPTEN__
+  if (pair_end(r, fd, how == SHUT_RD ? 1 : how == SHUT_WR ? 2 : 3)) return 0;
+#endif
+  return r;
+}
+
 static void init_sockets() {
   LIBCE("socket", (int (*)(int, int, int)) socket);
-  LIBCE("socketpair", (int (*)(int, int, int, int *)) socketpair);
+  LIBCE("socketpair", g_socketpair);
   LIBCE("bind", +[](int s, const struct sockaddr *a, uint32_t n) { return bind(s, a, n); });
   LIBCE("connect", +[](int s, const struct sockaddr *a, uint32_t n) { return connect(s, a, n); });
   LIBCE("listen", (int (*)(int, int)) listen);
   LIBCE("accept", +[](int s, struct sockaddr *a, socklen_t *n) { return accept(s, a, n); });
   LIBCE("accept4", +[](int s, struct sockaddr *a, socklen_t *n, int f) { return accept4(s, a, n, f); });
-  LIBCE("getsockname", +[](int s, struct sockaddr *a, socklen_t *n) { return getsockname(s, a, n); });
-  LIBCE("getpeername", +[](int s, struct sockaddr *a, socklen_t *n) { return getpeername(s, a, n); });
-  LIBCE("shutdown", (int (*)(int, int)) shutdown);
-  LIBCE("setsockopt", +[](int s, int l, int o, const void *v, uint32_t n) { return setsockopt(s, l, sockopt(l, o), v, n); });
+  LIBCE("getsockname", +[](int s, struct sockaddr *a, socklen_t *n) { return PAIR(getsockname(s, a, n), s, pair_name(a, n)); });
+  LIBCE("getpeername", +[](int s, struct sockaddr *a, socklen_t *n) { return PAIR(getpeername(s, a, n), s, pair_name(a, n)); });
+  LIBCE("shutdown", g_shutdown);
+  LIBCE("setsockopt", +[](int s, int l, int o, const void *v, uint32_t n) { return PAIR(setsockopt(s, l, sockopt(l, o), v, n), s, 0); });
   LIBCE("getsockopt", +[](int s, int l, int o, void *v, socklen_t *n) {
-    int r = getsockopt(s, l, sockopt(l, o), v, n);
+    int r = PAIR(getsockopt(s, l, sockopt(l, o), v, n), s, pair_option(l, o, v, n));
     if (!r && l == SOL_SOCKET && o == A64_SO_ERROR) *(int *) v = errno_to_guest(*(int *) v);
     return r;
   });
-  LIBCE("send", (ssize_t(*)(int, const void *, size_t, int)) send);
-  LIBCE("recv", (ssize_t(*)(int, void *, size_t, int)) recv);
-  LIBCE("sendto", +[](int s, const void *b, size_t n, int f, const struct sockaddr *a, uint32_t an) { return sendto(s, b, n, f, a, an); });
-  LIBCE("recvfrom", +[](int s, void *b, size_t n, int f, struct sockaddr *a, socklen_t *an) { return recvfrom(s, b, n, f, a, an); });
+  LIBCE("send", +[](int s, const void *b, size_t n, int f) { return PAIR(send(s, b, n, f), s, pair_io(s, (void *) b, n, f, true)); });
+  LIBCE("recv", +[](int s, void *b, size_t n, int f) { return PAIR(recv(s, b, n, f), s, pair_io(s, b, n, f, false)); });
+  LIBCE("sendto", +[](int s, const void *b, size_t n, int f, const struct sockaddr *a, uint32_t an) { return PAIR(sendto(s, b, n, f, a, an), s, pair_io(s, (void *) b, n, f, true)); });
+  LIBCE("recvfrom", +[](int s, void *b, size_t n, int f, struct sockaddr *a, socklen_t *an) { return PAIR(recvfrom(s, b, n, f, a, an), s, pair_io(s, b, n, f, false)); });
   LIBCE("sendmsg", g_sendmsg);
   LIBCE("recvmsg", g_recvmsg);
   LIBC("__cmsg_nxthdr", g_cmsg_next);
@@ -869,8 +928,8 @@ static void init_users() {
 static uint64_t guest_environ;
 extern "C" char **environ;
 static void environ_changed() {
-  static std::mutex m;
-  static std::set<std::string> strings;
+  LASTING static std::mutex m;
+  LASTING static std::set<std::string> strings;
   std::lock_guard<std::mutex> g(m);
   size_t n = 0;
   while (environ && environ[n]) n++;
@@ -1034,6 +1093,8 @@ static void init_processes() {
     const char *base = strrchr(name, '/') ? strrchr(name, '/') + 1 : name;
     for (auto *l : libs)
       if (!strcmp(l->d->name, base) || std::string("lib") + l->d->name + ".so" == base) return guest(l);
+    for (const char *own : {"libandroid.so", "liblog.so", "libc.so", "libm.so", "libdl.so"})  // the runtime's
+      if (!strcmp(base, own)) return (uint64_t) 1;
 #ifdef ECV_GLES
     for (const char *gl : {"libEGL.so", "libGLESv2.so", "libGLESv3.so"})
       if (!strcmp(base, gl)) return (uint64_t) 1;
@@ -1060,7 +1121,10 @@ static void init_processes() {
 static int64_t iov_each(int fd, uint64_t iov, int n, bool out) {
   if (n < 0 || n > 1024) return fail(EINVAL);
   auto v = iov_in(iov, n);
-  if (!out) return shared_before_read(fd), readv(fd, v.data(), n);
+  if (!out) {
+    shared_before_read(fd);
+    return io_blocking(fd, POLLIN, [&] { return readv(fd, v.data(), n); });
+  }
   if (shared_count.load(std::memory_order_acquire)) {  // one by one: each goes to the mapping too
     int64_t done = 0;
     for (auto &b : v) {

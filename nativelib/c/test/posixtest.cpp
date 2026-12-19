@@ -215,6 +215,61 @@ static void polling(Line line) {
   close(moved);
 }
 
+// A pair of connected sockets, as a library uses between its own threads.
+static int pair_fd[2];
+static void *answer(void *) {
+  char c[8] = {};
+  ssize_t n = read(pair_fd[1], c, sizeof c);  // blocks: nothing is there yet
+  usleep(20000);
+  for (ssize_t i = 0; i < n; i++) c[i] -= 32;
+  write(pair_fd[1], c, n);
+  return nullptr;
+}
+static void socket_pair(Line line) {
+  int r = socketpair(AF_UNIX, SOCK_STREAM, 0, pair_fd);
+  struct stat s = {};
+  fstat(pair_fd[0], &s);
+  line("socketpair %d, a socket %d, flags %d", r, S_ISSOCK(s.st_mode), fcntl(pair_fd[0], F_GETFL) & O_ACCMODE);
+  pthread_t t;
+  pthread_create(&t, nullptr, answer, nullptr);
+  usleep(20000);
+  char buf[16] = {};
+  int a = (int) send(pair_fd[0], "abc", 3, MSG_NOSIGNAL);
+  r = (int) read(pair_fd[0], buf, sizeof buf);
+  pthread_join(t, nullptr);
+  line("sent %d, the thread answered %d [%s]", a, r, buf);
+  r = (int) recv(pair_fd[0], buf, sizeof buf, MSG_DONTWAIT);
+  line("nothing more: %d %d", r, errno == EAGAIN);
+  fcntl(pair_fd[0], F_SETFL, O_NONBLOCK);
+  r = (int) read(pair_fd[0], buf, sizeof buf);
+  line("non-blocking read %d %d", r, errno == EAGAIN);
+  fcntl(pair_fd[0], F_SETFL, 0);
+  struct pollfd p[2] = {{pair_fd[0], POLLIN | POLLOUT, 0}, {pair_fd[1], POLLIN | POLLOUT, 0}};
+  r = poll(p, 2, 1000);
+  line("poll %d %d %d", r, p[0].revents, p[1].revents);
+  static char big[300000];
+  int other = dup(pair_fd[0]), full = 0;
+  while ((a = (int) send(other, big, sizeof big, MSG_DONTWAIT | MSG_NOSIGNAL)) > 0) full += a;
+  line("full: %d %d, some went %d", a, errno == EAGAIN, full > 4096);
+  int got = 0;
+  while (got < full && (r = (int) read(pair_fd[1], big, sizeof big)) > 0) got += r;
+  line("all read %d", got == full);
+  close(pair_fd[0]);  // its copy keeps it open
+  a = (int) write(other, "dup", 3);
+  r = (int) read(pair_fd[1], buf, sizeof buf);
+  line("after close, its copy: %d %d [%.3s]", a, r, buf);
+  r = shutdown(other, SHUT_WR);
+  a = (int) read(pair_fd[1], buf, sizeof buf);
+  int b = (int) write(pair_fd[1], "back", 4), c = (int) read(other, buf, sizeof buf);
+  line("shutdown %d: end %d, the other way %d %d [%.4s]", r, a, b, c, buf);
+  close(other);
+  p[1].revents = 0;
+  r = poll(p + 1, 1, 1000);
+  a = (int) send(pair_fd[1], "x", 1, MSG_NOSIGNAL);
+  line("closed: poll %d %d, send %d %d", r, p[1].revents, a, errno == EPIPE);
+  close(pair_fd[1]);
+}
+
 // What an interpreter does to stop a thread that is blocked: a signal with an empty handler.
 static void *blocked_poll(void *) {
   struct pollfd p = {pipe_fd[0], POLLIN, 0};
@@ -432,6 +487,7 @@ void posix_report(Line line) {
   signals(line);
   mappings(line, dir);
   polling(line);
+  socket_pair(line);
   interrupting(line);
   threads(line);
   patterns(line);

@@ -7,11 +7,10 @@
 // A fake JNIEnv implements exactly what the library calls. Workloads:
 //   conic N  : ConicConverter.internalConicToQuadratics over 64 fixed conics, N calls
 //   iter N   : PathIteratorPreApi34Impl over a synthetic 256-verb path (PathRef30 layout), N passes
-//   kdf N SIZE : PSDK's libepsakdf, deriveV4Native (HKDF-SHA-256, two keys) over a SIZE-byte input, N calls
 // Output: one line per workload, with calls, ns per call and two checksums (a float sum, and an FNV-1a
 // over the float bits, which only matches when the arithmetic is bit-identical).
 //
-//   harness <libpath|-> conic N | iter N | all N | kdf N SIZE
+//   harness <libpath|-> conic N | iter N | all N
 #include <jni.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -68,6 +67,7 @@ static jclass FindClass(JNIEnv* e, const char* n) {
   fprintf(stderr, "harness: FindClass %s\n", n);
   return NULL;
 }
+static void ExceptionClear(JNIEnv* e) {}  // (a class not found is the only one)
 static jfieldID GetFieldID(JNIEnv* e, jclass c, const char* n, const char* s) {
   jni_calls++;
   return (c == (jclass)&cPath && !strcmp(n, "mNativePath") && !strcmp(s, "J")) ? (jfieldID)1 : NULL;
@@ -126,6 +126,7 @@ static void init_jni(void) {
   void** p = (void**)&fns;
   for (size_t i = 0; i < sizeof(fns) / sizeof(void*); i++) p[i] = (void*)trap;
   fns.FindClass = FindClass;
+  fns.ExceptionClear = ExceptionClear;
   fns.GetFieldID = GetFieldID;
   fns.RegisterNatives = RegisterNatives;
   fns.DeleteLocalRef = DeleteLocalRef;
@@ -145,33 +146,26 @@ static void init_jni(void) {
 
 // ---- getting JNI_OnLoad ----------------------------------------------------------------------------
 typedef jint (*onload_fn)(JavaVM*, void*);
-typedef jbyteArray (*kdf_fn)(JNIEnv*, jobject, jbyteArray, jbyteArray, jint);
 
 #ifdef LINKED
 jint gpath_JNI_OnLoad(JavaVM*, void*);
-jbyteArray Java_com_psdk_zip_EpsaKdfNative_deriveV4Native(JNIEnv*, jobject, jbyteArray, jbyteArray, jint);
 // bionic's android_get_device_api_level() is __system_property_get("ro.build.version.sdk") + atoi; the
 // wasm build gets this instead (see compat/android/api-level.h).
 int harness_api_level = 30;
 static void* lib_sym(const char* path, const char* name) {
-  if (!strcmp(name, "JNI_OnLoad")) return (void*)gpath_JNI_OnLoad;
-  return (void*)Java_com_psdk_zip_EpsaKdfNative_deriveV4Native;
+  return !strcmp(name, "JNI_OnLoad") ? (void*)gpath_JNI_OnLoad : NULL;
 }
 #elif defined(TRANSLATED)
-// Option C: the shipped arm64 libraries, translated to this host's code by nativelib/c/lift.sh and linked
-// in (gpath.lib.bc, kdf.lib.bc); nativelib/c/rt runs them.
+// Option C: the shipped arm64 library, translated to this host's code by nativelib/c/lift.sh and linked
+// in (gpath.lib.bc); nativelib/c/rt runs it.
 #include "ecv.h"
 ECV_DESC(gpath);
-ECV_DESC(kdf);
 static ecv_lib* gpath_lib;
 static jint translated_onload(JavaVM* vm, void* reserved) { return ecv_onload(gpath_lib, vm); }
 static void* lib_sym(const char* path, const char* name) {
-  if (!strcmp(name, "JNI_OnLoad")) {
-    gpath_lib = ecv_load(&gpath_desc);
-    return (void*)translated_onload;
-  }
-  ecv_lib* k = ecv_load(&kdf_desc);
-  return ecv_bridge(k, ecv_sym(k, name), "([B[BI)[B");
+  if (strcmp(name, "JNI_OnLoad")) return NULL;
+  gpath_lib = ecv_load(&gpath_desc);
+  return (void*)translated_onload;
 }
 #else
 // The library's imports, resolved to this (bionic) program's own functions.
@@ -211,7 +205,7 @@ static struct { const char* name; void* addr; } imports[] = {
 #endif
 
 // Maps an ELF64 shared object: PT_LOAD segments, RELA/JMPREL relocations of the four kinds a small
-// NDK library uses, imports from the table above. No TLS, no init_array (graphics-path and epsakdf have
+// NDK library uses, imports from the table above. No TLS, no init_array (graphics-path has
 // none), no other libraries. Returns the address of the exported symbol NAME.
 static void* lib_sym(const char* path, const char* name) {
   int fd = open(path, O_RDONLY);
@@ -402,33 +396,9 @@ static void iter(long n) {
 }
 
 // The input is deterministic bytes; the output (64 bytes of key material) is only reported as a hash.
-static void kdf(kdf_fn f, long n, long size) {
-  jbyte* in = malloc(size);
-  for (long i = 0; i < size; i++) in[i] = (jbyte)(i * 31 + 7);
-  jbyte bid[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-  FakeBArray cert = {K_FARRAY, (int)size, in}, b = {K_FARRAY, 8, bid};
-  Check c = {0, 1469598103934665603ull};
-  double t0 = now_ns();
-  for (long i = 0; i < n; i++) {
-    FakeBArray* r = (FakeBArray*)f(&env, (jobject)&theObj, (jbyteArray)&cert, (jbyteArray)&b, 1);
-    if (!r) { fprintf(stderr, "harness: kdf returned null\n"); exit(1); }
-    if (i == 0) mix(&c, (const float*)r->data, 16);
-  }
-  double t = now_ns() - t0;
-  printf("kdf calls=%ld size=%ld ns_per_call=%.1f MBps=%.1f fnv=%016llx\n", n, size, t / n,
-         2.0 * size * n / (t / 1e9) / 1e6, (unsigned long long)c.fnv);
-}
-
 int main(int argc, char** argv) {
   if (argc < 4) { fprintf(stderr, "usage: harness <lib|-> conic|iter|all N | kdf N SIZE\n"); return 2; }
   init_jni();
-  if (!strcmp(argv[2], "kdf")) {
-    double t0 = now_ns();
-    kdf_fn f = (kdf_fn)lib_sym(argv[1], "Java_com_psdk_zip_EpsaKdfNative_deriveV4Native");
-    printf("load ns=%.0f\n", now_ns() - t0);
-    kdf(f, atol(argv[3]), argc > 4 ? atol(argv[4]) : 1024);
-    return 0;
-  }
   double t0 = now_ns();
   onload_fn onload = (onload_fn)lib_sym(argv[1], "JNI_OnLoad");
   jint v = onload(&vm, NULL);

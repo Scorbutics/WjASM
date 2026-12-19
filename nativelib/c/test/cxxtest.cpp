@@ -204,7 +204,9 @@ extern "C" __attribute__((visibility("default"))) long cxx_test(char *out, long 
 }
 
 #ifdef REFERENCE  // the reference program: the same code, linked statically, run as real arm64
-int main() {
+extern "C" uint64_t co_copied(void);  // fibertest.cpp
+int main(int argc, char **) {
+  if (argc > 1) return printf("co_copied: %d\n", (int) co_copied()), 0;
   static char out[8192];
   cxx_test(out, sizeof out);
   fputs(out, stdout);

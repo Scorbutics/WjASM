@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 extern "C" {
@@ -10,10 +11,15 @@ ECV_DESC(cxx);
 ECV_DESC(cxxtest);
 }
 
+// run copied: fibertest.cpp's co_copied, which must stop the program with a message.
 // run bench: ns per call of ehtest.cpp's eh_spin, kind by kind.
-int main(int argc, char **) {
+int main(int argc, char **argv) {
   ecv_load(&cxx_desc);  // before its user
   ecv_lib *l = ecv_load(&cxxtest_desc);
+  if (argc > 1 && !strcmp(argv[1], "copied")) {
+    printf("co_copied: %d\n", (int) ecv_call(l, ecv_sym(l, "co_copied"), nullptr, 0, nullptr, 0, nullptr));
+    return 0;
+  }
   if (argc > 1) {
     const char *kinds[] = {"call of a function with a landing pad", "throw and catch, 1 frame", "throw and catch, 10 frames",
                            "setjmp", "setjmp and longjmp"};

@@ -1,8 +1,10 @@
-// Coroutines written in assembly (Ruby's coroutine_transfer, Boost.Context): a function that saves the registers on the
-// stack, loads SP from memory, loads the registers from there and returns. eh.py finds them; rebias runs them in
-// ecv_same_stack. When the body returns, State already holds the target's registers: what is left is to change the host's
-// own stack, which is parked and woken (wasm: JSPI, rt/fibers.js; elsewhere: ucontext). The thread stays the same, so its
-// locks, thread_local variables and WebGL context do too.
+// Changes of stack written by hand (coroutines, fibers): a function that returns on another stack than its caller's.
+// stack.py finds those that may; rebias runs them in ecv_same_stack. When the body returns, State already holds the target's
+// registers: what is left is to change the host's own stack, which is parked and woken (wasm: JSPI, rt/fibers.js;
+// elsewhere: ucontext). The thread stays the same, so its locks, thread_local variables and WebGL context do too.
+//
+// A stack must keep its place in memory. Libraries that copy stacks away and back instead start one by returning a second
+// time from a call made long before, in frames the host no longer has: the program stops with a message.
 //
 // wasm can only park a stack that began in WebAssembly.promising. Threads the guest makes do (ecv_thread_create); on
 // another one, or without JSPI, a switch stops the program with a message.
@@ -92,6 +94,11 @@ static void change_stack(State *st, uint64_t sp, uint64_t back) {
     if (c != from && c->sp == to && c->pc == pc) next = c;
   const bool fresh = !next;
   if (fresh) {
+    // A stack not seen yet starts at a function.
+    ecv_lib *l = lib_of(pc);
+    if (pc - THUNK >= 4 * thunks.size() && !(l && find(l, pc - l->bias, true)))
+      die("a change of stack to the middle of a function (%s+0x%llx), on a stack that was never left there: not supported "
+          "(a library that copies its stacks?)", l ? l->d->name : "?", (unsigned long long) (l ? pc - l->base : pc));
     drop_contexts(t, to, to);
     t->contexts.push_back(next = new Context);
     next->pc = pc, next->top = to;
@@ -118,7 +125,7 @@ static void change_stack(State *st, uint64_t sp, uint64_t back) {
   t->guards = from->guards;
 }
 
-// A function that loads SP from memory: a frame of its own, or another coroutine's stack.
+// A function that may return on another stack.
 extern "C" void ecv_same_stack(EcvFunc body, uint8_t *arena, State *st, uint64_t pc, ecv_lib *l) {
   const uint64_t sp = st->gpr.sp.qword, back = st->gpr.x30.qword;
   body(arena, st, pc, l);

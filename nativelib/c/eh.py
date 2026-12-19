@@ -11,14 +11,15 @@ Prints, for a rebased .so and the function list funcs.py made of it:
   reentry ADDR    one of them
   restore FUNC    a function that loads all registers and returns to another address
                   (libunwind's __libunwind_Registers_arm64_jumpto)
-  switch FUNC     a function that loads SP from memory: a coroutine's change of stack (rt/fibers.inc);
-                  the runtime stops the program if it returns with another SP than it was entered with
+  switch FUNC     a function that may return on another stack than its caller's (stack.py, rt/fibers.inc)
 usage: eh.py lib.so lib.funcs
 """
 import bisect
 import re
 import struct
 import sys
+
+import stack
 
 SETJMP = {"setjmp", "_setjmp", "sigsetjmp"}
 
@@ -89,7 +90,7 @@ def analyse(path, funcs):
 
     starts = sorted(int(l.split()[1], 16) for l in open(funcs))
     owner = lambda a: starts[bisect.bisect_right(starts, a) - 1]
-    reentry, split, pads = {}, [], 0
+    reentry, split, pads, ends = {}, [], 0, {}
 
     if ".eh_frame" in secs:
         s = secs[".eh_frame"]
@@ -125,6 +126,7 @@ def analyse(path, funcs):
                 z, fde, lsda = cies[idp - cid]
                 lo = r.enc(fde)
                 size = r.enc(fde & 0x0F)
+                ends[lo] = lo + size
                 if z:
                     r.uleb()
                 table = r.enc(lsda) if lsda != 0xFF else None
@@ -150,17 +152,20 @@ def analyse(path, funcs):
             a += 4 + n
 
     # setjmp: PLT stubs (adrp x16; ldr x17, [x16, #lo]) -> the import in the slot they load.
-    slots = {}
+    slots, local, labels = {}, {}, set()  # labels: functions with an address inside them in data, for computed jumps
     for s in sh:
         if s[1] != 4:
             continue
         sym, strs = sh[s[6]], sh[sh[s[6]][6]]
         for o in range(s[4], s[4] + s[5], 24):
-            off, info, _ = struct.unpack_from("<QQq", b, o)
+            off, info, addend = struct.unpack_from("<QQq", b, o)
+            if info & 0xFFFFFFFF == 1027 and addend >= starts[0] and owner(addend) != addend:
+                labels.add(owner(addend))
             if info & 0xFFFFFFFF in (1025, 1026):
                 st = struct.unpack_from("<I", b, sym[4] + 24 * (info >> 32))[0]
                 slots[off] = name(strs[4], st).split("@")[0]
-    stubs = {}
+                local[off] = struct.unpack_from("<Q", b, sym[4] + 24 * (info >> 32) + 8)[0]
+    stubs, own = {}, {}  # own: the stubs of functions the library defines itself
     if ".plt" in secs:
         s = secs[".plt"]
         w = struct.unpack_from("<%dI" % (s[5] // 4), b, s[4])
@@ -169,8 +174,11 @@ def analyse(path, funcs):
                 imm = (w[i] >> 5 & 0x7FFFF) << 2 | w[i] >> 29 & 3
                 imm -= (imm & 1 << 20) << 1
                 pc = s[3] + 4 * i
-                stubs[pc] = slots.get((pc & ~0xFFF) + (imm << 12) + (w[i + 1] >> 10 & 0xFFF) * 8)
-    jumps, restore, switch = 0, [], []
+                at = (pc & ~0xFFF) + (imm << 12) + (w[i + 1] >> 10 & 0xFFF) * 8
+                stubs[pc] = slots.get(at)
+                if local.get(at):
+                    own[pc] = local[at]
+    jumps, restore = 0, []
     for s in sh:
         if not s[2] & 4 or s[1] != 1:
             continue
@@ -185,18 +193,27 @@ def analyse(path, funcs):
                     reentry[pc + 4] = owner(pc + 4)
                     if owner(pc + 4) != owner(pc):
                         split.append((owner(pc), pc + 4, owner(pc + 4)))
-            elif x & 0xFFFFFC1F == 0x9100001F and i and w[i - 1] & 0xFFC0001F == 0xF9400000 | x >> 5 & 31 and (
-                    w[i - 1] >> 5 & 31) not in (29, 31):
-                switch.append(owner(pc))  # `ldr xN, [xM]; mov sp, xN`: another stack (coroutines, fibers)
             elif x == 0xD65F03C0:  # ret, after `mov sp, xN` (not x29) and an x30 loaded through another register
                 f = w[max(0, (owner(pc) - s[3]) // 4):i]
                 if any(y & 0xFFFFFC1F == 0x9100001F and y >> 5 & 31 != 29 for y in f[-8:]) and any(
                         (y & 0xFFC0001F == 0xF940001E and y >> 5 & 31 != 31) or
                         (y & 0xFFC00000 == 0xA9400000 and 30 in (y & 31, y >> 10 & 31) and y >> 5 & 31 not in (29, 31))
-                        for y in f):
+                        for y in f) and not any(  # and which saves no x30: a switch of stacks does
+                        y & 0x7FC00000 in (0x29000000, 0x29800000, 0x28800000) and 30 in (y & 31, y >> 10 & 31) or
+                        y & 0xFFC0001F == 0xF900001E or y & 0xFFE0001F == 0xF800001E for y in f):
                     restore.append(owner(pc))
+    functions = {}
+    for s in sh:
+        if s[2] & 4 and s[1] == 1:
+            w = struct.unpack_from("<%dI" % (s[5] // 4), b, s[4])
+            i, stop = bisect.bisect_left(starts, s[3]), s[3] + s[5]
+            while i < len(starts) and starts[i] < stop:
+                f, i = starts[i], i + 1
+                end = min(ends.get(f, stop), starts[i] if i < len(starts) else stop, stop)
+                functions[f] = (w[(f - s[3]) // 4:(end - s[3]) // 4], f in labels)
+    switch = stack.switches(functions, own) - set(restore)
     return {"reentry": reentry, "restore": restore, "split": split, "pads": pads, "setjmp": jumps,
-            "switch": sorted(set(switch) - set(restore))}
+            "switch": sorted(switch)}
 
 
 if __name__ == "__main__":
@@ -213,5 +230,5 @@ if __name__ == "__main__":
         print("restore %#x" % f)
     for f in r["switch"]:
         print("switch %#x" % f)
-        print("eh.py: %#x changes to another stack (coroutines): needs JSPI" % f, file=sys.stderr)
+        print("eh.py: %#x may change to another stack, which needs JSPI" % f, file=sys.stderr)
     sys.exit(1 if r["split"] else 0)

@@ -4,11 +4,11 @@
 A stripped NDK library exports few functions (JNI_OnLoad, Java_*); its natives registered through
 RegisterNatives are static functions found only through data. Entry points are collected from:
   - defined FUNC symbols in .dynsym and .symtab;
-  - global symbols without a type in executable sections: assembly that has no .type (Ruby's coroutine_transfer);
+  - global symbols without a type in executable sections: assembly that has no .type;
   - .eh_frame FDE initial locations (readelf --debug-dump=frames);
   - R_AARCH64_RELATIVE addends that land in an executable segment (function pointers in data:
     JNINativeMethod tables, vtables, init arrays), unless inside the range of an FDE: those are labels
-    (GCC's computed goto: Ruby's interpreter loop);
+    (computed gotos, as in interpreter loops);
   - BL targets in executable sections (a linear sweep: every 0b100101 imm26 word). Assembly keeps constants
     there (OpenSSL's P-256 table is 150 KB), and some read as calls: one from outside every FDE into the
     middle of another function's is such a constant;

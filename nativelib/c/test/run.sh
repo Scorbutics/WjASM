@@ -28,6 +28,8 @@ if has ref; then
     $CXX64 -static -DREFERENCE "$N/test/cxxtest.cpp" "$N/test/ehtest.cpp" "$N/test/posixtest.cpp" "$N/test/fibertest.cpp" -x c "$S/nativelib/harness/untagged_malloc.c" \
       -Wl,--allow-multiple-definition -o "$T/cxxtest-arm64"
     node --experimental-wasm-jspi "$N/conform/oracle.mjs" "$T/cxxtest-arm64" > "$T/reference.txt"
+    # (Below, the runtime must refuse this one: here it must work.)
+    [[ $(node --experimental-wasm-jspi "$N/conform/oracle.mjs" "$T/cxxtest-arm64" -- copied) == "co_copied: 11" ]] || { echo "co_copied is wrong on arm64"; exit 1; }
   ) & pids+=($!)
 fi
 if has test; then
@@ -53,21 +55,28 @@ compare() {
   local skip='^$'; [[ $1 == x86_64 ]] && skip='^long double'
   if diff <(grep -v "$skip" "$T/reference.txt") <(grep -v "$skip" "$T/$1.txt"); then echo "$1: identical to arm64 ($(wc -l < "$T/$1.txt") lines)"; else echo "$1: DIFFERS"; return 1; fi
 }
+# Stacks that are copied are not supported: the runtime must say so, not go on.
+copied() {
+  local out; out=$(timeout 60 "$@" copied 2>&1) || true
+  [[ $out == *"a library that copies its stacks"* ]] && echo "copied stacks: stopped with a message" || { echo "copied stacks: NOT STOPPED: $out"; return 1; }
+}
 r=0
 if has x86; then
   objects x86_64 clang clang++ -O1
   clang++ -o "$T/cxxtest-x86_64" "$T"/{run,rt,cxx,cxxtest}-x86_64.o -lm -lpthread
   timeout 120 "$T/cxxtest-x86_64" > "$T/x86_64.txt" || r=1
   compare x86_64 || r=1
+  copied "$T/cxxtest-x86_64" || r=1
 fi
 if has wasm; then
   source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
   objects wasm "emcc -pthread" "em++ -pthread" -O2
   em++ -pthread -O2 -o "$T/cxxtest.js" "$T"/{run,rt,cxx,cxxtest}-wasm.o -sENVIRONMENT=node,worker -sEXIT_RUNTIME=1 \
-    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD --js-library "$N/rt/fibers.js" -sPRINTF_LONG_DOUBLE=1 \
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD --js-library "$N/rt/fibers.js" --js-library "$N/rt/sockets.js" -sPRINTF_LONG_DOUBLE=1 \
     -sASSERTIONS=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
   timeout 120 node --experimental-wasm-jspi "$T/cxxtest.js" > "$T/wasm.txt" || r=1
   compare wasm || r=1
+  copied node --experimental-wasm-jspi "$T/cxxtest.js" || r=1
 fi
 if has app; then
   source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
@@ -93,7 +102,7 @@ PY
     $INC -I"$A" -O2 -c "$A/main.cpp" -o "$A/main.o"
   em++ -pthread -O2 -o "$A/test.js" "$A/main.o" $(grep -v '/glue\.o$' "$A/objects.txt") -sENVIRONMENT=node,worker \
     -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD \
-    --js-library "$N/rt/fibers.js" -sPRINTF_LONG_DOUBLE=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
+    --js-library "$N/rt/fibers.js" --js-library "$N/rt/sockets.js" -sPRINTF_LONG_DOUBLE=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
   timeout 120 node --experimental-wasm-jspi "$A/test.js" > "$T/app.txt" || r=1
   compare app || r=1
 fi

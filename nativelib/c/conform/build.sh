@@ -34,7 +34,7 @@ fi
 
 mkdir -p "$O"
 rm -rf "$O"/part*
-LIBS=("$@"); [[ $# -gt 0 ]] || LIBS=("$B/work/gpath.so" "$B/work/kdf.so")
+LIBS=("$@"); [[ $# -gt 0 ]] || LIBS=("$B/work/gpath.so")
 python3 "$N/conform/gen.py" "$O" "${LIBS[@]}"
 : > "$O/oracle.txt"; : > "$O/oracle2.txt"; : > "$O/translated.txt"
 ls -d "$O"/part* > /dev/null 2>&1 || exit 0  # every instruction was tested before

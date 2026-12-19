@@ -553,13 +553,13 @@ static int64_t g_ftell(FILE *f) { return ftello(f); }
 static int g_fseek(FILE *f, int64_t o, int w) { return fseeko(f, o, w); }
 static int g_puts(const char *s) { return puts(s); }
 static int g_log_write(int prio, const char *tag, const char *msg) {
-  (void) prio;
-  return fprintf(stderr, "[%s] %s\n", tag ? tag : "", msg);
+  say_line(prio, ("[" + std::string(tag ? tag : "") + "] " + (msg ? msg : "")).c_str());
+  return 1;  // as Android's: callers take anything else for a failure
 }
 static void g_assert2(const char *file, int line, const char *fn, const char *msg) {
   die("guest assertion failed: %s:%d: %s: %s", file, line, fn, msg);
 }
-static void g_set_abort_message(const char *m) { fprintf(stderr, "ecv: guest abort message: %s\n", m ? m : ""); }
+static void g_set_abort_message(const char *m) { say("guest abort message: %s", m ? m : ""); }
 
 static void init_stdio() {
   for (int i = 0; i < 3; i++) guest_std[i] = guest(guest_sF) + 152 * i;
@@ -1065,7 +1065,7 @@ static pthread_mutex_t *host_mutex(uint8_t *g) {
   auto *word = (std::atomic<uint32_t> *) g;
   uint32_t w = word->load(std::memory_order_acquire);
   if (__builtin_expect(w == 0x4000 || w == 0x8000, 0)) {
-    static std::mutex lock;
+    LASTING static std::mutex lock;
     std::lock_guard<std::mutex> l(lock);
     w = word->load(std::memory_order_acquire);
     if (w == 0x4000 || w == 0x8000) {
@@ -1114,7 +1114,7 @@ static int g_once(std::atomic<int32_t> *o, uint64_t fn) {
 }
 
 // Thread-specific data: the runtime's own keys, so that destructors can be guest code (thread_exit).
-static std::mutex key_lock;
+LASTING static std::mutex key_lock;
 static struct {
   bool used;
   uint64_t dtor;
@@ -1216,7 +1216,7 @@ static int64_t g_syscall(int64_t nr, uint64_t a, uint64_t b, uint64_t c, uint64_
     case 172: return getpid();
     case 278: return getentropy((void *) (uintptr_t) a, std::min<uint64_t>(b, 256)) ? -1 : (int64_t) std::min<uint64_t>(b, 256);
     default:
-      fprintf(stderr, "ecv: guest syscall(%lld) is not provided\n", (long long) nr);
+      say("guest syscall(%lld) is not provided", (long long) nr);
       return fail(ENOSYS);
   }
 }
