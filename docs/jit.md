@@ -205,11 +205,92 @@ five runs each, alternating). The launch does not change (2.5 s).
 Tried and left out: the JDK's method handle customisation and branch profiling turned off
 (`MethodHandle.CUSTOMIZE_THRESHOLD=-1`, `PROFILE_GWT=false`): the launch is 0.2 s slower.
 
-**The launch waits on V8's optimising compiler.** With `--liftoff-only` the same launch takes about 1.3 s
-instead of 2.6 s, and the drags are as fast (two runs on a quiet machine). Letting V8 optimise only one
-function, `main_loop` or `jit_invoke_k`, costs almost nothing, so it is the number of functions. Why, and
-what a page can do about it, is open.
-
 Profiling: `-Djit.names=true` names compiled methods in wasm profiles, `-Djit.stats=true` counts what
 compiled code asks of the VM (`jit_stats_text`). Link with `SNAP_EXTRA_LDFLAGS=--profiling-funcs` for the
 VM's own names.
+
+## AOT off with the JIT on: the first launch (2026-12-20)
+
+V8 compiles wasm twice: quickly (Liftoff), then each function that runs enough again, optimised
+(TurboFan), on background threads. On a first visit that second pass falls on the app's launch, and takes
+the processor from it. Laptop (6 cores, 12 threads), android-hello's lagoon, launch time:
+
+| | Launch |
+|---|---|
+| first visit | 2.6 s |
+| `--wasm-num-compilation-tasks=4`, `2`, `1` | 2.1, 1.7, 1.5 s |
+| `--liftoff-only` | 1.3 s |
+| return visit (Chrome keeps the optimised code of a streamed module) | 0.8 s |
+
+A page cannot set those flags, but it decides how much there is to optimise. In a trace
+(`--trace-wasm-compilation-times`), TurboFan spends 21.8 s of CPU on java.wasm in the first 10 s: 14.6 s on
+430 AOT methods (up to 250 KB of wasm each) and 4.9 s on `main_loop`. The JIT compiles the same methods
+much smaller, and they come in the snapshot. So a snapshot taken with **`-Daot.off=true`**, same java.wasm
+(3 rounds, alternating):
+
+| | AOT on | AOT off |
+|---|---|---|
+| first launch | 2.41 s | 1.37 s |
+| pictures in the first drag | 157 | 185 |
+| page ready | 2.64 s | 2.75 s |
+| launch, return visit | 0.81 s | 0.89 s |
+
+The property is read in the snapshot's run: give it when taking the snapshot. Also compiling after 200
+entries instead of 1,000 (`-Djit.threshold=200`) makes the launch slower (1.81 s) and the snapshot bigger.
+
+**A call's frame from its entry.** `JitEntry` now holds what the frame names (the constant pool cache, the
+holder's mirror, the code's address) and its sizes, and `jit_enter` writes the frame in one pass. CallBench
+goes from 185 to 166 ms a round (twelve rounds each, alternating); the lagoon's launch and drags do not
+change (four runs each). Calls stay the first cost: `jit_invoke_k` is a quarter of the launch and a third of
+a drag's Java time.
+
+**One interpreter in `main_loop`.** HotSpot picks one of four `BytecodeInterpreter::run` variants at each
+entry (JVMTI events or not, bytecodes rewritten or not) and only `<false, true>` runs here. `wasm-opt` merged
+all four into `main_loop`, as functions with one caller (clang's `noinline` does not reach it). The other three
+now go through a volatile pointer: `main_loop` is 52 KB of wasm instead of 338. Over the traced session,
+TurboFan's time on `java.wasm` goes from 5.8 to 2.2 s of CPU. The lagoon on the laptop, first visit, five
+alternating rounds, means: launch 1.51 to 1.34 s, pictures in the first drag 171 to 175 (within the noise).
+The page was ready 0.16 s sooner too, but mostly for another reason: its snapshot's pages happened to be
+aligned (below).
+
+**Small callees in their caller's code.** 60-65 % of the calls between compiled methods (1.8 million in a
+launch, 3.7 million in a drag) are to methods of at most 24 bytes: `ArrayList.get`, `checkIndex`,
+`String.charAt`. A callee of at most 48 bytes that only reads and computes, with what it calls (5 deep, 160
+bytes a call site), is compiled in its caller without a frame. What it cannot do there (null, bounds, a throw, another
+class than expected, a bytecode not run yet) abandons it and makes the real call from the start: nothing was
+written, so exceptions, stack traces and snapshots are the real call's. `-Djit.callees=false` turns it off.
+Checked: `jit/test/check.sh`'s classes and java.base (74,497 methods, all accepted by V8), JitProbeHot's
+`small`, `leaves`, `around` and `library` (compiled three ways). Laptop, first visit, nine alternating
+rounds against the build before, both snapshots aligned (below), means:
+
+| | Before | Small callees in place |
+|---|---|---|
+| compiled calls, launch / first drag | 1.84 / 3.73 million | 0.82 / 2.12 million |
+| page ready | 2.53 s | 2.58 s |
+| launch | 1.15 s | 1.11 s |
+| pictures in the first drag | 190 | 194 |
+
+Less than the calls suggest: ready and launch together are the same (3.68 and 3.69 s), and the pictures are
+2 % more (197 against 190 in two earlier series).
+
+**The snapshot's pages start on a multiple of 8 bytes.** V8 copies into shared memory by words only from an
+aligned source, else byte by byte: 100 MB in 12 ms or in 34. The pages came right after the header, whose
+length changes with every build, so a restore took 0.15 or 0.29 s to fill the memory, by luck. The writer
+(`snap/jvm-node.js`) now pads the header with spaces. Found with the page's own marks (`__spike.marks`):
+`memoryFilled` was the one step that differed.
+
+**A call's rare paths out of line.** `jit_invoke_k` was 2,220 wasm instructions: loading new modules, method
+handles, stack overflow and lock slots were inlined in it, and Asyncify checks its state around each call in
+a function it instruments, reached or not (124 checks). They are functions of their own now: 4,440 bytes to
+1,946. Laptop, first visit, nine rounds in rotating order, means; "published" is the build of the AOT-off
+section above (its snapshot's pages not aligned):
+
+| | Published | Small callees, aligned | And rare paths out of line |
+|---|---|---|---|
+| page ready | 2.70 s | 2.56 s | 2.56 s |
+| launch | 1.34 s | 1.12 s | 1.09 s |
+| pictures in the first drag | 186 | 196 | 197 |
+
+The last build is better than the published one in all nine rounds, on each line; the last step alone is
+small (launch better in seven rounds of nine). What is left of a call is the frame: a quarter of a launch's
+busy time is still `jit_invoke_k` and `jit_entry`.

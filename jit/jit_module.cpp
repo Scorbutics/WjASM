@@ -6,23 +6,41 @@
 
 using namespace wjit;
 
+// The method itself, its callbacks on a copy of w (a callee's WjitMethod is a temporary).
+static void method_in(MethodIn& m, const WjitMethod& w) {
+  m.code = w.code;
+  m.code_length = w.code_length;
+  m.max_locals = w.max_locals;
+  m.descriptor = w.descriptor;
+  m.is_static = w.is_static != 0;
+  m.constant = [w](int bci, char& kind, int64_t& value) { return w.constant(w.ctx, bci, &kind, &value) != 0; };
+  if (w.field) m.field = [w](int bci, int& offset) { return w.field(w.ctx, bci, &offset) != 0; };
+  if (w.resolved) m.resolved = [w](int bci, WjitInline& out) { return w.resolved(w.ctx, bci, &out) != 0; };
+  m.member = [w](int bci, std::string& d) {
+    char buf[1024];
+    if (!w.member(w.ctx, bci, buf, sizeof buf)) return false;
+    d = buf;
+    return true;
+  };
+}
+
 extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* monitors, int** sites, int* site_count,
                                         char* why, int why_size) {
   Module mod;
   MethodIn m;
-  m.code = w->code;
-  m.code_length = w->code_length;
-  m.max_locals = w->max_locals;
-  m.descriptor = w->descriptor;
-  m.is_static = w->is_static != 0;
-  m.constant = [w](int bci, char& kind, int64_t& value) { return w->constant(w->ctx, bci, &kind, &value) != 0; };
-  if (w->field) m.field = [w](int bci, int& offset) { return w->field(w->ctx, bci, &offset) != 0; };
-  if (w->resolved) m.resolved = [w](int bci, WjitInline& out) { return w->resolved(w->ctx, bci, &out) != 0; };
-  m.member = [w](int bci, std::string& d) {
-    char buf[1024];
-    if (!w->member(w->ctx, bci, buf, sizeof buf)) return false;
-    d = buf;
-    return true;
+  method_in(m, *w);
+  if (w->callee) m.callee = [w, &m](uint32_t id) {
+    WjitMethod c;
+    memset(&c, 0, sizeof c);
+    std::shared_ptr<MethodIn> in;
+    if (!w->callee(w->ctx, id, &c)) return in;
+    in = std::make_shared<MethodIn>();
+    method_in(*in, c);
+    in->callee = m.callee;
+    in->layout = m.layout;
+    in->poll_bit = m.poll_bit;
+    in->fmod = m.fmod;  // the only import its code may call
+    return in;
   };
   for (int i = 0; i < w->handler_count; i++) m.handlers.push_back({w->handlers[3 * i], w->handlers[3 * i + 1], w->handlers[3 * i + 2]});
   m.layout = {w->array_length, w->base_b, w->base_c, w->base_s, w->base_i, w->base_j, w->base_f, w->base_d, w->base_a,

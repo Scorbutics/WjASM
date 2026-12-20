@@ -9,6 +9,7 @@
 #include "jit_zero.hpp"
 #include "jit_module.h"
 #include "classfile/javaClasses.inline.hpp"
+#include "classfile/vmClasses.hpp"
 #include "classfile/vmIntrinsics.hpp"
 #include "gc/shared/cardTable.hpp"
 #include "gc/shared/cardTableBarrierSet.hpp"
@@ -48,11 +49,19 @@ static void jit_hit(Method* m);
 
 // The frame the compiled code gets: the AOT tier's, whether the interpreter finished the method, and
 // what to resume with when Asyncify unwound the code (bytecode_jit.hpp, SNAPSHOTS).
-struct JitFrame { AotFrame f; int bailed; int resume_site; int resume_exc_bci; int unused; };
+// code: the method's first bytecode, for the bcp a call leaves in the frame.
+struct JitFrame { AotFrame f; int bailed; int resume_site; int resume_exc_bci; int unused; address code; };
 typedef jlong (*JitFn)(AotFrame* frame, intptr_t* locals, volatile uintptr_t* polling_word, intptr_t* stack_base, int* async);
 // A compiled method's entry: what Zero calls (jit_entry, given the entry itself as second argument), the
-// compiled function's table index, its result kind, its monitor slots, and the sizes of its frame.
-struct JitEntry { ZeroEntry zero; JitFn fn; char ret; int monitors; int* sites; int extra_locals, max_locals, verifier_stack; };
+// compiled function's table index, its result's descriptor character, its monitor slots, and its frame:
+// the sizes, and what the frame names, which never changes once the method is linked (each is otherwise a
+// walk through the Method, its ConstMethod, the constant pool and the holder, at every call).
+struct JitEntry {
+  ZeroEntry zero; JitFn fn; char ret; int monitors; int* sites;
+  int extra_locals, max_locals, verifier_stack;
+  int stack_words, all_words;  // the expression stack; the whole frame with it and the extra locals
+  ConstantPoolCache* cache; oop* mirror; address code;
+};
 static const int* jit_sites_of(Method* m);
 static int jit_entry(Method* m, intptr_t base, JavaThread* thread);
 static inline int jit_run(Method* m, JitEntry* e, JavaThread* thread);
@@ -216,13 +225,25 @@ static inline Method* jit_handle_target(Method* m, intptr_t** tos) {
   return target;
 }
 
-// aot_invoke, but a callee the JIT compiled is run from here: no way through the interpreter's
-// invoke_method and an indirect call of its entry.
-static inline bool jit_call(AotFrame& f, Method* callee, int bci, intptr_t* new_tos) {
-  aot_set_bci(f, bci);
+static NOINLINE void jit_count_call(Method* callee, bool compiled) {
+  jit_callees[compiled ? CALLEE_COMPILED : callee->is_native() ? CALLEE_NATIVE : callee->is_synchronized() ? CALLEE_SYNCHRONIZED : CALLEE_OTHER]++;
+  if (compiled || callee->is_native()) jit_hit(callee);
+}
+
+// After a call: the caller's frame again, its result on top. False: an exception is pending.
+static inline bool jit_called(AotFrame& f) {
+  f.istate->set_stack(f.stack->sp() - 1);
+  f.stack->set_sp(f.istate->stack_limit() + 1);
+  return !f.thread->has_pending_exception();
+}
+
+// Any other callee: a method handle's intrinsic (its target may be compiled), the interpreter's, a native.
+// Apart from jit_call, as everything uncommon on a call's way is (NOINLINE): Asyncify checks its state
+// around each call in a function it instruments, whether or not that call is reached.
+static NOINLINE bool jit_call_other(AotFrame& f, Method* callee, intptr_t* new_tos) {
   address entry = callee->from_interpreted_entry();
-  bool compiled = ((ZeroEntry*) entry)->entry_point() == (address) jit_entry;
-  if (!compiled && callee->is_method_handle_intrinsic()) {
+  bool compiled = false;
+  if (callee->is_method_handle_intrinsic()) {
     Method* target = jit_handle_target(callee, &new_tos);
     if (target != nullptr) {
       callee = target;
@@ -232,15 +253,23 @@ static inline bool jit_call(AotFrame& f, Method* callee, int bci, intptr_t* new_
   }
   f.istate->set_stack(new_tos);
   f.stack->set_sp(new_tos + 1);
-  if (jit_stats) {
-    jit_callees[compiled ? CALLEE_COMPILED : callee->is_native() ? CALLEE_NATIVE : callee->is_synchronized() ? CALLEE_SYNCHRONIZED : CALLEE_OTHER]++;
-    if (!compiled && callee->is_native()) jit_hit(callee);
-  }
+  if (jit_stats) jit_count_call(callee, compiled);
   if (compiled) jit_run(callee, (JitEntry*) entry, f.thread);
   else Interpreter::invoke_method(callee, entry, f.thread);
-  f.istate->set_stack(f.stack->sp() - 1);
-  f.stack->set_sp(f.istate->stack_limit() + 1);
-  return !f.thread->has_pending_exception();
+  return jit_called(f);
+}
+
+// aot_invoke, but a callee the JIT compiled is run from here: no way through the interpreter's
+// invoke_method and an indirect call of its entry.
+static inline bool jit_call(AotFrame& f, Method* callee, int bci, intptr_t* new_tos) {
+  f.istate->set_bcp(((JitFrame&) f).code + bci);
+  address entry = callee->from_interpreted_entry();
+  if (((ZeroEntry*) entry)->entry_point() != (address) jit_entry) return jit_call_other(f, callee, new_tos);
+  f.istate->set_stack(new_tos);
+  f.stack->set_sp(new_tos + 1);
+  if (jit_stats) jit_count_call(callee, true);
+  jit_run(callee, (JitEntry*) entry, f.thread);
+  return jit_called(f);
 }
 
 static int jit_invoke(AotFrame& f, int bci, int op, intptr_t* top) {
@@ -428,7 +457,7 @@ static void jit_make_group(int start, int end) {
   AtomicAccess::release_store(&jit_grouping, 0);
 }
 
-static void jit_catch_up_slow(int n) {
+static NOINLINE void jit_catch_up_slow(int n) {
   while (jit_seen < n) {
     int groups = AtomicAccess::load_acquire(&jit_group_count);
     const JitGroup* g = nullptr;
@@ -481,22 +510,71 @@ extern "C" EMSCRIPTEN_KEEPALIVE void jit_restore_thread() {
 
 static const int* jit_sites_of(Method* m) { return ((JitEntry*) m->from_interpreted_entry())->sites; }
 
+static const int jit_header_words = 2 + (int) (align_up(sizeof(BytecodeInterpreter), wordSize) >> LogBytesPerWord);
+
+static NOINLINE bool jit_enter_slow(AotFrame& f, Method* m, JavaThread* thread) { return aot_enter(f, m, thread); }
+static NOINLINE bool jit_add_monitors(AotFrame& f, int count) { return aot_add_monitors(f, count); }
+
+// aot_enter_k's frame, from what the entry holds, in one pass.
+static inline bool jit_enter(JitFrame& jf, Method* m, JitEntry* e, JavaThread* thread) {
+  AotFrame& f = jf.f;
+  jf.code = e->code;
+  ZeroStack* stack = thread->zero_stack();
+  if (stack->available_words() < e->all_words || stack->abi_stack_available(thread) < 0) return jit_enter_slow(f, m, thread);
+  intptr_t* sp = stack->sp();
+  for (int i = e->extra_locals; i > 0; i--) *--sp = 0;
+  intptr_t* locals = sp + (e->max_locals - 1);
+  *--sp = 0;                            // next_frame, filled in by push_zero_frame
+  ZeroFrame* frame = (ZeroFrame*) sp;
+  *--sp = 2;                            // ZeroFrame::INTERPRETER_FRAME
+  sp -= jit_header_words - 2;
+  interpreterState istate = (interpreterState) sp;
+  istate->set_locals(locals);
+  istate->set_method(m);
+  istate->set_mirror(*e->mirror);
+  istate->set_self_link(istate);
+  istate->set_prev_link(nullptr);
+  istate->set_thread(thread);
+  istate->set_bcp(e->code);
+  istate->set_constants(e->cache);
+  istate->set_msg(BytecodeInterpreter::method_entry);
+  istate->set_oop_temp(nullptr);
+  istate->set_callee(nullptr);
+  istate->set_monitor_base((BasicObjectLock*) sp);
+  istate->set_stack_base(sp);
+  istate->set_stack(sp - 1);
+  sp -= e->stack_words;
+  istate->set_stack_limit(sp - 1);
+  stack->set_sp(sp);
+  thread->push_zero_frame(frame);
+  f.thread = thread; f.stack = stack; f.method = m; f.max_locals = e->max_locals;
+  f.istate = istate;
+  f.locals = locals;
+  return true;
+}
+
 static inline int jit_run(Method* m, JitEntry* e, JavaThread* thread) {
   jit_catch_up();
   JitFrame jf;
   jf.bailed = 0;
   jf.resume_site = 0;
   AotFrame& f = jf.f;
-  if (!aot_enter_k(f, m, thread, e->extra_locals, e->max_locals, e->verifier_stack)) return 0;
-  if (e->monitors > 0 && !aot_add_monitors(f, e->monitors)) return aot_return_exception(f);
+  if (!jit_enter(jf, m, e, thread)) return 0;
+  if (e->monitors > 0 && !jit_add_monitors(f, e->monitors)) return aot_return_exception(f);
   jlong r = e->fn(&f, f.locals, &thread->poll_data()->_polling_word, f.istate->stack_base(), &jit_async.state);
   if (jf.bailed) return 0;  // the interpreter finished the method
-  if (thread->has_pending_exception()) return aot_return_exception(f);
+  aot_leave(f);
+  if (thread->has_pending_exception()) return 0;
+  // The result where the arguments were (aot_return_*, the type known).
+  ZeroStack* stack = f.stack;
   switch (e->ret) {
-    case 'I': case 'F': return aot_return_int(f, (jint) r);
-    case 'J': case 'D': return aot_return_long(f, r);
-    case 'A': return aot_return_oop(f, cast_to_oop((void*) (intptr_t) r));
-    default: return aot_return_void(f);
+    case 'V': return 0;
+    case 'Z': stack->push((intptr_t) ((jint) r & 1)); return 0;
+    case 'B': stack->push((intptr_t) (jbyte) r); return 0;
+    case 'C': stack->push((intptr_t) (jchar) r); return 0;
+    case 'S': stack->push((intptr_t) (jshort) r); return 0;
+    case 'J': case 'D': stack->alloc(2 * wordSize); memcpy(stack->sp(), &r, 8); return 0;
+    default: stack->push((intptr_t) (jint) r); return 0;  // I, F (its bits), a reference
   }
 }
 
@@ -506,7 +584,7 @@ static int jit_entry(Method* m, intptr_t base, JavaThread* thread) { return jit_
 
 static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
-static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_names = false;
+static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
 static int jit_threshold = 1000;
 static volatile int jit_compiled = 0;
 volatile int jit_counting = 0;  // aot_profile counts for the JIT (aot_zero.hpp)
@@ -525,6 +603,8 @@ static void jit_settings() {
   jit_fields = fields == nullptr || strcmp(fields, "false") != 0;
   const char* in_place = Arguments::get_property("jit.inline");  // -Djit.inline=false: resolved calls, casts, ... through jit_op
   jit_inline = in_place == nullptr || strcmp(in_place, "false") != 0;
+  const char* callees = Arguments::get_property("jit.callees");  // -Djit.callees=false: no small callee in its caller's code
+  jit_callees_in = callees == nullptr || strcmp(callees, "false") != 0;
   const char* names = Arguments::get_property("jit.names");    // -Djit.names=true: Java names in wasm profiles
   jit_names = names != nullptr && strcmp(names, "true") == 0;
   const char* stats = Arguments::get_property("jit.stats");    // -Djit.stats=true: counts for jit_stats_text
@@ -584,7 +664,8 @@ static int jit_by_hits(const void* a, const void* b) {
 
 // The counts since the last reset, as text (kept until the next call), and reset. Called from JavaScript on
 // any thread, the page's included: plain memory only, no VM state. Interpreted methods: entries and
-// back-edges, the most first ('s' synchronized, 'n' native called from compiled code, 'l' left by the
+// back-edges, the most first ('j' compiled, called from compiled code too, 's' synchronized, 'n' native
+// called from compiled code, 'l' left by the
 // translator or compiled since, 'c' still counting towards the threshold).
 extern "C" EMSCRIPTEN_KEEPALIVE const char* jit_stats_text(int top) {
   static const int size = 1 << 20;
@@ -609,7 +690,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* jit_stats_text(int top) {
     Method* m = sorted[i]->m;
     Symbol* k = m->klass_name(); Symbol* name = m->name(); Symbol* sig = m->signature();
     at += snprintf(text + at, size - at, "method %u %c %d %.*s.%.*s%.*s\n", sorted[i]->hits,
-                   m->is_native() ? 'n' : m->is_synchronized() ? 's' : sorted[i]->state != 0 ? 'l' : 'c', m->code_size(),
+                   m->is_native() ? 'n' : ((ZeroEntry*) m->from_interpreted_entry())->entry_point() == (address) jit_entry ? 'j' : m->is_synchronized() ? 's' : sorted[i]->state != 0 ? 'l' : 'c', m->code_size(),
                    MIN2(k->utf8_length(), 300), (const char*) k->base(), MIN2(name->utf8_length(), 200), (const char*) name->base(),
                    MIN2(sig->utf8_length(), 600), (const char*) sig->base());
   }
@@ -695,10 +776,21 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
   Bytecodes::Code c = m->java_code_at(bci);
   memset(out, 0, sizeof *out);
   switch (c) {
+    case Bytecodes::_getfield: case Bytecodes::_putfield: {  // its offset is jit_field_offset's
+      if (cp->resolved_field_entry_at(Bytes::get_native_u2(pc + 1))->is_resolved(c)) return 0;
+      out->kind = WJIT_COLD;
+      return 1;
+    }
+    case Bytecodes::_invokeinterface: {
+      if (cp->resolved_method_entry_at(Bytes::get_native_u2(pc + 1))->is_resolved(c)) return 0;
+      out->kind = WJIT_COLD;
+      return 1;
+    }
     case Bytecodes::_getstatic: case Bytecodes::_putstatic: {
       u2 index = Bytes::get_native_u2(pc + 1);
       ResolvedFieldEntry* e = cp->resolved_field_entry_at(index);
-      if (!e->is_resolved(c) || e->is_volatile()) return 0;
+      if (!e->is_resolved(c)) { out->kind = WJIT_COLD; return 1; }
+      if (e->is_volatile()) return 0;
       out->kind = WJIT_STATIC;
       out->a = (uint32_t) (uintptr_t) e->field_holder()->java_mirror_handle().ptr_raw();
       out->b = (uint32_t) e->field_offset();
@@ -710,21 +802,22 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
       if (now == Bytecodes::_fast_aldc || now == Bytecodes::_fast_aldc_w) {
         int index = now == Bytecodes::_fast_aldc ? pc[1] : Bytes::get_native_u2(pc + 1);
         oop v = cp->resolved_reference_at(index);
-        if (v == nullptr || v == Universe::the_null_sentinel()) return 0;
+        if (v == nullptr) { out->kind = WJIT_COLD; return 1; }
+        if (v == Universe::the_null_sentinel()) return 0;
         out->kind = WJIT_ELEMENT;
         out->a = *(uint32_t*) ((address) cp->cache() + in_bytes(ConstantPoolCache::resolved_references_offset()));
         out->b = (uint32_t) (arrayOopDesc::base_offset_in_bytes(T_OBJECT) + index * heapOopSize);
         return out->a != 0;
       }
       int index = now == Bytecodes::_ldc ? pc[1] : Bytes::get_Java_u2(pc + 1);
-      if (cp->tag_at(index).value() != JVM_CONSTANT_Class) return 0;
+      if (cp->tag_at(index).value() != JVM_CONSTANT_Class) { out->kind = WJIT_COLD; return 1; }
       out->kind = WJIT_MIRROR;
       out->a = (uint32_t) (uintptr_t) cp->resolved_klass_at(index)->java_mirror_handle().ptr_raw();
       return 1;
     }
     case Bytecodes::_checkcast: case Bytecodes::_instanceof: case Bytecodes::_new: {
       int index = Bytes::get_Java_u2(pc + 1);
-      if (cp->tag_at(index).value() != JVM_CONSTANT_Class) return 0;
+      if (cp->tag_at(index).value() != JVM_CONSTANT_Class) { out->kind = WJIT_COLD; return 1; }
       Klass* k = cp->resolved_klass_at(index);
       out->a = (uint32_t) (uintptr_t) k;
       if (c != Bytecodes::_new) {
@@ -743,7 +836,7 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
       if (Bytecodes::code_at(m, pc) == Bytecodes::_invokehandle) return 0;
       u2 index = Bytes::get_native_u2(pc + 1);
       ResolvedMethodEntry* e = cp->resolved_method_entry_at(index);
-      if (!e->is_resolved(c)) return 0;
+      if (!e->is_resolved(c)) { out->kind = WJIT_COLD; return 1; }
       Method* known;  // the callee, or for a virtual call its likely one: the class's own
       if (c != Bytecodes::_invokevirtual || e->is_vfinal()) {
         known = e->method();
@@ -759,7 +852,9 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
         }
       }
       out->kind = WJIT_CALL;
-      if (known == nullptr) return 1;
+      if (known == nullptr || !known->method_holder()->is_linked()) return 1;
+      // Not Object's own equals, hashCode, ...: a call of those is nearly always of an override.
+      if ((out->a & 1) == 0 || known->method_holder() != vmClasses::Object_klass()) out->m = (uint32_t) (uintptr_t) known;
       switch (known->intrinsic_id()) {
         case vmIntrinsics::_Object_init: out->kind = WJIT_OBJECT_INIT; return 1;
         case vmIntrinsics::_getClass: out->kind = WJIT_GET_CLASS; return 1;
@@ -786,27 +881,56 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
   }
 }
 
+// The bytecodes as javac wrote them: the rewriter's fast forms back to their Java ones (their operands
+// stay the rewriter's: the translator asks jit_constant and jit_member for what they name). nullptr: left.
+static uint8_t* jit_java_code(Method* m) {
+  int len = m->code_size();
+  uint8_t* code = NEW_RESOURCE_ARRAY(uint8_t, len);
+  memcpy(code, m->code_base(), len);
+  methodHandle mh(Thread::current(), m);
+  BytecodeStream bs(mh);
+  Bytecodes::Code c;
+  while ((c = bs.next()) >= 0) {
+    // Object.<init>'s return registers finalizers, and a breakpoint is JVMTI's: the interpreter's.
+    if (bs.raw_code() == Bytecodes::_return_register_finalizer || bs.raw_code() == Bytecodes::_breakpoint) return nullptr;
+    code[bs.bci() + (bs.is_wide() ? 1 : 0)] = (uint8_t) c;
+  }
+  return code;
+}
+
+// A small method, for its code in place of a call (bytecode_jit.hpp says which end up there). It is
+// reachable from the caller's constant pool, as jit_resolved's.
+static const int jit_small = 48;
+static int jit_callee(void* ctx, uint32_t id, WjitMethod* out) {
+  Method* m = (Method*) (uintptr_t) id;
+  if (m->is_native() || m->is_abstract() || m->is_synchronized() || m->has_exception_handler()) return 0;
+  if (m->code_size() > jit_small || !m->method_holder()->is_linked()) return 0;
+  uint8_t* code = jit_java_code(m);
+  if (code == nullptr) return 0;
+  JitCtx* c = NEW_RESOURCE_OBJ(JitCtx);
+  c->m = m;
+  out->code = code;
+  out->code_length = m->code_size();
+  out->max_locals = m->max_locals();
+  out->is_static = m->is_static() ? 1 : 0;
+  out->descriptor = m->signature()->as_C_string();
+  out->constant = jit_constant;
+  out->member = jit_member;
+  out->field = jit_field_offset;
+  out->resolved = jit_resolved;
+  out->ctx = c;
+  return 1;
+}
+
 static address jit_compile(Method* m) {
   if (m->is_native() || m->is_abstract() || m->is_synchronized()) return nullptr;
   ResourceMark rm;
   const char* holder = m->klass_name()->as_C_string();
   if (jit_only != nullptr && strncmp(holder, jit_only, strlen(jit_only)) != 0) return nullptr;
 
-  // The bytecodes as javac wrote them: the rewriter's fast forms back to their Java ones (their
-  // operands stay the rewriter's: the translator asks jit_constant and jit_member for what they name).
   int len = m->code_size();
-  uint8_t* code = NEW_RESOURCE_ARRAY(uint8_t, len);
-  memcpy(code, m->code_base(), len);
-  {
-    methodHandle mh(Thread::current(), m);
-    BytecodeStream bs(mh);
-    Bytecodes::Code c;
-    while ((c = bs.next()) >= 0) {
-      // Object.<init>'s return registers finalizers, and a breakpoint is JVMTI's: the interpreter's.
-      if (bs.raw_code() == Bytecodes::_return_register_finalizer || bs.raw_code() == Bytecodes::_breakpoint) return nullptr;
-      code[bs.bci() + (bs.is_wide() ? 1 : 0)] = (uint8_t) c;
-    }
-  }
+  uint8_t* code = jit_java_code(m);
+  if (code == nullptr) return nullptr;
   ExceptionTable et(m);
   int* handlers = NEW_RESOURCE_ARRAY(int, 3 * et.length() + 1);
   for (int i = 0; i < et.length(); i++) {
@@ -830,6 +954,7 @@ static address jit_compile(Method* m) {
   w.member = jit_member;
   w.field = jit_fields ? jit_field_offset : nullptr;
   w.resolved = jit_inline ? jit_resolved : nullptr;
+  w.callee = jit_inline && jit_fields && jit_callees_in ? jit_callee : nullptr;
   w.ctx = &ctx;
   w.handlers = handlers;
   w.handler_count = et.length();
@@ -893,12 +1018,17 @@ static address jit_compile(Method* m) {
   e->zero.set_entry_point((address) jit_entry);
   e->fn = (JitFn) (intptr_t) index;
   const char* r = strchr(sig, ')') + 1;
-  e->ret = *r == 'L' || *r == '[' ? 'A' : *r == 'Z' || *r == 'B' || *r == 'C' || *r == 'S' ? 'I' : *r;
+  e->ret = *r;
   e->monitors = monitors;
   e->sites = sites;
   e->max_locals = m->max_locals();
   e->extra_locals = m->max_locals() - m->size_of_parameters();
   e->verifier_stack = m->verifier_max_stack();
+  e->stack_words = e->verifier_stack + Method::extra_stack_entries();
+  e->all_words = e->extra_locals + jit_header_words + e->stack_words;
+  e->cache = m->constants()->cache();
+  e->mirror = m->method_holder()->java_mirror_handle().ptr_raw();
+  e->code = m->code_base();
   jit_compiled++;
   if (jit_log) fprintf(stderr, "[jit] compiled %s.%s%s: %d bytes of wasm, table index %d\n", holder, m->name()->as_C_string(), sig, module_len, index);
   return (address) e;

@@ -26,6 +26,13 @@
 // buffer, a reference's store with its card mark, a getter. The uncommon case calls `op`. A resolved call
 // goes to `invoke`, which is given the method or the vtable entry: nothing is looked up again. What is
 // compiled in are Klass*, Method* and the addresses of oop handles, all of which outlive the method.
+//
+// A SMALL CALLEE goes in the caller's code, without a frame (`callee`): one that only reads and computes, and
+// so do the methods it calls. Its locals and stack are wasm locals, references too: nothing in it can park
+// the thread or start a collection. Whatever it cannot do (an exception, a class other than the expected
+// one, a bytecode that has never run) abandons it and makes the real call, from the start: as nothing was
+// written, that is as if it had not begun, and exceptions, stack traces and snapshots are the real call's.
+//
 // Exceptions go to one dispatch block, which asks the VM for this method's handler. A bail-out writes the
 // whole state to the frame and lets the interpreter finish the method.
 //
@@ -41,6 +48,7 @@
 #include "wasm_writer.hpp"
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -82,6 +90,8 @@ struct MethodIn {
   std::function<bool(int bci, int& offset)> field;
   // what the VM has resolved for the bytecode at bci (false: the helper)
   std::function<bool(int bci, WjitInline& out)> resolved;
+  // a method that may be compiled in place of a call to it (WjitInline's m); null: not that one
+  std::function<std::shared_ptr<MethodIn>(uint32_t m)> callee;
   std::vector<Handler> handlers;
   Layout layout;
   uint32_t poll_bit = 1;

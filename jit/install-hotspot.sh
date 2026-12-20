@@ -58,6 +58,22 @@ inline void aot_profile(Method* m, bool backedge) {
 open(p, 'w').write(s)
 print('jit: aot_zero.hpp counts for the JIT')
 EOF2
+# The interpreter's variants apart: main_loop held all four (JVMTI events or not, bytecodes rewritten or not),
+# 338 KB of wasm for the one that runs, which V8 spent 4-5 s optimising while the app launched. It is wasm-opt
+# that merges them, at the link, as functions with one caller, whatever clang's noinline says: the three that
+# do not run are reached through a pointer the compiler cannot see through.
+python3 - "$Z/zeroInterpreter_zero.cpp" <<'EOF3'
+import sys
+p = sys.argv[1]; s = open(p).read()
+if 'wjasm_other_run' in s:
+    print('jit: main_loop already has one interpreter'); sys.exit(0)
+for v in ('<true, true>', '<true, false>', '<false, false>'):
+    a = '        BytecodeInterpreter::run%s(istate);' % v
+    assert s.count(a) == 1, a
+    s = s.replace(a, '        { static void (*volatile wjasm_other_run)(interpreterState) = &BytecodeInterpreter::run%s; wjasm_other_run(istate); }' % v)
+open(p, 'w').write(s)
+print('jit: main_loop has one interpreter')
+EOF3
 # The link: a table that can grow, and the JS that instantiates compiled code on each thread.
 python3 - "$S/build.sh" <<'EOF'
 import sys

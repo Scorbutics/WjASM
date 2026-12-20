@@ -125,7 +125,7 @@ function restoreJsState(Module, js) {
 
 // Sparse: linear memory is mostly zero pages (HotSpot's reservations are
 // real allocations here), so only non-zero 64 KB pages are stored.
-//   "SNAP" u32 headerLength, header JSON, then the pages listed in it.
+//   "SNAP" u32 headerLength, header JSON (padded to 8 bytes), then the pages listed in it.
 const PAGE = 65536;
 const ZERO_PAGE = Buffer.alloc(PAGE);
 
@@ -139,7 +139,10 @@ function writeSnapshot(file, memory, js, siteId) {
     if (!all.subarray(p * PAGE, (p + 1) * PAGE).equals(ZERO_PAGE)) pages.push(p);
   }
   const scanMs = performance.now() - t;
-  const header = Buffer.from(JSON.stringify({ byteLength: mem.length, pages, siteId, js }));
+  // Spaces after the JSON, so that the pages start on a multiple of 8 bytes: V8 copies into shared memory by
+  // words only from an aligned source, else byte by byte (the page's restore: 0.29 s instead of 0.15).
+  const json = Buffer.from(JSON.stringify({ byteLength: mem.length, pages, siteId, js }));
+  const header = Buffer.concat([json, Buffer.alloc(-json.length & 7, " ")]);
   const head = Buffer.alloc(8);
   head.write("SNAP", 0);
   head.writeUInt32LE(header.length, 4);

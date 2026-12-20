@@ -152,6 +152,72 @@ public class JitProbeHot {
   static class Late { static int v = ++initialized; static int get() { return v; } }
   static Object late(int i) { return i < 10 ? initialized : Late.get() + Late.v; }
 
+  // Small callees in their caller's code (bytecode_jit.hpp): each type in and out, branches, calls in calls,
+  // and every way to leave them: null, bounds, / by zero, a throw, a failed cast, an override, code not run yet.
+  static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+  static boolean odd(int i) { return (i & 1) != 0; }
+  static byte toB(int i) { return (byte) (i * 37); } static char toC(int i) { return (char) (i * 7919); } static short toS(int i) { return (short) (i * 7919); }
+  static long sumJ(int a, long b, int c) { return a + b * c; } static float halfF(float x, long y) { return x / 2 + y; } static double mixD(double a, float b, int c) { return a * b - c; }
+  static float nanMax(float a, float b) { return a > b ? a : b; } static double nanMin(double a, double b) { return a < b ? a : b; }
+  static Object pick(Object a, Object b, int i) { return odd(i) ? a : b; }
+  static int swap(int a, int b) { int t = a; a = b; b = t; a += 3; return a * 1000 + b; }
+  static int which(int i) { switch (i % 5) { case 0: return 10; case 1: return 11; case 3: return 13; default: return -1; } }
+  static int nest1(int i) { return nest2(i + 1) + nest2(i + 2); } static int nest2(int i) { return nest3(i) * 2 + nest3(i + 5); } static int nest3(int i) { return clamp(i, 10, 300) + which(i); }
+  static int selfish(int n) { return n <= 0 ? 0 : 1 + selfish(n - 1); }
+  static Object small(int i) {
+    return clamp(i, 50, 350) + " " + odd(i) + " " + toB(i) + " " + (int) toC(i) + " " + toS(i) + " " + sumJ(i, 1L << 40, -i) + " " + halfF(i, 1L << 30) + " " + mixD(i / 3d, i / 7f, i)
+        + " " + nanMax(i, i % 3 == 0 ? Float.NaN : 9f) + " " + nanMin(i % 3 == 1 ? Double.NaN : i, 70.5) + " " + pick("a" + i, null, i) + " " + swap(i, 2 * i) + " " + which(i) + " " + nest1(i) + " " + selfish(i % 9);
+  }
+  static int[] ints = {3, 1, 4, 1, 5, 9, 2, 6}; static byte[] bytes = {1, -2, 3}; static Object[] objs = {"x", null, 7}; static long[] longs = {1L << 50, -1};
+  static int at(int[] a, int i) { return a[i]; } static int atB(byte[] a, int i) { return a[i] & 0xff; } static Object atO(Object[] a, int i) { return a[i]; } static long atL(long[] a, int i) { return a[i]; }
+  static int through(int[] a, int i) { return at(a, i) + a.length; }
+  static int over(int a, int b) { return a / b + a % b; } static long overJ(long a, long b) { return a / b - a % b; }
+  static int checked(int i, int n) { if (i < 0 || i >= n) throw new IndexOutOfBoundsException("at " + i + " of " + n); return i; }
+  static int checkedTwice(int i, int n) { return checked(i, n) + checked(i + 1, n + 1); }
+  static A asA(Object v) { return (A) v; } static String asS(Object v) { return (String) v; } static boolean isC(Object v) { return v instanceof C; }
+  static int size(CharSequence s) { return s == null ? -1 : s.length(); }
+  static int volatileRead() { return vol; } static int count; static int bump() { return ++count; }
+  static String trace(Throwable t) {
+    // Zero's interpreter says "/ by long zero" for a long, HotSpot's "/ by zero".
+    StringBuilder s = new StringBuilder(t.getClass().getSimpleName() + ": " + (t instanceof ArithmeticException ? "" : t.getMessage()));
+    for (StackTraceElement e : t.getStackTrace()) { if (!e.getClassName().startsWith("JitProbeHot") || e.getMethodName().equals("run")) break; s.append(' ').append(e.getMethodName().startsWith("lambda") ? "lambda" : e.getMethodName()).append(':').append(e.getLineNumber()); }
+    return s.toString();
+  }
+  static Object leaves(int i) {
+    int k = i / 12, n = -5;
+    try {
+      switch (i % 12) {
+        case 0: n = at(k % 5 == 4 ? null : ints, k % 10 - 1); break;
+        case 1: n = atB(bytes, k % 4); break;
+        case 2: return atO(k % 7 == 6 ? null : objs, k % 4);
+        case 3: n = (int) (atL(longs, k % 3) >> 40); break;
+        case 4: n = through(ints, k % 9); break;
+        case 5: n = over(k % 6 == 5 ? Integer.MIN_VALUE : k, k % 6 - 4); break;
+        case 6: n = (int) overJ(k % 6 == 5 ? Long.MIN_VALUE : k, k % 6 - 4); break;
+        case 7: n = checkedTwice(k % 6 - 1, 4); break;
+        case 8: n = asA(make(k)) == null ? 0 : 1; break;
+        case 9: n = size(asS(k % 3 == 0 ? null : k % 3 == 1 ? "str" : (Object) k)); break;
+        case 10: n = (isC(make(k)) ? 1 : 0) + volatileRead() * 0 + bump(); break;
+        default: n = asA(k % 4 == 3 ? null : make(k % 3)).virt(at(ints, k % 8)); break;
+      }
+    } catch (RuntimeException e) { return trace(e); }
+    return n;
+  }
+  // The same calls without a handler around them, from a method whose own state must survive the real call.
+  static long around(int i) {
+    long j1 = i * 3L; float f1 = i / 4f; String s1 = "k" + i; int sum = 0;
+    for (int k = 0; k < 6; k++) { sum += through(ints, k) + checked(k, 6) + (int) (j1 >> k) + size(k == 3 ? null : s1); f1 += halfF(k, j1); }
+    return sum + (long) f1 + through(ints, i % 50 == 49 ? 8 : 0) + s1.length();
+  }
+  // The library's own: strings (both encodings), lists, maps, boxes.
+  static Object library(int i) {
+    String s = i % 2 == 0 ? "latin-" + i : "\u0416\u4e2d-" + i; StringBuilder b = new StringBuilder(); List<Object> l = new ArrayList<>(); Map<Object, Object> m = new HashMap<>();
+    for (int k = 0; k < s.length(); k++) { char ch = s.charAt(k); b.append(ch); l.add(ch); m.merge(ch, 1, (x, y) -> (Integer) x + (Integer) y); }
+    Object last;
+    try { last = i % 3 == 0 ? s.charAt(s.length()) : i % 3 == 1 ? l.get(-1) : Objects.requireNonNull(i % 4 == 0 ? null : s, "none"); } catch (RuntimeException e) { last = e; }
+    return b.reverse() + " " + l.size() + l.get(i % l.size()) + m.hashCode() + s.equals("latin-" + i) + Integer.compare(i, 200) + Objects.equals(s, l) + Math.max(i, 100) + last;
+  }
+
   public static void main(String[] args) throws Exception {
     run("statics", i -> statics(i));
     run("instanceof", i -> is(make(i)));
@@ -173,5 +239,9 @@ public class JitProbeHot {
     run("handles", i -> handles(i));
     run("lambdas", i -> lambdas(i));
     run("late", i -> late(i));
+    run("small", i -> small(i));
+    run("leaves", i -> leaves(i));
+    run("around", i -> around(i));
+    run("library", i -> library(i));
   }
 }

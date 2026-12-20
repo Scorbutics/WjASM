@@ -19,11 +19,13 @@ enum {
   WJIT_OBJECT_INIT,   // Object.<init> (nothing to do for a class without a finalizer). a: the Method*
   WJIT_GETTER,        // a call that returns a field: c: its offset, t; a: as WJIT_CALL; b: the Method* to expect there
   WJIT_BITS,          // Float.floatToRawIntBits and the like: a reinterpretation
-  WJIT_GET_CLASS      // Object.getClass
+  WJIT_GET_CLASS,     // Object.getClass
+  WJIT_COLD           // not resolved yet: it has never run. For a callee in place, which then leaves it to the real call
 };
-typedef struct { int kind; uint32_t a, b, c; char t; } WjitInline;  // t: the field descriptor's first character
+typedef struct { int kind; uint32_t a, b, c; char t; uint32_t m; } WjitInline;  // t: the field descriptor's first character
+// m, for a WJIT_CALL: the Method* called, or likely called (a virtual one), that may be compiled in place; or 0
 
-typedef struct {
+typedef struct WjitMethod {
   const uint8_t* code;  // Java opcodes (the rewriter's fast forms mapped back)
   int code_length, max_locals, is_static;
   const char* descriptor;
@@ -36,6 +38,9 @@ typedef struct {
   int (*field)(void* ctx, int bci, int* offset);
   // What is resolved for the bytecode at bci; 0: nothing the JIT compiles in place (the helper runs it).
   int (*resolved)(void* ctx, int bci, WjitInline* out);
+  // The method `m` (WjitInline's) into out: its code, max_locals, is_static, descriptor, and its own ctx for the
+  // callbacks above. 0: not one to compile in place. What out points to lives as long as the compilation.
+  int (*callee)(void* ctx, uint32_t m, struct WjitMethod* out);
   void* ctx;
   const int* handlers;  // (start, end, handler) triples
   int handler_count;

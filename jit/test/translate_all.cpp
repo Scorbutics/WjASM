@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -51,6 +52,12 @@ static int constant(void* c, int bci, char* kind, int64_t* value) {
   return 1;
 }
 
+// Small methods already read, by descriptor: the made-up callees of the calls with that descriptor.
+struct Small { Cp cp; std::vector<uint8_t> code; std::string desc; int max_locals; bool is_static; Ctx ctx; };
+static std::deque<Small> small;
+static std::map<std::string, std::vector<uint32_t>> small_of;  // "s" or "v" and the descriptor -> index + 1
+static int small_asked = 0;
+
 // Every getfield / putfield as resolved, at a made-up offset: the inline field code is validated too.
 static int field(void* c, int bci, int* offset) {
   (void) c; (void) bci;
@@ -64,7 +71,8 @@ static int resolved(void* c, int bci, WjitInline* out) {
   const uint8_t* p = x->code + bci;
   const Cp& cp = *x->cp;
   auto ref = [&] { return (p[1] << 8) | p[2]; };
-  *out = WjitInline{0, 0x1000, 16, (uint32_t) (bci & 1), 0};
+  *out = WjitInline{0, 0x1000, 16, (uint32_t) (bci & 1), 0, 0};
+  if (bci % 11 == 10) { out->kind = WJIT_COLD; return 1; }
   switch (p[0]) {
     case 18: case 19: out->kind = bci & 1 ? WJIT_ELEMENT : WJIT_MIRROR; return 1;
     case 178: case 179: out->kind = WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
@@ -79,6 +87,10 @@ static int resolved(void* c, int bci, WjitInline* out) {
       else if (d == "()Ljava/lang/Class;" && p[0] == 182) out->kind = WJIT_GET_CLASS;
       else if (p[0] == 184 && (d == "(F)I" || d == "(I)F" || d == "(D)J" || d == "(J)D")) out->kind = WJIT_BITS;
       else if (d[1] == ')' && r != 'V') { out->kind = p[0] == 184 ? WJIT_STATIC : WJIT_GETTER; out->t = r; }
+      if (out->kind == WJIT_CALL) {
+        auto it = small_of.find((p[0] == 184 ? "s" : "v") + d);
+        if (it != small_of.end()) out->m = it->second[(size_t) bci % it->second.size()];
+      }
       return 1;
     }
     default: return 0;
@@ -90,6 +102,16 @@ static int member(void* c, int bci, char* out, int size) {
   int i = (x->code[bci + 1] << 8) | x->code[bci + 2];
   std::string d = x->cp->descriptor_of(i);
   snprintf(out, (size_t) size, "%s", d.c_str());
+  return 1;
+}
+
+static int callee(void*, uint32_t m, WjitMethod* out) {
+  Small& s = small[m - 1];
+  small_asked++;
+  out->code = s.code.data(); out->code_length = (int) s.code.size(); out->max_locals = s.max_locals;
+  out->is_static = s.is_static; out->descriptor = s.desc.c_str();
+  out->constant = constant; out->member = member; out->field = field; out->resolved = resolved;
+  out->ctx = &s.ctx;
   return 1;
 }
 
@@ -155,6 +177,7 @@ int main(int argc, char** argv) {
             m.member = member;
             m.field = field;
             m.resolved = resolved;
+            m.callee = callee;
             m.debug_name = "J some/Class.method";
             m.ctx = &ctx;
             m.handlers = hs.data();
@@ -178,6 +201,13 @@ int main(int argc, char** argv) {
               out.write((const char*) &l, 4);
               out.write((const char*) w, mlen);
               free(w);
+              if (m.code_length <= 48 && nh == 0) {
+                small.push_back({cp, {m.code, m.code + m.code_length}, desc, m.max_locals, m.is_static != 0, {}});
+                Small& s = small.back();
+                s.ctx = {&s.cp, s.code.data()};
+                std::vector<uint32_t>& v = small_of[(s.is_static ? "s" : "v") + desc];
+                if (v.size() < 40) v.push_back((uint32_t) small.size()); else small.pop_back();
+              }
             } else {
               std::string k = why;
               size_t at = k.find(" at bci");
@@ -190,7 +220,7 @@ int main(int argc, char** argv) {
     }
   next_class:;
   }
-  printf("%d of %d methods translated, %zu bytes of wasm\n", ok, all, bytes);
+  printf("%d of %d methods translated, %zu bytes of wasm; %d callees asked for\n", ok, all, bytes, small_asked);
   for (auto& [why, count] : left) printf("  left %6d: %s\n", count, why.c_str());
   return 0;
 }
