@@ -9,12 +9,15 @@ NAME="$1"; EXTRA="${2:-}"
 OUT="$S/out/$NAME"; IMG="$S/build/image-$NAME"
 MODULES=java.base,java.compiler,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.sql,java.sql.rowset,java.transaction.xa,java.xml,java.xml.crypto,jdk.charsets,jdk.compiler,jdk.crypto.ec,jdk.httpserver,jdk.jartool,jdk.jdeps,jdk.jshell,jdk.localedata,jdk.net,jdk.unsupported,jdk.zipfs
 [[ -n "$EXTRA" ]] && MODULES="$MODULES,$EXTRA"
+# java.text's and java.time's languages (dates, numbers, currencies). All of the JDK's add 28 MB to every
+# page; these are the widely used ones. LOCALES=en,fr,... chooses others.
+LOCALES="${LOCALES:-en,ar,bg,bn,ca,cs,da,de,el,es,et,fa,fi,fr,he,hi,hr,hu,id,it,ja,ko,lt,lv,ms,nb,nl,no,pl,pt,ro,ru,sk,sl,sr,sv,th,tr,uk,ur,vi,zh}"
 mkdir -p "$OUT"
 cp "$S/build/wasm/images/static-jdk/bin/java" "$OUT/java.js"
 cp "$S/build/wasm/images/static-jdk/bin/java.wasm" "$OUT/java.wasm"
 rm -rf "$IMG"
 "$S/build/host/images/jdk/bin/jlink" --module-path "$S/build/wasm/images/jmods${JMODS_EXTRA:+:$JMODS_EXTRA}" \
-  --add-modules "$MODULES" --strip-debug --no-man-pages --no-header-files --include-locales=en \
+  --add-modules "$MODULES" --strip-debug --no-man-pages --no-header-files "--include-locales=$LOCALES" \
   --output "$IMG"
 python3 "$S/browser-jvm/port/pack_jdk.py" "$IMG" "$OUT/jdk.bundle.gz"
 # Checksums (snap/integrity.js), then read back from disk, not the page cache: files written when the

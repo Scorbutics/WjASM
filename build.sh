@@ -20,12 +20,12 @@ SHIM="$S/browser-jvm/port/shim"
 if [[ "${SNAP:-0}" == 1 ]]; then
   # The snapshot runtime, as shims: compiled and scanned for JNI names like
   # browser-jvm's own.
-  cp "$S/snap/snap.c" "$S/snap/snap_jni.c" "$S/snap/snap.h" "$SHIM/"
+  cp "$S/snap/snap.c" "$S/snap/snap_jni.c" "$S/snap/snap.h" "$S/snap/net.c" "$SHIM/"
   python3 "$S/snap/gen_ffi.py" "$SHIM/snap_ffi.c"
   cp "$S/deps/libffi-wasm/include/ffi.h" "$S/deps/libffi-wasm/include/ffitarget.h" "$S/browser-jvm/port/include/"
   export JVM_PORT_LDFLAGS="$BASE_LDFLAGS ${SNAP_EXTRA_LDFLAGS:-} -sASYNCIFY=1 -sASYNCIFY_IMPORTS=snap_unwind -Wl,--wrap=emscripten_futex_wait -Wl,--wrap=ffi_call --js-library $S/snap/snap.js -sALLOW_TABLE_GROWTH --js-library $S/jit/jit_install.js $S/build/jit/bytecode_jit.o $S/build/jit/jit_module.o -sEXPORTED_RUNTIME_METHODS=$RUNTIME_METHODS,snapRestoreRuntime,snapResumeThreads,snapContinue,snapRequest,snapCounts,snapFfiLast,wasmTable"
 else
-  rm -f "$SHIM/snap.c" "$SHIM/snap_jni.c" "$SHIM/snap.h" "$SHIM/snap_ffi.c" "$S/browser-jvm/port/include/ffi.h" "$S/browser-jvm/port/include/ffitarget.h"
+  rm -f "$SHIM/net.c" "$SHIM/snap.c" "$SHIM/snap_jni.c" "$SHIM/snap.h" "$SHIM/snap_ffi.c" "$S/browser-jvm/port/include/ffi.h" "$S/browser-jvm/port/include/ffitarget.h"
   export JVM_PORT_LDFLAGS="$BASE_LDFLAGS -sEXPORTED_RUNTIME_METHODS=$RUNTIME_METHODS"
 fi
 # AOSP_LIBS=<dir> (with SNAP=1): Robolectric's native runtime, built by aosp/build.py into <dir>/lib,

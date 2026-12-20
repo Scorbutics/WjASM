@@ -25,7 +25,6 @@ _Thread_local int snap_js_ffi_depth;
 // must never park with such code on its stack. Not idle: it waits as usual, and parks at its next idle wait.
 static _Thread_local int snap_only_idle, snap_idle_now;
 EMSCRIPTEN_KEEPALIVE void snap_park_only_idle(void) { snap_only_idle = 1; }
-EMSCRIPTEN_KEEPALIVE void snap_set_idle(int idle) { snap_idle_now = idle; }
 
 // Set by the host (SNAP_DEBUG): log each thread as it comes back.
 EMSCRIPTEN_KEEPALIVE int snap_debug;
@@ -33,6 +32,8 @@ EMSCRIPTEN_KEEPALIVE int* snap_debug_addr(void) { return &snap_debug; }
 
 // JS (snap.js): starts the unwind, or ends the rewind it is part of.
 extern void snap_unwind(snap_thread* e);
+// JS: the unwind that follows is a breath (below), not a snapshot's.
+extern void snap_breath(void);
 
 // Point this worker's thread-locals back at the block a parked thread used.
 // Setting __tls_base is not enough: code reaches some thread-locals through
@@ -116,6 +117,25 @@ static void park_self(snap_thread* e) {
                     tls_before, tls_after, slot_before, *(void**)((char*)tls_after + 4),
                     (void*)self_before, (void*)pthread_self(), (unsigned long)sp_before, (unsigned long)emscripten_stack_get_current());
   }
+}
+
+// A thread that never returns to its worker's event loop holds what the browser gives back through it: every
+// picture moved off a WebGL canvas (transferToImageBitmap) kept its GPU memory, 3 to 4 MB a frame, until
+// the page was killed. So a thread that marks itself idle between tasks (hwui's render thread) returns to
+// the loop now and then: it unwinds as for a snapshot, and rewinds in the loop's next task.
+#define SNAP_BREATH_EVERY 8
+static _Thread_local int snap_since_breath;
+
+EMSCRIPTEN_KEEPALIVE void snap_set_idle(int idle) {
+  snap_idle_now = idle;
+  if (!idle || ++snap_since_breath < SNAP_BREATH_EVERY) return;
+  // A snapshot asked for parks it at the wait that follows.
+  if (snap_js_ffi_depth || atomic_load(&snap_reg.requested)) return;
+  snap_thread* e = snap_entry_self();
+  if (!e) return;
+  snap_since_breath = 0;
+  snap_breath();
+  park_self(e);
 }
 
 int __real_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms);

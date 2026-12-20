@@ -14,6 +14,8 @@ addToLibrary({
   $Snap: {
     unwinding: 0,
     rewinding: false,
+    breath: false,
+    breaths: 0,
     debug: null,  // read at run time: a library object's fields are evaluated at link time
     // The thread's Asyncify state, for JIT-compiled code (jit/bytecode_jit.hpp, SNAPSHOTS): 0, 1 unwinding,
     // 2 rewinding. That code is not instrumented: it checks this word after each call that may park.
@@ -23,6 +25,9 @@ addToLibrary({
       err(`snap: ${what} table=${wasmTable.length} thread=${HEAPU32[(e + 8) >> 2]} start=${HEAPU32[(e + 12) >> 2]} arg=${HEAPU32[(e + 16) >> 2]} tls=${HEAPU32[(e + 20) >> 2]} sp=${HEAPU32[(e + 24) >> 2]} buf=${HEAPU32[d >> 2] - d - 8}B`);
     },
   },
+
+  snap_breath__deps: ['$Snap'],
+  snap_breath: () => { Snap.breath = true; },
 
   snap_unwind__deps: ['$Snap'],
   snap_unwind: (e) => {
@@ -98,8 +103,8 @@ addToLibrary({
     }
   },
 
-  $invokeEntryPoint__deps: ['_emscripten_thread_exit', '$runtimeKeepalivePop', '$Snap', '$stackRestore', '$CMD_CALL_HANDLER', '$snapRewind',
-    'snap_entry_self', 'snap_register', 'snap_unregister', 'snap_set_tls_base', 'snap_live_count'],
+  $invokeEntryPoint__deps: ['_emscripten_thread_exit', '$runtimeKeepalivePop', '$Snap', '$stackRestore', '$snapRewind', '$snapLeft',
+    'snap_entry_self', 'snap_register'],
   $invokeEntryPoint: (ptr, arg) => {
     runtimeKeepaliveCounter = 0;
     noExitRuntime = 0;
@@ -120,6 +125,30 @@ addToLibrary({
     } else {
       e = _snap_register(ptr, arg);
       result = entry(arg);
+    }
+    snapLeft(e, entry, arg, result);
+  },
+
+  // The thread's entry point came back to JavaScript: for a breath, parked for a snapshot, or ended.
+  $snapLeft__deps: ['_emscripten_thread_exit', '$runtimeKeepalivePush', '$runtimeKeepalivePop', '$keepRuntimeAlive', '$Snap', '$CMD_CALL_HANDLER', '$snapRewind',
+    'snap_unregister', 'snap_live_count', 'snap_registry_addr'],
+  $snapLeft: (e, entry, arg, result, again) => {
+    var back = () => { runtimeKeepalivePop(); snapLeft(e, entry, arg, snapRewind(e, entry, arg), true); };
+    if (Snap.unwinding && Snap.breath) {
+      // A breath (snap_set_idle): back in the loop's next task, after those already waiting.
+      wasmExports['asyncify_stop_unwind']();
+      Snap.unwinding = 0;
+      Snap.breath = false;
+      Snap.breaths++;
+      Snap.jit(0);
+      if (!Snap.channel) {
+        Snap.channel = new MessageChannel();
+        Snap.channel.port1.onmessage = () => Snap.back();
+      }
+      Snap.back = back;
+      runtimeKeepalivePush();
+      Snap.channel.port2.postMessage(0);
+      return;
     }
     if (Snap.unwinding) {
       // Parked: the wasm stack is in the buffer; this worker stays idle.
@@ -144,19 +173,14 @@ addToLibrary({
       // Resumed in this same process when the host bumps the generation.
       var gen = Atomics.load(HEAP32, (reg + 12) >> 2);
       Atomics.waitAsync(HEAP32, (reg + 12) >> 2, gen).value.then(() => {
-        runtimeKeepalivePop();
-        var r = snapRewind(e, entry, arg);
-        if (Snap.unwinding) throw new Error('snap: a second snapshot in one process is not supported yet');
-        if (Snap.debug) Snap.log(e, `exit result=${r}`);
-        _snap_unregister(e);
-        __emscripten_thread_exit(r);
+        back();
       });
       runtimeKeepalivePush();
       return;
     }
     if (Snap.debug) Snap.log(e, `exit result=${result} rewinding=${Snap.rewinding}`);
     _snap_unregister(e);
-    if (keepRuntimeAlive()) {
+    if (!again && keepRuntimeAlive()) {
       EXITSTATUS = result;
       return;
     }
