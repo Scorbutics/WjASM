@@ -232,7 +232,7 @@ def translator_id():
         with open(os.path.join(ROOT, f), "rb") as fh:
             h.update(f.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
     h.update(run(["emcc", "--version"]).encode())
-    h.update(("%s %x %d" % (os.environ.get("OPT", "-O3"), LINK0, PART_BYTES)).encode())
+    h.update(("%s %x %d %s" % (os.environ.get("OPT", "-O3"), LINK0, PART_BYTES, os.environ.get("ECV_COVERAGE", ""))).encode())
     return h.hexdigest()[:16]
 
 

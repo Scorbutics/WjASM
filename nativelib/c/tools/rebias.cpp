@@ -13,11 +13,17 @@
 // ecv_guard, and the unwinder's "load all registers and go" function ends in ecv_resume.
 // One that may change to another stack runs inside ecv_same_stack.
 //
+// A lifted function whose entry is inside a data object of an executable section (STT_OBJECT: assembly keeps
+// tables among its code, as OpenSSL's P-256 points) is data read as code: its body becomes a trap.
+// ECV_COVERAGE=1: each lifted function counts its calls, in <PREFIX>_ecv_cov (u64, in the order of the function
+// table), which the runtime prints (rt/modules.inc).
+//
 // usage: rebias in.bc out.bc PREFIX LINK SPAN elf [eh]
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IRReader/IRReader.h>
@@ -28,6 +34,7 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -68,6 +75,77 @@ int main(int argc, char **argv) {
     for (auto *u : warning->users())
       if (auto *c = dyn_cast<CallInst>(u); c && c->arg_size() == 4)
         if (auto *pc = dyn_cast<ConstantInt>(c->getArgOperand(2))) list << format_hex(pc->getZExtValue(), 0) << "\n";
+  }
+
+  // The function tables: link address -> lifted function, in table order.
+  std::vector<std::pair<uint64_t, Function *>> table;
+  {
+    auto *vmas = m->getNamedGlobal("_ecv_fun_vmas"), *ptrs = m->getNamedGlobal("_ecv_fun_ptrs");
+    auto *va = vmas ? dyn_cast<ConstantDataArray>(vmas->getInitializer()) : nullptr;
+    auto *pa = ptrs ? dyn_cast<ConstantArray>(ptrs->getInitializer()) : nullptr;
+    if (!va || !pa) {
+      fprintf(stderr, "rebias: the function tables are not plain arrays\n");
+      return 1;
+    }
+    for (unsigned i = 0; i < va->getNumElements() && i < pa->getNumOperands(); i++)
+      table.push_back({va->getElementAsInteger(i), dyn_cast<Function>(pa->getOperand(i)->stripPointerCasts())});
+  }
+
+  // Data objects in executable sections, from the ELF's symbol tables.
+  std::vector<std::pair<uint64_t, uint64_t>> objects;
+  {
+    auto file = MemoryBuffer::getFile(argv[6]);
+    if (!file) {
+      fprintf(stderr, "rebias: cannot read %s\n", argv[6]);
+      return 1;
+    }
+    const auto *e = (const uint8_t *) (*file)->getBufferStart();
+    const size_t size = (*file)->getBufferSize();
+    auto u16 = [&](size_t at) { uint16_t v; memcpy(&v, e + at, 2); return v; };
+    auto u32 = [&](size_t at) { uint32_t v; memcpy(&v, e + at, 4); return v; };
+    auto u64 = [&](size_t at) { uint64_t v; memcpy(&v, e + at, 8); return v; };
+    const uint64_t shoff = u64(40);
+    const unsigned shnum = u16(60);
+    auto sh = [&](unsigned i) { return shoff + 64 * (size_t) i; };
+    for (unsigned i = 0; shoff + 64 * (size_t) shnum <= size && i < shnum; i++) {
+      const uint32_t type = u32(sh(i) + 4);
+      if (type != 2 && type != 11) continue;  // SHT_SYMTAB, SHT_DYNSYM
+      const uint64_t off = u64(sh(i) + 24), len = u64(sh(i) + 32);
+      for (uint64_t at = off; at + 24 <= off + len && at + 24 <= size; at += 24) {
+        const uint8_t info = e[at + 4];
+        const uint16_t shndx = u16(at + 6);
+        const uint64_t value = u64(at + 8), n = u64(at + 16);
+        if ((info & 15) != 1 || !n || shndx == 0 || shndx >= shnum) continue;  // STT_OBJECT, defined, sized
+        if (u64(sh(shndx) + 8) & 4) objects.push_back({value, value + n});        // SHF_EXECINSTR
+      }
+    }
+  }
+  size_t trapped = 0;
+  for (auto &entry : table) {
+    const uint64_t vma = entry.first;
+    Function *f = entry.second;
+    if (!f || f->isDeclaration() || none_of(objects, [&](auto &r) { return vma >= r.first && vma < r.second; })) continue;
+    // (Block addresses into it become 1; nothing jumps there.)
+    f->deleteBody();
+    IRBuilder<> b(BasicBlock::Create(ctx, "data", f));
+    b.CreateIntrinsic(Intrinsic::trap, {}, {});
+    b.CreateUnreachable();
+    trapped++;
+  }
+  fprintf(stderr, "rebias: %zu data objects in code, %zu lifted functions there made traps\n", objects.size(), trapped);
+
+  if (getenv("ECV_COVERAGE") && *getenv("ECV_COVERAGE") == '1') {
+    auto *at = ArrayType::get(i64, table.size());
+    auto *cov = new GlobalVariable(*m, at, false, GlobalValue::ExternalLinkage, ConstantAggregateZero::get(at),
+                                   prefix + "_ecv_cov");
+    for (size_t i = 0; i < table.size(); i++) {
+      Function *f = table[i].second;
+      if (!f || f->isDeclaration()) continue;
+      IRBuilder<> b(&*f->getEntryBlock().getFirstInsertionPt());
+      auto *slot = b.CreateConstInBoundsGEP2_64(at, cov, 0, i);
+      b.CreateStore(b.CreateAdd(b.CreateLoad(i64, slot), ConstantInt::get(i64, 1)), slot);
+    }
+    fprintf(stderr, "rebias: %zu functions count their calls\n", table.size());
   }
 
   size_t biased = 0, odd = 0;

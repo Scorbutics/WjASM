@@ -735,6 +735,25 @@ the engine draws in Chrome with no wrong frame (131 right, 19 black at start), f
 `test/jni.sh` passes with the check on, and a module beside a changed `.so` is refused:
 `libjnitest.so.wasm: made from another …/libjnitest.so: translate it again`.
 
+**How much of a library runs** (`ECV_COVERAGE=1` for `tools/rebias`: each lifted function counts its calls; the loader prints the
+counts every 10 s; `tools/coverage.py` adds them up against the module's function sizes, `tools/wasm_funcs.py`). The sample
+engine, from its start to its title screen and about 110 frames in Chrome:
+
+| | functions | wasm code |
+|---|---|---|
+| in the module | 35,786 | 53.0 MB |
+| ran at least once | 3,328 (9.3%) | 7.4 MB (14%) |
+| 99% of all calls | 861 | 2.3 MB |
+
+The largest functions that ran are 230 KB and 223 KB; one of 162 KB was called 47,852 times. Only one screen ran, with no
+input (the harness has no touch yet), so a whole game reaches more. One frame of that run took 18 s; none did in the same
+run without counters, so the counters are the likely cause; not looked into.
+
+**Data in code:** assembly keeps tables among its code. The lifter took a point inside OpenSSL's P-256 table
+(`ecp_nistz256_precomputed`, 151 KB) for a function, and made 2.5 MB of wasm of it, the module's largest function. `rebias`
+now reads the library's symbols: a lifted function whose entry is inside a data object (`STT_OBJECT`) of an executable section
+becomes a trap. The engine's module, with counters added, went from 91.1 to 89.7 MB.
+
 **Not done:** unloading.
 
 ### Toward a translation layer in WjASM

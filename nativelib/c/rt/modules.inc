@@ -21,6 +21,40 @@ static thread_local int modules_here;
 // ECV_TABLE_SLOTS: the program's table leaves the indices below it free (-sTABLE_BASE) for the modules. Without, they go at
 // its end, which is only right if nothing else adds functions to it.
 
+// A module built with ECV_COVERAGE=1 (tools/rebias) counts each function's calls in <prefix>_ecv_cov. Every 10 s, the
+// functions called so far go to stderr: lines "ecv-coverage NAME DUMP OFFSET:CALLS ...", offsets from the library's start.
+struct Coverage {
+  const char *name;
+  const uint64_t *calls, *vmas;
+  uint64_t link;
+};
+static Coverage coverages[256];
+static std::atomic<int> coverage_count{0};
+static std::atomic<int64_t> coverage_last{0};
+
+static void coverage_print() {
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  int64_t last = coverage_last.load(), now = ts.tv_sec;
+  if ((now >= last && now - last < 10) || !coverage_last.compare_exchange_strong(last, now)) return;  // (a snapshot's clock: earlier)
+  static std::atomic<int> dumps{0};
+  const int dump = ++dumps;
+  // Short lines: a host may cut long ones (a browser console's).
+  for (int k = 0; k < coverage_count.load(); k++) {
+    const Coverage &c = coverages[k];
+    const std::string head = std::string("ecv-coverage ") + c.name + " " + std::to_string(dump);
+    std::string line = head;
+    char item[48];
+    for (size_t i = 0; c.vmas[i]; i++) {
+      if (!c.calls[i]) continue;
+      snprintf(item, sizeof item, " %llx:%llu", (unsigned long long) (c.vmas[i] - c.link), (unsigned long long) c.calls[i]);
+      line += item;
+      if (line.size() > 250) fprintf(stderr, "%s\n", line.c_str()), line = head;
+    }
+    if (line.size() > head.size()) fprintf(stderr, "%s\n", line.c_str());
+  }
+}
+
 static void attach_modules() {
   for (const int n = module_count; modules_here < n; modules_here++) {
     const Module &m = modules[modules_here];
@@ -29,6 +63,8 @@ static void attach_modules() {
 }
 static inline void need_modules() {
   if (__builtin_expect(modules_here != module_count.load(std::memory_order_acquire), 0)) attach_modules();
+  static thread_local unsigned calls;
+  if (__builtin_expect(coverage_count.load(std::memory_order_relaxed) != 0, 0) && !(++calls & 65535)) coverage_print();
 }
 
 // At each call from the host: memory that comes from a snapshot says this thread has the modules, its new JS context not.
@@ -102,6 +138,13 @@ const ecv_desc *ecv_module_load(const uint8_t *bytes, size_t size, const char *n
   d->block_vmas = (const uint64_t *const *) at("ecv_block_address_vmas_array");
   d->block_sizes = (const uint64_t *) at("ecv_block_address_size_array");
   d->block_fn_vmas = (const uint64_t *) at("ecv_block_address_fn_vma_array");
+  if (auto *calls = (const uint64_t *) ecv_module_symbol(m.table, m.mem, (std::string(prefix) + "_ecv_cov").c_str())) {
+    const int k = coverage_count;
+    if (k < 256) {
+      coverages[k] = {d->name, calls, d->fun_vmas, *d->link};
+      coverage_count.store(k + 1);
+    }
+  }
   modules_here = n + 1;
   module_count.store(n + 1, std::memory_order_release);
   return d;

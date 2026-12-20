@@ -9,6 +9,7 @@ LD=$(dirname "$(dirname "$(command -v emcc)")")/bin/wasm-ld
 N=$(cd "$(dirname "$0")" && pwd)
 p=$1 out=$2 x=() o=(); shift 2
 for s in base elf elf_size link ecv_fun_vmas ecv_fun_ptrs ecv_block_address_{array_size,ptrs_array,vmas_array,size_array,fn_vma_array}; do x+=("--export=${p}_$s"); done
+x+=("--export-if-defined=${p}_ecv_cov")  # (tools/rebias with ECV_COVERAGE=1)
 make_object() { [[ $2 -nt $1 ]] || emcc -pthread "${OPT:--O2}" -fPIC -Wno-override-module -c "$1" -o "$2"; }
 export -f make_object; export OPT
 for bc; do o+=("$out.${#o[@]}.o"); done
