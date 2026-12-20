@@ -40,15 +40,13 @@ static std::vector<std::string> needs(const ecv_desc *d) {
   return names;
 }
 
-static Opened *open_library(const std::string &path) {
-  std::lock_guard<std::recursive_mutex> g(open_lock);
-  for (Opened *o : opened)
-    if (o->path == path) return o;
-  const int fd = open((path + ".wasm").c_str(), O_RDONLY | O_CLOEXEC);
+// A whole file; nullptr: it cannot be opened.
+static uint8_t *read_file(const std::string &path, size_t &size) {
+  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return nullptr;
   struct stat s;
   uint8_t *bytes = nullptr;
-  if (!fstat(fd, &s) && (bytes = (uint8_t *) malloc(s.st_size))) {
+  if (!fstat(fd, &s) && (bytes = (uint8_t *) malloc(s.st_size + 1))) {
     for (off_t at = 0; at < s.st_size;) {
       const ssize_t n = read(fd, bytes + at, s.st_size - at);
       if (n <= 0) {
@@ -59,9 +57,55 @@ static Opened *open_library(const std::string &path) {
     }
   }
   close(fd);
-  if (!bytes) die("%s.wasm: cannot be read", path.c_str());
+  if (!bytes) die("%s: cannot be read", path.c_str());
+  size = s.st_size;
+  return bytes;
+}
+
+// stamp.py's so_hash.
+static uint64_t so_hash(const uint8_t *p, size_t size) {
+  const size_t padded = (size + 7) & ~(size_t) 7;
+  uint64_t h = padded ^ 0x6a09e667f3bcc908ull;
+  for (size_t i = 0; i < padded; i += 8) {
+    uint64_t w = 0;
+    memcpy(&w, p + i, std::min<size_t>(8, size - i));
+    h = (h ^ w) * 0x9e3779b97f4a7c15ull;
+    h ^= h >> 29;
+  }
+  return h;
+}
+
+// The module's "ecv.so" section (stamp.py): the size and so_hash of the .so it was made from. 0: none.
+static const uint8_t *stamp_of(const uint8_t *bytes, size_t size) {
+  for (const uint8_t *p = bytes + 8, *end = bytes + size; p < end;) {
+    const uint8_t id = *p++;
+    const uint32_t len = uleb(p);
+    if (len > (size_t) (end - p)) break;
+    if (id == 0 && len == 7 + 16 && !memcmp(p, "\6ecv.so", 7)) return p + 7;
+    p += len;
+  }
+  return nullptr;
+}
+
+static Opened *open_library(const std::string &path) {
+  std::lock_guard<std::recursive_mutex> g(open_lock);
+  for (Opened *o : opened)
+    if (o->path == path) return o;
+  size_t size, so_size;
+  uint8_t *bytes = read_file(path + ".wasm", size);
+  if (!bytes) return nullptr;
+  // The library itself: the module must have been made from it.
+  const uint8_t *st = stamp_of(bytes, size);
+  if (!st) die("%s.wasm: not stamped with the library it was made from (nativelib/c/stamp.py)", path.c_str());
+  uint64_t want[2];
+  memcpy(want, st, sizeof want);
+  uint8_t *so = read_file(path, so_size);
+  if (!so) die("%s.wasm: %s is not there", path.c_str(), path.c_str());
+  const uint64_t got = so_hash(so, so_size);
+  free(so);
+  if (so_size != want[0] || got != want[1]) die("%s.wasm: made from another %s: translate it again", path.c_str(), path.c_str());
   const size_t slash = path.rfind('/');
-  const ecv_desc *d = ecv_module_load(bytes, s.st_size, path.c_str() + (slash == std::string::npos ? 0 : slash + 1));
+  const ecv_desc *d = ecv_module_load(bytes, size, path.c_str() + (slash == std::string::npos ? 0 : slash + 1));
   for (const std::string &n : needs(d))
     if (n.find('/') == std::string::npos) open_library(path.substr(0, slash == std::string::npos ? 0 : slash + 1) + n);  // else the system's
   auto *o = new Opened{path, ecv_load(d)};

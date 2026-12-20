@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Option C: a lifted library (lift.sh's PREFIX.lib.bc) as a WebAssembly module that rt/modules.inc loads while the program runs.
 #   module.sh PREFIX OUT.wasm BITCODE...    (a large library in the parts split.cpp made; -O2, OPT: another level; JOBS: 3)
+# SO: the .so it was translated from, recorded in the module (stamp.py): the loader refuses it beside another one.
 # What it may import is rt/exports.txt: the program exports those, whatever the libraries.
 set -euo pipefail
 command -v emcc > /dev/null || source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
@@ -19,3 +20,4 @@ const own = ['memory', '__indirect_function_table', '__memory_base', '__table_ba
 const bad = WebAssembly.Module.imports(new WebAssembly.Module(fs.readFileSync(file))).map((i) => i.name).filter((n) => !own.includes(n) && !given.has(n));
 if (bad.length) { console.error(`${file}: needs ${bad.join(', ')}: not in rt/exports.txt`); process.exit(1); }
 JS
+[[ -z ${SO:-} ]] || python3 "$N/stamp.py" "$out" "$SO"

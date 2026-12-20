@@ -54,6 +54,8 @@ every app, `out/nl-loader`; see "Libraries loaded while the program runs" in `do
 - 9.4, 9.7 and 9.6 ms a frame on average (three runs, as above), against 11.8, 11.4 and 10.9 ms linked into `java.wasm`. Likely
   because Asyncify no longer rewrites the engine's code; not measured apart.
 - No long frame 60 s after the start; the longest after the first 60 is under 200 ms. The collections logged meanwhile are short ones, 8 to 15 ms.
+- From the translation cache (all four libraries at the same link address, each module stamped with its `.so`): 131 right, 19
+  black, none wrong. The APK's first translation took 2,145 s, the second 1 s.
 - 1.3 GB of memory, 0.1 more: each module's bytes stay, for threads that come to it later.
 - The engine's module is 91 MB, from a 27 MB library, and takes 12 minutes to build.
 

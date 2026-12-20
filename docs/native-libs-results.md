@@ -717,7 +717,25 @@ WebAssembly module, `OUT/lib/lib<name>.so.wasm` beside the app's own `lib<name>.
 **Known flaw:** HotSpot prints a warning about the stack guard at the first library: its check does not read 64-bit ELF files here.
 It has no effect.
 
-**Not done:** a check that a module was made from the `.so` beside it; unloading.
+**A cache of translations:** every library is translated at the same link address, so its module depends only on its own
+bytes. `translate_app.py` keeps each module in `build/nativelib/c/module-cache` (or `NATIVELIB_CACHE`). The key is the
+library's content, its entry point and a hash of everything that translates it: the lifter, its semantics, `rebias`,
+`split`, the scripts, `rt/exports.txt`, the interpreter, the conformance tests, `emcc`'s version and the optimisation level.
+A library seen before, in this app or another, is copied, not translated. A module kept without the conformance test
+counts only for builds that skip it too, and the next verified build replaces it.
+
+**Which `.so` a module was made from:** `module.sh` (with `SO=`, as `translate_app.py` passes it) appends a section
+`ecv.so` to the module: the library's size and a 64-bit hash of its bytes (`stamp.py`). The loader computes the same of
+the `lib<name>.so` beside the module, and stops with a message if it is another one, or if the module has no such section.
+This reads the library once at each load: 36 ms for the 27 MB engine (in wasm, under Node).
+
+Checked: the sample engine's four libraries translated from its APK took 2,145 s (two compilers at once, `-O3`); the
+same command again took 1 s, every module byte for byte the same. From those modules, all four at the same link address,
+the engine draws in Chrome with no wrong frame (131 right, 19 black at start), from a snapshot taken with them loaded.
+`test/jni.sh` passes with the check on, and a module beside a changed `.so` is refused:
+`libjnitest.so.wasm: made from another …/libjnitest.so: translate it again`.
+
+**Not done:** unloading.
 
 ### Toward a translation layer in WjASM
 

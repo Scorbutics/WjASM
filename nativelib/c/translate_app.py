@@ -26,7 +26,10 @@ OUT/report.json and the printed summary say what was translated, refused and why
 
 --modules: nothing to link. Each library becomes a WebAssembly module (module.sh) that a java.wasm built once for every app
 (nativelib/jvm/link.sh loader) loads at System.loadLibrary: OUT/lib/<library> and <library>.wasm, the folder to have on
-java.library.path. No glue and no bridges are generated.
+java.library.path. No glue and no bridges are generated. Every library is translated at the same link address, so its
+module depends on its own bytes only: modules are kept in a cache (NATIVELIB_CACHE, default build/nativelib/c/module-cache)
+by the library's content, its entry and what translates it (translator_id()). A library met again, in this app or another,
+is not translated again. Each module records which .so it was made from (stamp.py); the loader checks it.
 """
 import concurrent.futures
 import glob
@@ -49,12 +52,17 @@ sys.path.insert(0, os.path.join(HERE, "rt"))
 import dex  # noqa: E402
 import eh  # noqa: E402
 import gen_bridges  # noqa: E402
+import stamp  # noqa: E402
 
 LINK0, LINK_STEP = 0x7E5700000000, 0x10000000  # each library gets 256 MB of link space
 PART_BYTES = 15 << 20  # a module above this size is compiled in parts (tools/split.cpp)
 SYSTEM_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so"}  # answered by the runtime's thunks
 JNI_INC = os.environ.get("JNI_INC", os.path.join(ROOT, "build/wasm/images/static-jdk/include"))
 REMILL_INC = os.path.join(ROOT, "build/nativelib/c/elfconv/backend/remill/include")
+CACHE = os.environ.get("NATIVELIB_CACHE", os.path.join(ROOT, "build/nativelib/c/module-cache"))
+# What a cached translation keeps of a library's report.
+CACHED = ("prefix", "link", "entry", "translate_s", "undecoded", "unreachable", "interpreted", "stack_switches",
+          "conformance_known", "conformance_differ", "module_size", "compile_s")
 
 
 def run(cmd, **kw):
@@ -212,6 +220,50 @@ def lifter_id():
     return h.hexdigest()[:16]
 
 
+def translator_id():
+    """What a library's module depends on besides the library: every tool and script that translates it, the compiler
+    and its options, the runtime's exports and its interpreter (which instructions it reports as interpreted). Not this
+    file: a change to how it translates (lift.sh's arguments, the parts, the cached fields) must change the version here."""
+    h = hashlib.sha256(b"module cache 1\n" + lifter_id().encode())
+    for f in ("build/nativelib/c/tools/rebias", "build/nativelib/c/tools/split", "build/nativelib/c/tools/interp_check",
+              "nativelib/c/tools/split.cpp", "nativelib/c/lift.sh", "nativelib/c/module.sh", "nativelib/c/stamp.py",
+              "nativelib/c/rebase.py", "nativelib/c/funcs.py", "nativelib/c/eh.py", "nativelib/c/stack.py",
+              "nativelib/c/rt/exports.txt", "nativelib/c/rt/interp_check.cpp"):
+        with open(os.path.join(ROOT, f), "rb") as fh:
+            h.update(f.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+    h.update(run(["emcc", "--version"]).encode())
+    h.update(("%s %x %d" % (os.environ.get("OPT", "-O3"), LINK0, PART_BYTES)).encode())
+    return h.hexdigest()[:16]
+
+
+def cache_key(tid, path, prefix, entry):
+    with open(path, "rb") as f:
+        lib = hashlib.sha256(f.read()).hexdigest()
+    return hashlib.sha256(("%s %s %s %s" % (tid, lib, prefix, entry)).encode()).hexdigest()[:32]
+
+
+def cache_store(key, wasm, r):
+    """Puts a module and what its report says of it in the cache, whole or not at all."""
+    os.makedirs(CACHE, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=key + ".", dir=CACHE)
+    os.chmod(tmp, 0o755)
+    shutil.copyfile(wasm, os.path.join(tmp, "module.wasm"))
+    with open(os.path.join(tmp, "report.json"), "w") as f:
+        json.dump({k: r[k] for k in CACHED if k in r}, f, indent=1)
+    dest = os.path.join(CACHE, key)
+    if os.path.exists(dest) and "conformance_differ" in r:  # one kept without the conformance test: this one replaces it
+        old = tempfile.mkdtemp(prefix=key + ".old.", dir=CACHE)
+        try:
+            os.rename(dest, os.path.join(old, "x"))
+        except OSError:
+            pass
+        shutil.rmtree(old)
+    try:
+        os.rename(tmp, dest)
+    except OSError:  # another build stored it first
+        shutil.rmtree(tmp)
+
+
 def same_result(x, y):
     """'same', 'known' (only which NaN it is differs) or 'differs'."""
     if x == y:
@@ -300,8 +352,9 @@ def finish(report, out, apk, natives, libs, t0, unbridgeable, as_modules):
                                                                    len(libs), report["seconds"]))
     for r in report["libraries"]:
         if r["status"] == "translated":
-            print("  translated %-34s %s, entry %s, %d Java_* bound, %d imports" % (
-                r["library"], r["link"], r["entry"], r["java_exports_bound"], r["imports"]))
+            print("  translated %-34s %s, entry %s, %d Java_* bound, %d imports%s" % (
+                r["library"], r["link"], r["entry"], r["java_exports_bound"], r["imports"],
+                " (cached)" if r.get("cached") else ""))
             if r["stack_switches"]:
                 print("             may change stacks at +%s, which needs JSPI in the browser" %
                       ", +".join(r["stack_switches"]))
@@ -401,9 +454,34 @@ def main():
 
     ok = refuse_dependents()
 
-    # Translate, each library at its own link address.
+    # Modules: a library already translated, in the cache. One kept without the conformance test is no hit if it must run.
+    tid, hits = translator_id() if as_modules else None, {}
+    for lib, path, entry, r in ok if as_modules else ():
+        r["cache_key"] = key = cache_key(tid, path, c_ident(lib), entry)
+        rec = os.path.join(CACHE, key)
+        if os.path.exists(os.path.join(rec, "module.wasm")):
+            with open(os.path.join(rec, "report.json")) as f:
+                kept = json.load(f)
+            if no_verify or "conformance_differ" in kept:
+                hits[lib] = rec
+                r.update(kept, cached=True)
+    report["translator"] = tid
+
+    def refuse_differing(r):
+        bad = r.get("conformance_differ", [])
+        if bad and not allow_missing:
+            refuse(r, "%d instructions translate differently from arm64: %s" % (
+                len(bad), ", ".join(d["insn"] for d in bad[:6])))
+
+    # Translate, each library at its own link address (modules: all at the same one).
     for i, (lib, path, entry, r) in enumerate(ok):
-        prefix, link = c_ident(lib), LINK0 + i * LINK_STEP
+        if lib in hits:
+            if r["undecoded"] and not allow_missing:
+                refuse(r, "%d instructions the lifter cannot translate: %s" % (
+                    len(r["undecoded"]), ", ".join(sorted(set(m.split()[0] for m in r["undecoded"].values()))[:8])))
+            refuse_differing(r)
+            continue
+        prefix, link = c_ident(lib), LINK0 + (0 if as_modules else i * LINK_STEP)
         r.update(prefix=prefix, link=hex(link), entry=entry)
         t = time.time()
         run([os.path.join(HERE, "lift.sh"), path, prefix, hex(link), entry], env=dict(os.environ, W=work))
@@ -424,19 +502,16 @@ def main():
 
     # The conformance test over every translated library: each distinct data-processing instruction,
     # run as real arm64 code (unkernel) and translated, every register compared.
-    if not no_verify and any(r["status"] == "translated" for *_, r in ok):
+    fresh = [r for lib, *_, r in ok if r["status"] == "translated" and lib not in hits]
+    if not no_verify and fresh:
         t = time.time()
-        found = conformance(out, [os.path.join(work, r["prefix"] + ".so") for *_, r in ok
-                                  if r["status"] == "translated"])
+        found = conformance(out, [os.path.join(work, r["prefix"] + ".so") for r in fresh])
         report["conformance"] = {"tests": found["tests"], "run": found["run"], "seconds": round(time.time() - t, 1)}
-        for *_, r in ok:
+        for r in fresh:
             diffs = found["by_lib"].get(r["prefix"] + ".so", [])
             r["conformance_known"] = [d for d in diffs if d["known"]]
-            bad = [d for d in diffs if not d["known"]]
-            r["conformance_differ"] = bad
-            if bad and not allow_missing:
-                refuse(r, "%d instructions translate differently from arm64: %s" % (
-                    len(bad), ", ".join(d["insn"] for d in bad[:6])))
+            r["conformance_differ"] = [d for d in diffs if not d["known"]]
+            refuse_differing(r)
     ok = refuse_dependents()
 
     # Compile what passed.
@@ -447,6 +522,10 @@ def main():
         shutil.rmtree(lib_out, ignore_errors=True)
         os.makedirs(lib_out)
     for lib, path, entry, r in ok:
+        if lib in hits:
+            shutil.copy(path, os.path.join(lib_out, lib))
+            shutil.copyfile(os.path.join(hits[lib], "module.wasm"), os.path.join(lib_out, lib + ".wasm"))
+            continue
         bc, prefix = os.path.join(work, r["prefix"] + ".lib.bc"), r["prefix"]
         parts = -(-os.path.getsize(bc) // PART_BYTES)
         for old in glob.glob(os.path.join(work, prefix + ".part.*.bc")):
@@ -461,8 +540,12 @@ def main():
         if as_modules:
             pieces = [bc] if parts == 1 else [os.path.join(work, "%s.part.%d.bc" % (prefix, i)) for i in range(parts)]
             built = os.path.join(obj, prefix + ".wasm")
-            run([os.path.join(HERE, "module.sh"), prefix, built] + pieces, env=dict(os.environ, OPT=os.environ.get("OPT", "-O3")))
+            t = time.time()
+            run([os.path.join(HERE, "module.sh"), prefix, built] + pieces,
+                env=dict(os.environ, OPT=os.environ.get("OPT", "-O3"), SO=path))
+            r["compile_s"] = round(time.time() - t, 1)
             r["module_size"] = os.path.getsize(built)
+            cache_store(r["cache_key"], built, r)
             shutil.copy(path, os.path.join(lib_out, lib))
             os.replace(built, os.path.join(lib_out, lib + ".wasm"))
             continue
