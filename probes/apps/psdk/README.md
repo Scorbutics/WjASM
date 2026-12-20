@@ -40,12 +40,22 @@ of a Compose screen, at 720x400. The first 10 to 15 live frames are black, while
   class that never reuses a bitmap still in use (in motu since `8892bbd`): 0 of 386. The figures here are with it.
 - **Memory:** flat at 1.2 GB over 15,000 frames without a rate limit. After the renderer's `shutdown` it fills up: motu does
   not remove the views then, so the engine is not told and goes on drawing.
-- **Time per frame** (`surface.sh speed`, no limit of 60 a second, 5,400 frames): 12.5 ms on average and 12.1 ms for the
-  median block of 60, so 60 frames a second fit, with little to spare for a game's own work. One run, with some load left
-  from other work; two more ran beside another project's build (15.9 and 17.0 ms) and do not count.
+- **Time per frame** (`surface.sh speed`, no limit of 60 a second, 5,400 frames, three runs on a quiet machine): 11.8, 11.4 and
+  10.9 ms on average, so 60 frames a second fit, with about 5 ms to spare for a game's own work. That is with WjASM at
+  `67c6c45` (its JIT calling compiled code directly); one run on the build before gave 12.5 ms.
 - **The stalls of 2 s every 4.3 s are gone** with hwui's wait in 64 bits (before: 16.6 and 17.3 ms on average, 9 to 10 ms in
-  between; see "Drawing on an app's `SurfaceView`" in `docs/native-libs-results.md`). The longest frame in that run: 0.6 s, once,
-  not explained; the next was 96 ms.
+  between; see "Drawing on an app's `SurfaceView`" in `docs/native-libs-results.md`). Each run still has one frame of 0.55 to
+  0.6 s, about 60 s after the page started in all three: a timer of 60 s somewhere, not found yet. The next longest is under 90 ms.
+
+**With its libraries as modules** (`translate_app.py --modules`; `LIBS=DIR/lib surface.sh …`, on the `java.wasm` that is the same for
+every app, `out/nl-loader`; see "Libraries loaded while the program runs" in `docs/native-libs-results.md`):
+
+- 132 of 150 live frames right, the first 18 black, none wrong.
+- 9.4, 9.7 and 9.6 ms a frame on average (three runs, as above), against 11.8, 11.4 and 10.9 ms linked into `java.wasm`. Likely
+  because Asyncify no longer rewrites the engine's code; not measured apart.
+- No long frame 60 s after the start; the longest after the first 60 is under 200 ms. The collections logged meanwhile are short ones, 8 to 15 ms.
+- 1.3 GB of memory, 0.1 more: each module's bytes stay, for threads that come to it later.
+- The engine's module is 91 MB, from a 27 MB library, and takes 12 minutes to build.
 
 **Not tested:** sound (the layer has no OpenSL ES), touch, a real game, the app's own screens.
 

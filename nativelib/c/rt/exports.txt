@@ -1,0 +1,6 @@
+__stack_pointer
+__remill_function_call __remill_jump __remill_error __remill_missing_block
+__ecv_warning _ecv_get_indirectbr_block_address ecv_guard ecv_resume ecv_same_stack
+memcpy memmove memset
+fabs fabsf sqrt sqrtf fma fmaf floor floorf ceil ceilf trunc truncf round roundf rint rintf nearbyint nearbyintf
+fmin fminf fmax fmaxf

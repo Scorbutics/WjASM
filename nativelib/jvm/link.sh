@@ -5,14 +5,17 @@
 #   nativelib/jvm/link.sh control   the same relink without it (the size and speed baseline)
 #   nativelib/jvm/link.sh c         the shipped arm64 .so translated (option C, nativelib/c)
 #   nativelib/jvm/link.sh app DIR [obj...]   an app's libraries as nativelib/c/translate_app.py left them in DIR
+#   nativelib/jvm/link.sh loader [obj...]    for any app: its translated libraries are loaded while it runs (nativelib/c/rt/jvm.inc)
 # Then a site: out/nl-<variant> (java.js, java.wasm, and build/wasm's jdk.bundle.gz from out/snap-q).
 set -euo pipefail
 S="$(cd "$(dirname "$0")/../.." && pwd)"
 V="$1"; OUT="$S/build/nativelib/jvm-$V"; SRC="$S/build/nativelib/gpath-src"
-L="$S/build/wasm/support/static-native/launcher"
+# INPUTS: a copy of what is linked (build/wasm, build/jit, jit, snap, deps at the same relative paths), to leave the checkout's alone.
+I="${INPUTS:-$S}"
+L="$I/build/wasm/support/static-native/launcher"
 source "$HOME/emsdk/emsdk_env.sh" >/dev/null 2>&1
 mkdir -p "$OUT"
-INC="-I$S/build/wasm/images/static-jdk/include -I$S/build/wasm/images/static-jdk/include/linux"
+INC="-I$I/build/wasm/images/static-jdk/include -I$I/build/wasm/images/static-jdk/include/linux"
 EXTRA=(); LINK_EXTRA=()
 if [[ "$V" == gpath ]]; then
   GP="-pthread -O2 -std=c++17 -fno-exceptions -fno-rtti -ffast-math -ffp-contract=fast -fvisibility=hidden \
@@ -41,9 +44,20 @@ if [[ "$V" == c ]]; then
   emcc -pthread -O2 $INC -I"$CR" -c -o "$OUT/gpath_c_onload.o" "$S/nativelib/c/jvm/gpath_c_onload.c"
   EXTRA=("$OUT/gpath-lib.o" "$OUT/ecv_rt.o" "$OUT/gpath_c_onload.o")
 fi
+if [[ "$V" == loader ]]; then
+  shift; CR="$S/nativelib/c/rt"; SLOTS=${SLOTS:-262144}  # functions all the modules may have
+  em++ -pthread -O2 -std=c++20 -mexception-handling $INC -I"$I/deps/libffi-wasm/include" -I"$CR" -I"$S/build/nativelib/c/elfconv/backend/remill/include" \
+    -DECV_GLES -DECV_MODULES -DECV_JVM -DECV_TABLE_SLOTS=$SLOTS -Wno-deprecated-declarations -c -o "$OUT/ecv_rt.o" "$CR/ecv_rt.cpp"
+  # ecv_rt.o has the first word on dlopen, dlsym and ffi_call: the program's own get other names.
+  emcc -pthread -O2 -I"$I/deps/libffi-wasm/include" -D__wrap_ffi_call=ecv_next_ffi_call -c -o "$OUT/snap_ffi.o" "$I/browser-jvm/port/shim/snap_ffi.c"
+  EXTRA=("$OUT/ecv_rt.o" "$@")
+  LINK_EXTRA=(-sTABLE_BASE=$SLOTS -sPRINTF_LONG_DOUBLE=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES2=1)
+  for a in $(< "$CR/exports.txt"); do LINK_EXTRA+=("-Wl,--export=$a"); done
+  for js in fibers sockets modules; do LINK_EXTRA+=(--js-library "$CR/$js.js"); done
+fi
 # The original link line, its paths moved to this checkout.
 OLD=/mnt/dev/motu-wasm-jvm/spikes/wasm-jvm
-read -r -a CMD < <(sed "s|$OLD|$S|g" "$L/BUILD_LAUNCHER_java_run_ld.cmdline")
+read -r -a CMD < <(sed "s|$OLD|$S|g; s|$S/|$I/|g" "$L/BUILD_LAUNCHER_java_run_ld.cmdline")
 LIBS=(); SHIMS=()
 for a in "${CMD[@]}"; do
   [[ "$a" == */static/*.a ]] && LIBS+=("$a")
@@ -51,12 +65,14 @@ for a in "${CMD[@]}"; do
 done
 # The dlsym table over every library and shim, plus graphics-path's onload object.
 python3 "$S/browser-jvm/port/gen_dlfcn.py" "$OUT/static_dlfcn.c" "${LIBS[@]}" "${SHIMS[@]}" "${EXTRA[@]}"
-emcc -pthread -O2 -c -o "$OUT/static_dlfcn.o" "$OUT/static_dlfcn.c"
+NEXT=(); [[ "$V" != loader ]] || NEXT=(-Ddlopen=ecv_next_dlopen -Ddlsym=ecv_next_dlsym -Ddlclose=ecv_next_dlclose)
+emcc -pthread -O2 "${NEXT[@]}" -c -o "$OUT/static_dlfcn.o" "$OUT/static_dlfcn.c"
 NEW=()
 for ((i = 0; i < ${#CMD[@]}; i++)); do
   a="${CMD[$i]}"
   if [[ "$a" == -o ]]; then NEW+=(-o "$OUT/java"); i=$((i + 1)); continue; fi
   if [[ "$a" == */emscripten/static_dlfcn.o ]]; then NEW+=("$OUT/static_dlfcn.o" "${EXTRA[@]}"); continue; fi
+  if [[ "$V" == loader && "$a" == */shim/snap_ffi.o ]]; then a="$OUT/snap_ffi.o"; fi
   NEW+=("$a")
 done
 T0=$(date +%s)

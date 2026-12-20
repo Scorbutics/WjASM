@@ -4,11 +4,15 @@
 #   surface.sh snapshot   the renderer, warm, with the library loaded
 #   surface.sh chrome [COUNT]   the engine drawing: OpenGL ES, so only in Chrome. The first seconds are black: it starts Ruby
 #   surface.sh speed [FRAMES]   what a frame costs the engine: no limit of 60 a second; on a quiet machine
-# After engine-jvm.sh's two build steps (out/nl-app-app-psdk).
+# After engine-jvm.sh's two build steps (out/nl-app-app-psdk). LIBS: a folder of modules (translate_app.py --modules), loaded by
+# the java.wasm that is the same for every app (out/nl-loader), in a work folder of its own.
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd); S=$(cd "$A/../../.." && pwd); T=$S/build/nativelib/c/psdk-surface
-SITE=$S/out/nl-app-app-psdk; LITERGSS=${LITERGSS:-1.17.12}
+SITE=$S/out/nl-app-app-psdk
+if [[ -n ${LIBS:-} ]]; then T=$T-modules SITE=$S/out/nl-loader EXTRA_PROPS="-Djava.library.path=$(cd "$LIBS" && pwd) ${EXTRA_PROPS:-}"; fi
+LITERGSS=${LITERGSS:-1.17.12}
 JARS=("$T/probe.jar" "$T/rubyvm.jar" "$T/host.jar")
+EXTRA_PROPS="-Xlog:gc:stderr ${EXTRA_PROPS:-}"  # in the snapshot, so in what is restored from it
 . "$S/nativelib/c/test/surface/lib.sh"
 case ${1:-} in
   classes)

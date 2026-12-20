@@ -1255,6 +1255,9 @@ static void *start_thread(void *p) {
   Start s = *(Start *) p;
   delete (Start *) p;
   new_thread((size_t) std::min<uint64_t>(s.stack_size, 64 << 20));
+#ifdef ECV_JVM
+  snap_js_ffi_depth++;  // until the thread ends
+#endif
   return (void *) (uintptr_t) guest_call(s.fn, s.arg);
 }
 static int g_create(uint64_t *out, const GuestAttr *attr, uint64_t fn, uint64_t arg) {

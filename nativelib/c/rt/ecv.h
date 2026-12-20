@@ -37,6 +37,9 @@ typedef struct ecv_desc {
 
 typedef struct ecv_lib ecv_lib;
 
+// Built with -DECV_MODULES: a library that is a module of its own (module.sh), from its bytes, which must stay. For ecv_load.
+const ecv_desc *ecv_module_load(const uint8_t *bytes, size_t size, const char *name);
+
 // Maps the image, applies relocations (imports bound to runtime thunks), runs DT_INIT_ARRAY.
 ecv_lib *ecv_load(const ecv_desc *d);
 // Address of a defined dynamic symbol (a guest address == a host address), 0 if absent.
@@ -45,6 +48,9 @@ uint64_t ecv_sym(ecv_lib *l, const char *name);
 // and V0's low 64 bits in *v0 if not NULL. Re-entrant (a guest -> host -> guest call nests).
 uint64_t ecv_call(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx, const uint64_t *v, int nv,
                   uint64_t *v0);
+// The same, with the arguments that found no register left: 8 bytes each, in order.
+uint64_t ecv_call_stack(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx, const uint64_t *v, int nv,
+                        const uint64_t *stack, int ns, uint64_t *v0);
 
 // JNI: the guest-layout JNIEnv / JavaVM (8-byte function table entries) for a host one.
 uint64_t ecv_guest_env(JNIEnv *env);

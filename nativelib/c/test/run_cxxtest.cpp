@@ -3,19 +3,36 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
+#ifdef MODULES  // the folder with the libraries as modules of their own
+static const ecv_desc *module_desc(const char *prefix) {
+  FILE *f = fopen((std::string(MODULES "/") + prefix + ".wasm").c_str(), "rb");
+  if (!f) perror(prefix), exit(1);
+  fseek(f, 0, SEEK_END);
+  auto *bytes = new std::vector<uint8_t>(ftell(f));
+  rewind(f);
+  if (fread(bytes->data(), 1, bytes->size(), f) != bytes->size()) perror(prefix), exit(1);
+  fclose(f);
+  return ecv_module_load(bytes->data(), bytes->size(), prefix);
+}
+#define DESC(p) module_desc(#p)
+#else
 extern "C" {
 ECV_DESC(cxx);
 ECV_DESC(cxxtest);
 }
+#define DESC(p) &p##_desc
+#endif
 
 // run copied: fibertest.cpp's co_copied, which must stop the program with a message.
 // run bench: ns per call of ehtest.cpp's eh_spin, kind by kind.
 int main(int argc, char **argv) {
-  ecv_load(&cxx_desc);  // before its user
-  ecv_lib *l = ecv_load(&cxxtest_desc);
+  ecv_load(DESC(cxx));  // before its user
+  ecv_lib *l = ecv_load(DESC(cxxtest));
   if (argc > 1 && !strcmp(argv[1], "copied")) {
     printf("co_copied: %d\n", (int) ecv_call(l, ecv_sym(l, "co_copied"), nullptr, 0, nullptr, 0, nullptr));
     return 0;

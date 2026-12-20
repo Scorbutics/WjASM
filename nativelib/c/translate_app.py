@@ -2,7 +2,7 @@
 """Option C's build step: every arm64 library an app ships, translated for java.wasm, with no one picking
 files, symbols or signatures.
 
-    translate_app.py APP.apk OUT [--allow-missing] [--no-verify]
+    translate_app.py APP.apk OUT [--modules] [--allow-missing] [--no-verify]
 
 For each lib/arm64-v8a/*.so in the APK:
   - checks what it needs: its imports against the runtime's (rt/bionic_*.inc) and those of the shipped
@@ -23,6 +23,10 @@ Then generates, from the app's DEX files (dex.py):
   - the RegisterNatives bridge pool: one bridge per native method, by JNI signature;
 and the runtime with that pool. OUT/objects.txt lists the objects to link (nativelib/jvm/link.sh app OUT);
 OUT/report.json and the printed summary say what was translated, refused and why.
+
+--modules: nothing to link. Each library becomes a WebAssembly module (module.sh) that a java.wasm built once for every app
+(nativelib/jvm/link.sh loader) loads at System.loadLibrary: OUT/lib/<library> and <library>.wasm, the folder to have on
+java.library.path. No glue and no bridges are generated.
 """
 import concurrent.futures
 import glob
@@ -287,10 +291,33 @@ def c_ident(lib):
     return "ecv_" + re.sub(r"[^A-Za-z0-9_]", "_", s)
 
 
+def finish(report, out, apk, natives, libs, t0, unbridgeable, as_modules):
+    report["seconds"] = round(time.time() - t0, 1)
+    with open(os.path.join(out, "report.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+    print("%s: %d native methods, %d arm64 libraries (%.1f s)" % (os.path.basename(apk), len(natives),
+                                                                   len(libs), report["seconds"]))
+    for r in report["libraries"]:
+        if r["status"] == "translated":
+            print("  translated %-34s %s, entry %s, %d Java_* bound, %d imports" % (
+                r["library"], r["link"], r["entry"], r["java_exports_bound"], r["imports"]))
+            if r["stack_switches"]:
+                print("             may change stacks at +%s, which needs JSPI in the browser" %
+                      ", +".join(r["stack_switches"]))
+        else:
+            print("  refused    %-34s %s" % (r["library"], "; ".join(r["reasons"])))
+    if unbridgeable:
+        print("  %d native methods without a bridge (signature not supported): see report.json" %
+              len(unbridgeable))
+    print("libraries: %s" % os.path.join(out, "lib") if as_modules else "objects: %s" % os.path.join(out, "objects.txt"))
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     allow_missing = "--allow-missing" in sys.argv
     no_verify = "--no-verify" in sys.argv
+    as_modules = "--modules" in sys.argv
     if len(args) != 2:
         sys.exit(__doc__)
     if not shutil.which("emcc") or not shutil.which("em++"):
@@ -317,7 +344,8 @@ def main():
     ok = []
     info = {os.path.basename(n): elf_info(os.path.join(so_dir, os.path.basename(n))) for n in libs}
     shipped = set(info)
-    gles = report["gles"] = any(uses_gles(os.path.join(so_dir, x), info[x][2]) for x in info)
+    # (A java.wasm for every app always has them.)
+    gles = report["gles"] = as_modules or any(uses_gles(os.path.join(so_dir, x), info[x][2]) for x in info)
     if gles:
         have |= gles_imports()
 
@@ -414,17 +442,30 @@ def main():
     # Compile what passed.
     objects = []
     modules = []
+    lib_out = os.path.join(out, "lib")
+    if as_modules:
+        shutil.rmtree(lib_out, ignore_errors=True)
+        os.makedirs(lib_out)
     for lib, path, entry, r in ok:
         bc, prefix = os.path.join(work, r["prefix"] + ".lib.bc"), r["prefix"]
         parts = -(-os.path.getsize(bc) // PART_BYTES)
         for old in glob.glob(os.path.join(work, prefix + ".part.*.bc")):
             os.remove(old)
-        if parts == 1:
+        if parts == 1 and not as_modules:
             modules.append((bc, os.path.join(obj, prefix + ".o")))
             continue
         # A large library in one piece takes the compiler more memory than most machines have.
-        run([os.path.join(HERE, "jammy.sh"), os.path.join(ROOT, "build/nativelib/c/tools/split"), bc,
-             os.path.join(work, prefix + ".part"), prefix, str(parts)])
+        if parts > 1:
+            run([os.path.join(HERE, "jammy.sh"), os.path.join(ROOT, "build/nativelib/c/tools/split"), bc,
+                 os.path.join(work, prefix + ".part"), prefix, str(parts)])
+        if as_modules:
+            pieces = [bc] if parts == 1 else [os.path.join(work, "%s.part.%d.bc" % (prefix, i)) for i in range(parts)]
+            built = os.path.join(obj, prefix + ".wasm")
+            run([os.path.join(HERE, "module.sh"), prefix, built] + pieces, env=dict(os.environ, OPT=os.environ.get("OPT", "-O3")))
+            r["module_size"] = os.path.getsize(built)
+            shutil.copy(path, os.path.join(lib_out, lib))
+            os.replace(built, os.path.join(lib_out, lib + ".wasm"))
+            continue
         modules += [(os.path.join(work, "%s.part.%d.bc" % (prefix, i)), os.path.join(obj, "%s.%d.o" % (prefix, i)))
                     for i in range(parts)]
 
@@ -434,6 +475,11 @@ def main():
 
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "3"))) as pool:
         objects += pool.map(compile_module, modules)
+
+    if as_modules:
+        for *_, r in ok:
+            r["java_exports_bound"] = len(r["java_exports"])
+        return finish(report, out, apk, natives, libs, t0, {}, True)
 
     # The RegisterNatives pool: one bridge per native method that has a bridgeable signature.
     slots, unbridgeable = {}, {}
@@ -502,25 +548,7 @@ def main():
             f.write("--js-library\n%s\n" % os.path.join(rt_inc, js))
         if gles:
             f.write("-sMIN_WEBGL_VERSION=2\n-sMAX_WEBGL_VERSION=2\n-sFULL_ES2=1\n")
-    report["seconds"] = round(time.time() - t0, 1)
-    with open(os.path.join(out, "report.json"), "w") as f:
-        json.dump(report, f, indent=1)
-
-    print("%s: %d native methods, %d arm64 libraries (%.1f s)" % (os.path.basename(apk), len(natives),
-                                                                   len(libs), report["seconds"]))
-    for r in report["libraries"]:
-        if r["status"] == "translated":
-            print("  translated %-34s %s, entry %s, %d Java_* bound, %d imports" % (
-                r["library"], r["link"], r["entry"], r["java_exports_bound"], r["imports"]))
-            if r["stack_switches"]:
-                print("             may change stacks at +%s, which needs JSPI in the browser" %
-                      ", +".join(r["stack_switches"]))
-        else:
-            print("  refused    %-34s %s" % (r["library"], "; ".join(r["reasons"])))
-    if unbridgeable:
-        print("  %d native methods without a bridge (signature not supported): see report.json" %
-              len(unbridgeable))
-    print("objects: %s" % os.path.join(out, "objects.txt"))
+    finish(report, out, apk, natives, libs, t0, unbridgeable, False)
 
 
 if __name__ == "__main__":

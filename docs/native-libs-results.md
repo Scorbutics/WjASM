@@ -681,6 +681,44 @@ the engine runs inside `java.wasm`, started from Java as the app starts it. Scri
 **Java's `os.name` is `emscripten` in WjASM**, where a phone says `Linux` (and `os.arch` `aarch64`). Code that chooses its
 library by them refuses to start. `test/surface/lib.sh` sets both; WjASM itself does not yet.
 
+### Libraries loaded while the program runs
+
+`java.wasm` no longer has to be linked again for each app. `translate_app.py APP.apk OUT --modules` makes each library a
+WebAssembly module, `OUT/lib/lib<name>.so.wasm` beside the app's own `lib<name>.so`. One `java.wasm`, the same for every app
+(`nativelib/jvm/link.sh loader`), loads them; no glue and no bridges are generated.
+
+- **Loading** (`rt/jvm.inc`): `System.loadLibrary` finds `lib<name>.so` on `java.library.path`, as on any JVM, and calls `dlopen`.
+  The launcher's `dlopen` is ours, so HotSpot is unchanged. It loads the module, after the libraries it needs (`DT_NEEDED`)
+  that lie beside it.
+- **The module** (`module.sh`, `rt/modules.inc`, `rt/modules.js`): position-independent, against `java.wasm`'s memory and function
+  table. Emscripten's `dlopen` is not used. A module may import only what `rt/exports.txt` lists; the build checks it.
+- **Threads:** memory is shared, function tables are not. Every call into a library passes one place, `dispatch`; a thread that has
+  not met a module yet makes its own instance there, with the same indices. Threads that ran before the library was loaded work.
+- **The function table:** `java.wasm` leaves its first 262,144 indices free for modules, so nothing that adds functions at the
+  table's end (the Java JIT) can meet them.
+- **Native methods:** a method's address is the arm64 function's own. All native calls go through `ffi_call`, which has the types
+  of the arguments; ours knows such an address and passes them as AAPCS64 says. Arguments beyond the 8 integer and 8
+  floating-point registers go on the stack, which the generated bridges could not do.
+- **Asyncify** does not see a module's code. So a thread inside a library is not parked for a snapshot: the snapshot waits
+  until it is out. A thread the library started itself is never out while it lives, so a snapshot cannot be taken then.
+
+**Checked:**
+- `test/run.sh modules`: libc++_shared and the C++ test as two modules, the same 112 lines as arm64 (exceptions, `longjmp`,
+  threads, fibers, `thread_local`).
+- `test/jni.sh`: in `java.wasm`, a library that needs another, with native methods of every type, 22 arguments,
+  `RegisterNatives`, calls back into Java, a thread of its own, and six Java threads older than the library. The output is the
+  same as that of the same C on the desktop JDK.
+
+- A whole engine (`probes/apps/psdk/README.md`) from modules: no wrong frame in Chrome, from a snapshot taken with its libraries
+  loaded, and about 15% less time per frame than linked in.
+
+**Cost:** the link takes 5 minutes, once; the result is 37 MB. A module's bytes stay in memory.
+
+**Known flaw:** HotSpot prints a warning about the stack guard at the first library: its check does not read 64-bit ELF files here.
+It has no effect.
+
+**Not done:** a check that a module was made from the `.so` beside it; unloading.
+
 ### Toward a translation layer in WjASM
 
 Where the spike stands: the risky part, translating correctly and running inside `java.wasm` (snapshot
@@ -693,17 +731,12 @@ conformance test, and a static relink with a hand-written shim per library.
 
 **What's missing, in order:**
 
-1. **An automatic build step:** done (phase 1, above), with the conformance test as part of it. Still
-   to add: bridges for natives with more than 8 integer or float arguments (stack arguments).
+1. **An automatic build step:** done (phase 1, above), with the conformance test as part of it.
 2. **The bionic ABI layer and linking between libraries:** libc, libm and linking are done (phase 2,
    above), and the rest of what the engine imports from libc (phase 4). Of the NDK libraries, EGL, GLES and
    `libandroid` have a first version (above); OpenSL ES is not started; see below.
 3. **C++ exceptions and `longjmp`:** done (phase 3, above).
-4. **A loader of its own instead of the relink** (2–3 weeks): one wasm module per app, instantiated
-   against `java.wasm`'s memory and table, instantiated again at the same slots after a restore.
-   Emscripten's `dlopen` can't (threads plus Asyncify). Open risk: a module loaded this way is not
-   Asyncify-instrumented, so a snapshot or park while translated code is on the stack (a JNI callback
-   into Java) must be ruled out or handled.
+4. **A loader of its own instead of the relink:** done (above).
 5. **Instruction coverage as a build gate:** done (above), with unkernel and QEMU as oracles. Whole libraries:
    SQLCipher done (above). Still to add: more of them, and a run on a phone.
 6. **Speed:** keeping `State` fields in locals (most of the 4.7× on float code), and the 250 ns
@@ -935,6 +968,8 @@ These are in the tables above.
   - `rt/sockets.js` (link with `--js-library`): `socketpair`, which Emscripten lacks;
   - `stack.py`, `rt/fibers.inc`, `rt/fibers.js` (link with `--js-library`): changes of stack; `test/stack.sh` tests the first;
   - `rt/gles.inc`: EGL and OpenGL ES 2 over WebGL 2; `test/gl/run.sh` compares it with the host's driver;
+  - `module.sh`, `rt/modules.inc`, `rt/modules.js` (link with `--js-library`), `rt/exports.txt`, `rt/jvm.inc`: libraries loaded
+    while the program runs; `test/jni.sh` and `test/jni/` test them in the JVM;
   - `eh.py`: the places where an exception or `longjmp` can resume a function;
   - `rt/ecv_interp.inc`: the interpreter for what the lifter does not translate; `rt/interp_check.cpp` lists the words
     it does not know either;

@@ -213,11 +213,15 @@ struct Fd {  // a descriptor the guest names: 0, 1 and 2 are its own (bionic_lib
   operator int() const { return n; }
 };
 static int host_fd(int fd);
+#ifdef ECV_JVM
+// No snapshot while a thread is in a module, whose code Asyncify did not see: above 0, the thread does not park (snap.c).
+extern "C" __thread int snap_js_ffi_depth;
+#endif
 static uint64_t find_symbol(const std::string &name);
 static ecv_lib *lib_of(uint64_t addr);
 
 static uint64_t call_guest(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx, const uint64_t *v, int nv,
-                           uint64_t *v0, uint64_t x30);
+                           uint64_t *v0, uint64_t x30, const uint64_t *stack = nullptr, int ns = 0);
 
 // Calls guest code (a callback given to the host) with integer arguments. Its return address is the
 // guest's call of the host function: to the guest's unwinder, that call made this one.
@@ -389,7 +393,11 @@ static jint g_RegisterNatives(JNIEnv *env, jclass c, const uint64_t *m, jint n) 
   for (jint i = 0; i < n; i++) {
     const char *name = (const char *) (uintptr_t) m[3 * i], *sig = (const char *) (uintptr_t) m[3 * i + 1];
     uint64_t fn = m[3 * i + 2];
+#ifdef ECV_JVM
+    void *br = (void *) (uintptr_t) fn;  // __wrap_ffi_call knows it (jvm.inc)
+#else
     void *br = ecv_bridge(lib_of(fn), fn, sig);
+#endif
     if (!br) die("RegisterNatives: no bridge for %s%s (add the signature to gen_bridges.py)", name, sig);
     host[i] = {(char *) name, (char *) sig, br};
   }
@@ -761,6 +769,13 @@ jint ecv_onload(ecv_lib *l, JavaVM *vm) {
   return (jint) ecv_call(l, f, x, 2, nullptr, 0, nullptr);
 }
 
+#ifdef ECV_MODULES
+#include "modules.inc"
+#else
+static inline void need_modules() {}
+static inline void count_modules() {}
+#endif
+
 // ---- calling ----
 
 static EcvFunc find(ecv_lib *l, uint64_t link_addr, bool exact) {
@@ -777,6 +792,7 @@ static void dispatch(uint8_t *arena, State &st, uint64_t addr, ecv_lib *from, bo
     thunks[(addr - THUNK) / 4].second(&st);
     return;
   }
+  need_modules();
   ecv_lib *l = from && addr - from->base < from->span ? from : lib_of(addr);
   if (!l) die("call to 0x%llx: not in a translated library", (unsigned long long) addr);
   EcvFunc f = find(l, addr - l->bias, exact);
@@ -795,7 +811,7 @@ static void dispatch(uint8_t *arena, State &st, uint64_t addr, ecv_lib *from, bo
 }
 
 static uint64_t call_guest(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx, const uint64_t *v, int nv,
-                           uint64_t *v0, uint64_t x30) {
+                           uint64_t *v0, uint64_t x30, const uint64_t *stack, int ns) {
   Thread *t = thread();
   check_host_stack();
   State saved;
@@ -804,7 +820,11 @@ static uint64_t call_guest(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx,
   for (int i = 0; i < nx; i++) ((Reg *) ((uint8_t *) &st.gpr.x0 + 16 * i))->qword = x[i];
   for (int i = 0; i < nv; i++) st.simd.v[i] = v[i];
   st.gpr.x30.qword = x30;
+  const uint64_t below = (8 * ns + 15) & ~15;  // the arguments that have no register
+  st.gpr.sp.qword -= below;
+  if (ns) memcpy((void *) (uintptr_t) st.gpr.sp.qword, stack, 8 * ns);
   dispatch(nullptr, st, addr, l, true);
+  st.gpr.sp.qword += below;
   uint64_t r = st.gpr.x0.qword;
   if (v0) v0[0] = (uint64_t) st.simd.v[0];
   if (saved.gpr.sp.qword != st.gpr.sp.qword) die("guest stack not balanced");
@@ -815,11 +835,22 @@ static uint64_t call_guest(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx,
 // From the host (a native method called by the JVM): the guest's stack ends here for its unwinder, and
 // nothing resumes a frame on the other side.
 uint64_t ecv_call(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx, const uint64_t *v, int nv, uint64_t *v0) {
+  return ecv_call_stack(l, addr, x, nx, v, nv, nullptr, 0, v0);
+}
+uint64_t ecv_call_stack(ecv_lib *l, uint64_t addr, const uint64_t *x, int nx, const uint64_t *v, int nv,
+                        const uint64_t *stack, int ns, uint64_t *v0) {
+  count_modules();
   Thread *t = thread();
   Guard g;
   g.prev = t->guards, g.sp = t->st.gpr.sp.qword, g.host = true;
   t->guards = &g;
-  uint64_t r = call_guest(l, addr, x, nx, v, nv, v0, 0);
+#ifdef ECV_JVM
+  snap_js_ffi_depth++;
+#endif
+  uint64_t r = call_guest(l, addr, x, nx, v, nv, v0, 0, stack, ns);
+#ifdef ECV_JVM
+  snap_js_ffi_depth--;
+#endif
   t->guards = g.prev;
   return r;
 }
@@ -984,3 +1015,7 @@ uint64_t __remill_undefined_64() { return 0; }
 float __remill_undefined_f32() { return 0; }
 double __remill_undefined_f64() { return 0; }
 }
+
+#ifdef ECV_JVM
+#include "jvm.inc"
+#endif

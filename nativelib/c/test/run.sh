@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Phase 2's test: cxxtest.cpp against the NDK's libc++_shared.so, both translated, compared with the same
 # source run as an arm64 program (static, under unkernel). Outputs in $T (build/nativelib/c/cxx).
-#   run.sh [lib] [ref] [test] [x86] [wasm] [app]   the steps to do (default: all but app)
+#   run.sh [lib] [ref] [test] [x86] [wasm] [modules] [app]   the steps to do (default: all but modules, app)
 #     lib: lift libc++_shared   ref: the reference   test: build and lift libcxxtest   x86, wasm: compile, run, compare
 #     app (after ref and test): the same two libraries through translate_app.py, as an APK holding only them; its
 #       generated code must load libc++_shared first. LIBCXX: another build of it, such as an app's own
@@ -77,6 +77,22 @@ if has wasm; then
   timeout 120 node --experimental-wasm-jspi "$T/cxxtest.js" > "$T/wasm.txt" || r=1
   compare wasm || r=1
   copied node --experimental-wasm-jspi "$T/cxxtest.js" || r=1
+fi
+# The same two libraries, each a module of its own that the program loads (rt/modules.inc).
+if has modules; then
+  source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
+  M=$T/modules; mkdir -p "$M"
+  for p in cxx cxxtest; do "$N/module.sh" $p "$M/$p.wasm" "$T/$p.lib.bc"; done
+  em++ -pthread $INC -mexception-handling -DECV_MODULES -O2 -c "$N/rt/ecv_rt.cpp" -o "$M/rt.o" & a=$!
+  em++ -pthread $INC -DMODULES="\"$M\"" -O2 -c "$N/test/run_cxxtest.cpp" -o "$M/run.o" & b=$!
+  wait $a; wait $b
+  x=$(printf -- ' -Wl,--export=%s' $(< "$N/rt/exports.txt"))  # what modules may import
+  em++ -pthread -O2 -o "$M/program.js" "$M"/{run,rt}.o $x -sENVIRONMENT=node,worker -sEXIT_RUNTIME=1 -sALLOW_TABLE_GROWTH=1 \
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD --js-library "$N/rt/fibers.js" --js-library "$N/rt/sockets.js" \
+    --js-library "$N/rt/modules.js" -sPRINTF_LONG_DOUBLE=1 -sASSERTIONS=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
+  timeout 120 node --experimental-wasm-jspi "$M/program.js" > "$T/modules.txt" || r=1
+  compare modules || r=1
+  copied node --experimental-wasm-jspi "$M/program.js" || r=1
 fi
 if has app; then
   source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
