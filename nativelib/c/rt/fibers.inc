@@ -96,7 +96,11 @@ static void change_stack(State *st, uint64_t sp, uint64_t back) {
   if (fresh) {
     // A stack not seen yet starts at a function.
     ecv_lib *l = lib_of(pc);
-    if (pc - THUNK >= 4 * thunks.size() && !(l && find(l, pc - l->bias, true)))
+    bool start = l && find(l, pc - l->bias, true);
+#ifdef ECV_JIT
+    start = start || (l && !l->d->fun_vmas[0] && jit::starts(l).count(pc));  // a library translated as it runs
+#endif
+    if (pc - THUNK >= 4 * thunks.size() && !start)
       die("a change of stack to the middle of a function (%s+0x%llx), on a stack that was never left there: not supported "
           "(a library that copies its stacks?)", l ? l->d->name : "?", (unsigned long long) (l ? pc - l->base : pc));
     drop_contexts(t, to, to);

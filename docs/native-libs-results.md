@@ -800,6 +800,112 @@ natives now come only from its own `JNI_OnLoad` and `RegisterNatives`, or from i
 - These frame checks need motu's fix for torn SurfaceView frames (8892bbd). With an app classpath built before it, each run
   had one frame that mixed two of the library's frames.
 
+### Loading a library in pieces (2026-12-20)
+
+**What the first measurement showed:** Chrome compiles the engine's 88.6 MB module in 105 ms (lazy compilation; 494 ms
+eager), instantiates it in 18 ms and applies its data relocations in 10 ms; a second thread's instance takes 3 ms. Start-up
+compilation is not the cost. The cost is the download: 34 MB gzipped, of which the module's data section is 32.8 MB, and
+26.7 MB of that is the library's rebased ELF image, embedded so the module can stand alone.
+
+**The ELF image left out.** The `.so` already lies beside its module, so the module only carries the bytes in which the
+rebased image differs from it: a custom section `ecv.elf` (`stamp.py --image`), runs of (gap, length, bytes). The loader
+(`ecv_module_load_with`) rebuilds the image from the `.so` it has read anyway to check the stamp. For libc++ the section is
+93 KB instead of 9.2 MB.
+
+**Hot and cold.** `tools/coverage.py --profile` turns a run's counters into a list of the functions that ran.
+`translate.py --profile FILE` gives it to `tools/pieces`, which splits the lifted library:
+- the main module holds the functions of the profile, everything their addresses are taken by, and the data;
+- the cold module, `lib<name>.so.cold.wasm`, holds the rest. Its variables come from the main module (`GOT.mem` imports,
+  resolved by `modules.js` against the main instance);
+- a call that crosses goes through `__remill_function_call`. The main module's table holds null for a cold function;
+- `dispatch`, finding null, loads the cold module once, under the module lock, and publishes its function pointers
+  atomically. Other threads attach it when they next need modules;
+- a section `ecv.main` (a hash of the main module) ties the cold module to its main module. A cold module made with
+  another main module, or a file that is not one, stops the program with a message.
+
+Without a profile, `translate.py` still leaves the image out (a module and no cold part). The cache key includes the profile.
+
+**Checked:**
+- `test/run.sh pieces`: libc++ with every other function hot (2,879 functions; 405,345 of 845,103 instructions cold; 5,843
+  calls cross between the two) and the test library with its image left out: arm64's 112 lines. The main module is 3.07 MB
+  and the cold one 1.82 MB, against 13.4 MB for the module with its image inside. With an empty file as the cold module, the
+  first cold call stops with "not the cold module of a library": it is loaded on demand.
+- The sample engine, translated with the profile of its title screen (3,328 functions): `librgss_runtime.so.wasm` is 42.9 MB
+  and its cold part 36.9 MB, against 88.6 MB; libc++ (no profile) goes from 5.5 to 4.4 MB. In Chrome, from a snapshot:
+  132 frames right, 18 black while Ruby starts, none wrong, as with whole modules. That run did not say whether the cold
+  part was loaded; the loader now logs it ("a function outside the profile was called").
+
+**Not done:** a profile from more than one screen; fetching the cold part before it is needed.
+
+### A spike of option 3: translating while the program runs (2026-12-20)
+
+Option 3 is the in-browser path, for apps whose libraries were not translated at build time. A library loaded with no module
+(an empty function table) is translated a function at a time, at its first call, straight from arm64 to wasm, with no LLVM
+(`rt/jit.inc`, `-DECV_JIT`). It borrows nothing from `aot/` or `jit/`.
+
+**How it works:**
+- `dispatch` finds no function and calls `jit_function`. The function's blocks are found from its entry by following
+  branches. A function start is a symbol or an FDE of `.eh_frame`, so stripped libraries have them too; code that runs into
+  another start ends there.
+- The function becomes a WebAssembly module of its own, with one function of the lifted functions' type, (arena, State *, pc,
+  lib). It goes into the program through the module loader: its own table slot, an instance on every thread, kept in
+  snapshots. Blocks are the cases of a loop around a `br_table`.
+- Registers stay in `State`, as for the lifted code, the interpreter and the thunks, so any of them can call any other.
+  `BL` and `BLR` go through `__remill_function_call`; a `B` to another function or an unknown `BR` is a tail call through
+  it; `RET` returns, and sets PC.
+- Integer instructions, loads and stores, exclusives (a monitor of address and value) and ordered accesses are translated
+  in place. An instruction it has no translation for calls `ecv_jit_slow`, which runs it with the interpreter: floating
+  point, SIMD, LSE atomics, CRC and the rest. This happens only if the instruction is ever reached.
+- `eh.py` and `stack.py` are ported, and run when a library is first met:
+  - landing pads from the FDEs' call-site tables, and calls to `setjmp` through the PLT: such a function runs under
+    `ecv_guard`, which enters it again there;
+  - libunwind's register restore ends in `ecv_resume`;
+  - a function that sets SP otherwise than by a constant, and may return elsewhere than to its caller, runs under
+    `ecv_same_stack`.
+- An address inside a function translated already (a case of a jump table) translates that function again, with one more
+  entry. The entry gets the bare body: the guard of the frame already running stays in charge.
+
+**Checked:**
+- `test/jit.sh`: a test library (arithmetic, bits, control flow, memory) gives arm64's 20 lines, the same as its lifted module.
+- `test/run.sh jit`: libc++_shared and the C++ test, both translated only while they run, give arm64's 112 lines:
+  exceptions, `longjmp`, coroutines on stacks of their own, threads, `thread_local` and the POSIX layer. A library that
+  copies its stacks still stops with a message.
+- `conform/jit.sh` (new): gen.py's conformance tests of the sample engine's four libraries, each part's `conform.so` run by
+  the JIT, against arm64 under QEMU. 25,606 instruction words: 25,482 the same, **0 different**, 124 untranslated:
+  - AES (`aese`, `aesd`, `aesmc`); our `getauxval` reports no crypto extension, so libraries that check it never reach them;
+  - half-precision `fmsub`;
+  - SVE words that are data among the code;
+  - `bif` on 8 bytes, an interpreter bug, fixed since.
+- What the JIT makes of whole libraries (`JIT_SCAN=1 test/jit` runner: every word of the code sections):
+
+| library | words | translated | interpreter | unknown |
+|---|---|---|---|---|
+| libc++_shared | 153,998 | 99.48% | 0.51% | 0.014% |
+| librgss_runtime | 2,213,175 | 96.67% | 2.00% | 1.33% |
+| libepsakdf | 903 | 94.02% | 5.98% | 0% |
+| libandroidx.graphics.path | 963 | 83.59% | 16.41% | 0% |
+
+  Most of the engine's "unknown" is data among the code (OpenSSL's tables); the instructions in it are AES and SHA.
+
+**Speed** (Node, one run each):
+- The test library's benchmark (sieve, CRC, matrix): 1.38 ms a round, against 0.54–0.70 ms for its lifted module.
+- The C++ test: 1.3 s against 0.78 s in all. It translates 933 functions, 47,200 instructions (306 through the
+  interpreter), into 1.78 MB of wasm in 173 ms: 0.19 ms a function, compilation and instantiation included.
+- A call of a function with landing pads: 59 ns against 12 (the guard). A throw caught one frame up: 128 µs against 64.
+  `setjmp`, `longjmp` and a switch of coroutine cost about the same as lifted.
+
+**What the spike found in shared code:** the interpreter now knows the Advanced SIMD copies (DUP, INS, UMOV, SMOV, EXT, TBL,
+TBX), scalar floating point that only the lifter knew (FMOV immediate, conversions to and from integers, FCMP, FCCMP,
+FCSEL), the LSE atomics (LDADD and the like, SWP, CAS, CASP) and the reductions across lanes. The lifted code gets them too:
+`test/run.sh x86 wasm modules pieces` still gives arm64's output.
+
+**Not in the spike:**
+- floating point and SIMD in wasm: each such instruction goes through the interpreter;
+- registers kept in locals, which is where most of the 2× is;
+- an exclusive reservation across a call;
+- keeping translations between runs (IndexedDB), and the JIT inside `java.wasm` (`link.sh` with `-DECV_JIT`) for a whole
+  app.
+
 ### Toward a translation layer in WjASM
 
 Where the spike stands: the risky part, translating correctly and running inside `java.wasm` (snapshot
@@ -1033,7 +1139,8 @@ git history.
   - `lift.sh in.so PREFIX LINK [ENTRY]`, with `rebase.py`, `funcs.py`, `eh.py` and `tools/rebias.cpp`: a `.so`
     to `PREFIX.lib.bc`; `eh.py` finds the places where an exception or `longjmp` can resume a function;
   - `translate.py`: libraries to stamped, cached modules (or to objects, `--objects`), behind the build gate;
-  - `module.sh`, `stamp.py`: one translated library to a module, stamped with the `.so` it was made from;
+  - `module.sh`, `stamp.py`: one translated library to a module, stamped with the `.so` it was made from, its ELF image
+    as the bytes that differ from the `.so`, and a cold module tied to its main module;
   - `rt/`:
     - `ecv_rt.cpp`: the loader, linking, thunks, JNI, dispatch and the extension point;
     - `ecv.h`;
@@ -1046,17 +1153,20 @@ git history.
     - `ecv_interp.inc`: the interpreter for what the lifter does not translate; `interp_check.cpp` lists the words it
       does not know either;
     - `fibers.inc`, `fibers.js`: changes of stack (with `stack.py`); `shared_files.inc`;
+    - `jit.inc`: option 3's spike, arm64 translated to wasm while the program runs (`-DECV_JIT`);
   - `tools/`:
     - `split.cpp`: a large translated library in parts, for the compiler;
+    - `pieces.cpp`: the same, and hot and cold modules from a profile;
     - `coverage.py`, `wasm_funcs.py`: what ran, and how large a module's functions are;
   - `test/`:
-    - `run.sh`: the C++ test as arm64, x86_64, wasm, modules and through `translate.py`;
+    - `run.sh`: the C++ test as arm64, x86_64, wasm, modules, pieces, the JIT and through `translate.py`;
+    - `jit.sh`, `jit/`: the JIT's test library and runner (`JIT_PROBE`, `JIT_SCAN`);
     - `real.sh`: a library on both sides (`real*.cpp`, `real.h`, `sqlciphertest.cpp`);
     - `jni.sh`, `jni/`: modules in the JVM;
     - `stack.sh`; `gl/run.sh`: `gles.inc` against the host's driver;
     - `fuzzdecode.py`: random instruction words for the lifter;
   - `conform/`: the instruction conformance test (`gen.py`, `run.c`, `build.sh`, `oracle.mjs`,
-    `diff.py`), and `isa.py`, a library with every instruction form.
+    `diff.py`), `jit.sh`, the same tests run by the JIT against QEMU, and `isa.py`, a library with every instruction form.
 - **`probes/nativelib/src/nativelib/`:**
   - `LoadLibs.java`: loads the libraries it is given with `System.loadLibrary`;
   - `CxxTest.java`: runs the C++ and exception test;

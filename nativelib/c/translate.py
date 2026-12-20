@@ -2,7 +2,8 @@
 """Option C's build step: arm64 libraries translated for a JVM compiled to wasm, with no one picking files, symbols or
 signatures.
 
-    translate.py OUT LIB.so|DIR... [--objects] [--imports FILE]... [--extension FILE.inc]... [--allow-missing] [--no-verify]
+    translate.py OUT LIB.so|DIR... [--objects] [--imports FILE]... [--extension FILE.inc]... [--profile FILE]...
+                 [--allow-missing] [--no-verify]
 
 Takes every *.so given, or in each DIR. For each library:
   - checks what it needs: its imports against the runtime's (rt/bionic_*.inc, rt/gles.inc, and the names listed in each
@@ -14,14 +15,20 @@ Takes every *.so given, or in each DIR. For each library:
     translates, and every distinct data-processing instruction giving arm64's results (nativelib/c/conform, with unkernel
     running the real arm64 code; --no-verify skips it). Only which NaN an operation returns may differ. Results are kept
     per instruction and per lifter in build/nativelib/c/conform-cache;
-  - compiles it with emcc, a large library in parts (tools/split.cpp); JOBS compilers at once (default 3).
+  - compiles it with emcc, a large library in parts (tools/pieces.cpp, or tools/split.cpp with --objects); JOBS compilers
+    at once (default 3).
 
 Default: each library becomes a WebAssembly module (module.sh) that java.wasm (nativelib/jvm/link.sh) loads at
 System.loadLibrary: OUT/lib/<library> and <library>.wasm, the folder to have on java.library.path. Every library is
 translated at the same link address, so its module depends on its own bytes only: modules are kept in a cache
 (NATIVELIB_CACHE, default build/nativelib/c/module-cache) by the library's content, its entry and what translates it
 (translator_id()). A library met again is not translated again. Each module records which .so it was made from
-(stamp.py); the loader checks it.
+(stamp.py); the loader checks it. A module does not embed its library's image: the loader makes it from the .so beside it.
+
+--profile: the functions of each library that run (tools/coverage.py --profile, from a run of a build with ECV_COVERAGE=1):
+a library it names becomes two modules (tools/pieces.cpp), <library>.wasm with those functions, loaded with the library,
+and <library>.cold.wasm with the rest, loaded at the first call of one of them. A function missing from the profile only
+costs that load.
 
 --objects: for a program of one's own instead (test/real.sh): OUT/objects.txt lists each library's object and the runtime's
 (built with the --extension files), OUT/link.txt the link's other options.
@@ -56,7 +63,7 @@ REMILL_INC = os.path.join(ROOT, "build/nativelib/c/elfconv/backend/remill/includ
 CACHE = os.environ.get("NATIVELIB_CACHE", os.path.join(ROOT, "build/nativelib/c/module-cache"))
 # What a cached translation keeps of a library's report.
 CACHED = ("prefix", "link", "entry", "translate_s", "undecoded", "unreachable", "interpreted", "stack_switches",
-          "conformance_known", "conformance_differ", "module_size", "compile_s")
+          "conformance_known", "conformance_differ", "module_size", "cold_size", "compile_s")
 
 
 def run(cmd, **kw):
@@ -218,9 +225,9 @@ def translator_id():
     """What a library's module depends on besides the library: every tool and script that translates it, the compiler
     and its options, the runtime's exports and its interpreter (which instructions it reports as interpreted). Not this
     file: a change to how it translates (lift.sh's arguments, the parts, the cached fields) must change the version here."""
-    h = hashlib.sha256(b"module cache 1\n" + lifter_id().encode())
+    h = hashlib.sha256(b"module cache 2\n" + lifter_id().encode())
     for f in ("build/nativelib/c/tools/rebias", "build/nativelib/c/tools/split", "build/nativelib/c/tools/interp_check",
-              "nativelib/c/tools/split.cpp", "nativelib/c/lift.sh", "nativelib/c/module.sh", "nativelib/c/stamp.py",
+              "build/nativelib/c/tools/pieces", "nativelib/c/tools/split.cpp", "nativelib/c/tools/pieces.cpp", "nativelib/c/lift.sh", "nativelib/c/module.sh", "nativelib/c/stamp.py",
               "nativelib/c/rebase.py", "nativelib/c/funcs.py", "nativelib/c/eh.py", "nativelib/c/stack.py",
               "nativelib/c/rt/exports.txt", "nativelib/c/rt/interp_check.cpp"):
         with open(os.path.join(ROOT, f), "rb") as fh:
@@ -230,10 +237,25 @@ def translator_id():
     return h.hexdigest()[:16]
 
 
-def cache_key(tid, path, prefix, entry):
+def cache_key(tid, path, prefix, entry, hot=()):
     with open(path, "rb") as f:
         lib = hashlib.sha256(f.read()).hexdigest()
-    return hashlib.sha256(("%s %s %s %s" % (tid, lib, prefix, entry)).encode()).hexdigest()[:32]
+    key = "%s %s %s %s" % (tid, lib, prefix, entry)
+    if hot:
+        key += " hot " + hashlib.sha256(" ".join("%x" % x for x in sorted(hot)).encode()).hexdigest()
+    return hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+def read_profiles(files):
+    """tools/coverage.py --profile's: library -> the offsets of its functions that ran."""
+    hot = {}
+    for f in files:
+        with open(f) as fh:
+            for line in fh:
+                p = line.split()
+                if len(p) >= 2:
+                    hot.setdefault(p[0], set()).update(int(x, 16) for x in p[1:])
+    return hot
 
 
 def cache_store(key, wasm, r):
@@ -242,6 +264,8 @@ def cache_store(key, wasm, r):
     tmp = tempfile.mkdtemp(prefix=key + ".", dir=CACHE)
     os.chmod(tmp, 0o755)
     shutil.copyfile(wasm, os.path.join(tmp, "module.wasm"))
+    if os.path.exists(wasm + ".cold"):
+        shutil.copyfile(wasm + ".cold", os.path.join(tmp, "module.cold.wasm"))
     with open(os.path.join(tmp, "report.json"), "w") as f:
         json.dump({k: r[k] for k in CACHED if k in r}, f, indent=1)
     dest = os.path.join(CACHE, key)
@@ -361,12 +385,13 @@ def option(name):
 
 
 def main():
-    valued = ("--imports", "--extension")
+    valued = ("--imports", "--extension", "--profile")
     args = [a for i, a in enumerate(sys.argv[1:]) if not a.startswith("--") and (i == 0 or sys.argv[i] not in valued)]
     allow_missing = "--allow-missing" in sys.argv
     no_verify = "--no-verify" in sys.argv
     as_modules = "--objects" not in sys.argv
     extensions = [os.path.abspath(x) for x in option("--extension")]
+    profile = read_profiles(option("--profile"))
     if len(args) < 2:
         sys.exit(__doc__)
     if not shutil.which("emcc") or not shutil.which("em++"):
@@ -451,7 +476,7 @@ def main():
     # Modules: a library already translated, in the cache. One kept without the conformance test is no hit if it must run.
     tid, hits = translator_id() if as_modules else None, {}
     for lib, path, entry, r in ok if as_modules else ():
-        r["cache_key"] = key = cache_key(tid, path, c_ident(lib), entry)
+        r["cache_key"] = key = cache_key(tid, path, c_ident(lib), entry, profile.get(lib, ()))
         rec = os.path.join(CACHE, key)
         if os.path.exists(os.path.join(rec, "module.wasm")):
             with open(os.path.join(rec, "report.json")) as f:
@@ -520,11 +545,40 @@ def main():
         if lib in hits:
             shutil.copy(path, os.path.join(lib_out, lib))
             shutil.copyfile(os.path.join(hits[lib], "module.wasm"), os.path.join(lib_out, lib + ".wasm"))
+            if os.path.exists(os.path.join(hits[lib], "module.cold.wasm")):
+                shutil.copyfile(os.path.join(hits[lib], "module.cold.wasm"), os.path.join(lib_out, lib + ".cold.wasm"))
             continue
         bc, prefix = os.path.join(work, r["prefix"] + ".lib.bc"), r["prefix"]
         parts = -(-os.path.getsize(bc) // PART_BYTES)
-        for old in glob.glob(os.path.join(work, prefix + ".part.*.bc")):
+        for old in glob.glob(os.path.join(work, prefix + ".part.*.bc")) + glob.glob(os.path.join(work, prefix + ".piece.*.bc")):
             os.remove(old)
+        if as_modules:  # tools/pieces.cpp: the image left out; with a profile, two modules
+            hot = profile.get(lib)
+            args = [os.path.join(HERE, "jammy.sh"), os.path.join(ROOT, "build/nativelib/c/tools/pieces"), bc,
+                    os.path.join(work, prefix + ".piece"), prefix, str(max(parts, 2 if hot else 1))]
+            if hot:
+                with open(os.path.join(work, prefix + ".hot"), "w") as f:
+                    f.write("".join("%x\n" % x for x in sorted(hot)))
+                args.append(os.path.join(work, prefix + ".hot"))
+            n_main, n_cold = map(int, run(args).split())
+            built = os.path.join(obj, prefix + ".wasm")
+            t = time.time()
+            env = dict(os.environ, OPT=os.environ.get("OPT", "-O3"), SO=path)
+            run([os.path.join(HERE, "module.sh"), prefix, built] +
+                [os.path.join(work, "%s.piece.main.%d.bc" % (prefix, i)) for i in range(n_main)],
+                env=dict(env, IMAGE=os.path.join(work, prefix + ".so")))
+            if n_cold:
+                run([os.path.join(HERE, "module.sh"), prefix, built + ".cold"] +
+                    [os.path.join(work, "%s.piece.cold.%d.bc" % (prefix, i)) for i in range(n_cold)], env=dict(env, COLD=built))
+                r["cold_size"] = os.path.getsize(built + ".cold")
+            r["compile_s"] = round(time.time() - t, 1)
+            r["module_size"] = os.path.getsize(built)
+            cache_store(r["cache_key"], built, r)
+            shutil.copy(path, os.path.join(lib_out, lib))
+            os.replace(built, os.path.join(lib_out, lib + ".wasm"))
+            if n_cold:
+                os.replace(built + ".cold", os.path.join(lib_out, lib + ".cold.wasm"))
+            continue
         if parts == 1 and not as_modules:
             pieces_to_build.append((bc, os.path.join(obj, prefix + ".o")))
             continue
@@ -533,17 +587,6 @@ def main():
             run([os.path.join(HERE, "jammy.sh"), os.path.join(ROOT, "build/nativelib/c/tools/split"), bc,
                  os.path.join(work, prefix + ".part"), prefix, str(parts)])
         pieces = [bc] if parts == 1 else [os.path.join(work, "%s.part.%d.bc" % (prefix, i)) for i in range(parts)]
-        if as_modules:
-            built = os.path.join(obj, prefix + ".wasm")
-            t = time.time()
-            run([os.path.join(HERE, "module.sh"), prefix, built] + pieces,
-                env=dict(os.environ, OPT=os.environ.get("OPT", "-O3"), SO=path))
-            r["compile_s"] = round(time.time() - t, 1)
-            r["module_size"] = os.path.getsize(built)
-            cache_store(r["cache_key"], built, r)
-            shutil.copy(path, os.path.join(lib_out, lib))
-            os.replace(built, os.path.join(lib_out, lib + ".wasm"))
-            continue
         pieces_to_build += [(p, os.path.join(obj, "%s.%d.o" % (prefix, i))) for i, p in enumerate(pieces)]
 
     if as_modules:

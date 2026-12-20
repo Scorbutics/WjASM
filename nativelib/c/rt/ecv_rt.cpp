@@ -722,7 +722,7 @@ ecv_lib *ecv_load(const ecv_desc *d) {
     }
   }
 
-  for (size_t i = 0; d->fun_vmas[i] && d->fun_ptrs[i]; i++)
+  for (size_t i = 0; d->fun_vmas[i]; i++)  // a null pointer: in a cold module not loaded yet (tools/pieces.cpp)
     l->funcs.push_back({d->fun_vmas[i], (EcvFunc) d->fun_ptrs[i]});
   std::sort(l->funcs.begin(), l->funcs.end());
   for (size_t i = 0; i < *d->nblocks; i++) {
@@ -758,9 +758,14 @@ jint ecv_onload(ecv_lib *l, JavaVM *vm) {
 
 #ifdef ECV_MODULES
 #include "modules.inc"
+#ifdef ECV_JIT
+#include <set>
+#include "jit.inc"
+#endif
 #else
 static inline void need_modules() {}
 static inline void count_modules() {}
+static inline bool load_cold(ecv_lib *, const ecv_desc *, std::vector<std::pair<uint64_t, EcvFunc>> &) { return false; }
 #endif
 
 // ---- calling ----
@@ -768,9 +773,9 @@ static inline void count_modules() {}
 static EcvFunc find(ecv_lib *l, uint64_t link_addr, bool exact) {
   auto it = std::lower_bound(l->funcs.begin(), l->funcs.end(), link_addr,
                              [](auto &a, uint64_t v) { return a.first < v; });
-  if (it != l->funcs.end() && it->first == link_addr) return it->second;
+  if (it != l->funcs.end() && it->first == link_addr) return __atomic_load_n(&it->second, __ATOMIC_ACQUIRE);
   if (exact || it == l->funcs.begin()) return nullptr;
-  return (it - 1)->second;
+  return __atomic_load_n(&(it - 1)->second, __ATOMIC_ACQUIRE);
 }
 
 static void dispatch(uint8_t *arena, State &st, uint64_t addr, ecv_lib *from, bool exact) {
@@ -783,6 +788,11 @@ static void dispatch(uint8_t *arena, State &st, uint64_t addr, ecv_lib *from, bo
   ecv_lib *l = from && addr - from->base < from->span ? from : lib_of(addr);
   if (!l) die("call to 0x%llx: not in a translated library", (unsigned long long) addr);
   EcvFunc f = find(l, addr - l->bias, exact);
+  if (!f && load_cold(l, l->d, l->funcs)) f = find(l, addr - l->bias, exact);
+#ifdef ECV_JIT
+  if (!f && !l->d->fun_vmas[0]) f = jit_function(l, addr), exact = true;  // a library loaded without a module: translated now
+#endif
+  need_modules();  // (another thread may have just loaded the module f is in)
   if (!f)
     die("call to %s+0x%llx (from 0x%llx): no lifted function there", l->d->name, (unsigned long long) (addr - l->base),
         (unsigned long long) (st.gpr.x30.qword - l->base));

@@ -2,6 +2,7 @@
 """How much of a translated library ran: the "ecv-coverage" lines a module built with ECV_COVERAGE=1 printed (rt/modules.inc),
 against the sizes of the module's functions (wasm_funcs.py) in a module of the same library, with or without counters.
     coverage.py LOG... --module LIB.so.wasm [--name NAME] [--top N]
+    coverage.py LOG... --profile OUT     the functions that ran, for translate.py --profile: "LIBRARY OFFSET..." lines
 The counts of the last dump of each log are added (one run per log)."""
 import collections
 import re
@@ -30,6 +31,26 @@ for log in logs:
     for d in sorted(dumps): snaps.append((log, d, len(dumps[d])))
     if dumps:
         for off, n in dumps[max(dumps)].items(): calls[off] += n
+if opt("--profile"):  # every library's, in the last dump of each log
+    ran = collections.defaultdict(set)
+    for log in logs:
+        last = {}  # library -> (dump, offsets)
+        for line in open(log, errors="replace"):
+            i = line.find("ecv-coverage ")
+            if i < 0: continue
+            p = line[i:].split()
+            if len(p) < 3 or not p[2].isdigit(): continue
+            d, offs = last.get(p[1], (-1, set()))
+            if int(p[2]) > d: d, offs = int(p[2]), set()
+            offs.update(int(x.split(":")[0], 16) for x in p[3:] if re.fullmatch(r"[0-9a-f]+:[0-9]+", x))
+            last[p[1]] = (d, offs)
+        for lib, (_, offs) in last.items(): ran[lib] |= offs
+    with open(opt("--profile"), "w") as f:
+        for lib in sorted(ran):
+            offs = sorted(ran[lib])
+            for i in range(0, len(offs), 16): f.write(lib + " " + " ".join("%x" % o for o in offs[i:i + 16]) + "\n")
+    print("profile: " + ", ".join("%s %d functions" % (lib, len(ran[lib])) for lib in sorted(ran)))
+    if not opt("--module"): sys.exit(0)
 size, link = {}, None
 for _, s, n in wasm_funcs.functions(opt("--module")):
     m = re.search(r"_([0-9a-f]{9,})(\.\w+)*$", n)

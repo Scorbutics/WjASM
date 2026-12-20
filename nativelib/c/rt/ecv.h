@@ -39,6 +39,11 @@ typedef struct ecv_lib ecv_lib;
 
 // Built with -DECV_MODULES: a library that is a module of its own (module.sh), from its bytes, which must stay. For ecv_load.
 const ecv_desc *ecv_module_load(const uint8_t *bytes, size_t size, const char *name);
+// The same, for a module of tools/pieces.cpp: so, the library's .so, from which a module without its ELF (stamp.py --image)
+// makes it again (it must stay); cold, the path of its cold module, loaded at the first call of one of its functions; null:
+// none.
+const ecv_desc *ecv_module_load_with(const uint8_t *bytes, size_t size, const char *name, const uint8_t *so, size_t so_size,
+                                     const char *cold);
 
 // Maps the image, applies relocations (imports bound to runtime thunks), runs DT_INIT_ARRAY.
 ecv_lib *ecv_load(const ecv_desc *d);

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Phase 2's test: cxxtest.cpp against the NDK's libc++_shared.so, both translated, compared with the same
 # source run as an arm64 program (static, under unkernel). Outputs in $T (build/nativelib/c/cxx).
-#   run.sh [lib] [ref] [test] [x86] [wasm] [modules] [translate]   the steps to do (default: all but modules, translate)
+#   run.sh [lib] [ref] [test] [x86] [wasm] [modules] [pieces] [translate]   the steps (default: all but modules, pieces, translate)
 #     lib: lift libc++_shared   ref: the reference   test: build and lift libcxxtest   x86, wasm: compile, run, compare
+#     pieces: as modules, through tools/pieces.cpp: their ELF left out, and libc++_shared in two modules, every other
+#       function cold (so that calls go between them all the time)
 #     translate (after ref and test): the same two libraries through translate.py --objects, libc++_shared loaded
 #       first. LIBCXX: another build of it, such as one an app ships
 set -euo pipefail
@@ -92,6 +94,51 @@ if has modules; then
     --js-library "$N/rt/modules.js" -sPRINTF_LONG_DOUBLE=1 -sASSERTIONS=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
   timeout 120 node --experimental-wasm-jspi "$M/program.js" > "$T/modules.txt" || r=1
   compare modules || r=1
+  copied node --experimental-wasm-jspi "$M/program.js" || r=1
+fi
+# The same, through tools/pieces.cpp.
+if has pieces; then
+  source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
+  M=$T/pieces; rm -rf "$M"; mkdir -p "$M"
+  python3 - "$T/cxx.funcs" > "$M/cxx.hot" <<'PY'
+import sys
+# Every other function of the library, as offsets from its start (lift.sh's .funcs: "name address" lines)
+lines = [l.split() for l in open(sys.argv[1]) if l.strip()]
+addrs = sorted(set(int(l[1], 16) for l in lines))
+print("\n".join("%x" % (a - 0x7e5730000000) for a in addrs[::2]))
+PY
+  "$S/nativelib/c/jammy.sh" "$B/tools/pieces" "$T/cxx.lib.bc" "$M/cxx" cxx 2 "$M/cxx.hot" > "$M/cxx.parts"
+  "$S/nativelib/c/jammy.sh" "$B/tools/pieces" "$T/cxxtest.lib.bc" "$M/cxxtest" cxxtest 1 > /dev/null
+  read -r main cold < "$M/cxx.parts"
+  SO=$LIBCXX IMAGE=$T/cxx.so "$N/module.sh" cxx "$M/cxx.wasm" $(for ((i = 0; i < main; i++)); do echo "$M/cxx.main.$i.bc"; done)
+  SO=$LIBCXX COLD=$M/cxx.wasm "$N/module.sh" cxx "$M/cxx.cold.wasm" $(for ((i = 0; i < cold; i++)); do echo "$M/cxx.cold.$i.bc"; done)
+  SO=$T/libcxxtest.so IMAGE=$T/cxxtest.so "$N/module.sh" cxxtest "$M/cxxtest.wasm" "$M/cxxtest.main.0.bc"
+  cp "$LIBCXX" "$M/cxx.so"; cp "$T/libcxxtest.so" "$M/cxxtest.so"
+  em++ -pthread $INC -mexception-handling -DECV_MODULES -O2 -c "$N/rt/ecv_rt.cpp" -o "$M/rt.o" & a=$!
+  em++ -pthread $INC -DMODULES="\"$M\"" -O2 -c "$N/test/run_cxxtest.cpp" -o "$M/run.o" & b=$!
+  wait $a; wait $b
+  x=$(printf -- ' -Wl,--export=%s' $(< "$N/rt/exports.txt"))
+  em++ -pthread -O2 -o "$M/program.js" "$M"/{run,rt}.o $x -sENVIRONMENT=node,worker -sEXIT_RUNTIME=1 -sALLOW_TABLE_GROWTH=1 \
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD --js-library "$N/rt/fibers.js" --js-library "$N/rt/sockets.js" \
+    --js-library "$N/rt/modules.js" -sPRINTF_LONG_DOUBLE=1 -sASSERTIONS=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
+  timeout 120 node --experimental-wasm-jspi "$M/program.js" > "$T/pieces.txt" || r=1
+  compare pieces || r=1
+  ls -l "$M"/*.wasm | awk '{print "  " $5, $NF}'
+fi
+# The same, with no module: each function translated as it is first called (rt/jit.inc, the in-browser JIT's spike).
+if has jit; then
+  source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
+  M=$T/jit; rm -rf "$M"; mkdir -p "$M"
+  cp "$LIBCXX" "$M/cxx.so"; cp "$T/libcxxtest.so" "$M/cxxtest.so"
+  em++ -pthread $INC -Wno-invalid-offsetof -mexception-handling -DECV_MODULES -DECV_JIT -O2 -c "$N/rt/ecv_rt.cpp" -o "$M/rt.o" & a=$!
+  em++ -pthread $INC -DMODULES="\"$M\"" -O2 -c "$N/test/run_cxxtest.cpp" -o "$M/run.o" & b=$!
+  wait $a; wait $b
+  x=$(printf -- ' -Wl,--export=%s' $(< "$N/rt/exports.txt"))
+  em++ -pthread -O2 -o "$M/program.js" "$M"/{run,rt}.o $x -sENVIRONMENT=node,worker -sEXIT_RUNTIME=1 -sALLOW_TABLE_GROWTH=1 \
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sSTACK_SIZE=2MB -sPROXY_TO_PTHREAD --js-library "$N/rt/fibers.js" --js-library "$N/rt/sockets.js" \
+    --js-library "$N/rt/modules.js" -sPRINTF_LONG_DOUBLE=1 -sASSERTIONS=1 -sNODERAWFS=1 -Wno-pthreads-mem-growth
+  timeout 300 node --experimental-wasm-jspi "$M/program.js" > "$T/jit.txt" 2> "$M/err.txt" || r=1
+  compare jit || r=1
   copied node --experimental-wasm-jspi "$M/program.js" || r=1
 fi
 if has translate; then

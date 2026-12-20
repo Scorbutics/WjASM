@@ -8,16 +8,36 @@
 #include <string>
 #include <vector>
 
-#ifdef MODULES  // the folder with the libraries as modules of their own
-static const ecv_desc *module_desc(const char *prefix) {
-  FILE *f = fopen((std::string(MODULES "/") + prefix + ".wasm").c_str(), "rb");
-  if (!f) perror(prefix), exit(1);
+#ifdef MODULES  // the folder with the libraries as modules of their own: PREFIX.wasm; PREFIX.so beside a module without its
+                // ELF, PREFIX.cold.wasm beside one in two (tools/pieces.cpp); PREFIX.so alone for the JIT
+static std::vector<uint8_t> *read_all(const std::string &path, bool must) {
+  FILE *f = fopen(path.c_str(), "rb");
+  if (!f) {
+    if (must) perror(path.c_str()), exit(1);
+    return nullptr;
+  }
   fseek(f, 0, SEEK_END);
   auto *bytes = new std::vector<uint8_t>(ftell(f));
   rewind(f);
-  if (fread(bytes->data(), 1, bytes->size(), f) != bytes->size()) perror(prefix), exit(1);
+  if (fread(bytes->data(), 1, bytes->size(), f) != bytes->size()) perror(path.c_str()), exit(1);
   fclose(f);
-  return ecv_module_load(bytes->data(), bytes->size(), prefix);
+  return bytes;
+}
+static const ecv_desc *module_desc(const char *prefix) {
+  const std::string at = std::string(MODULES "/") + prefix;
+  auto *bytes = read_all(at + ".wasm", false), *so = read_all(at + ".so", false);
+  if (!bytes) {  // PREFIX.so alone: no module, each function translated at its first call (rt/jit.inc)
+    if (!so) fprintf(stderr, "%s: neither %s.wasm nor %s.so\n", MODULES, prefix, prefix), exit(1);
+    static uint64_t none[1];
+    auto *j = new ecv_desc{};
+    j->name = prefix, j->base = new uint64_t(0), j->elf = so->data(), j->elf_size = new uint64_t(so->size()),
+    j->link = new uint64_t(0), j->fun_vmas = none, j->fun_ptrs = nullptr, j->nblocks = none;
+    return j;
+  }
+  FILE *cold = fopen((at + ".cold.wasm").c_str(), "rb");
+  if (cold) fclose(cold);
+  return ecv_module_load_with(bytes->data(), bytes->size(), prefix, so ? so->data() : nullptr, so ? so->size() : 0,
+                              cold ? strdup((at + ".cold.wasm").c_str()) : nullptr);
 }
 #define DESC(p) module_desc(#p)
 #else

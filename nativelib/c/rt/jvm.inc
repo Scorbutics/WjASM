@@ -102,10 +102,13 @@ static Opened *open_library(const std::string &path) {
   uint8_t *so = read_file(path, so_size);
   if (!so) die("%s.wasm: %s is not there", path.c_str(), path.c_str());
   const uint64_t got = so_hash(so, so_size);
-  free(so);
   if (so_size != want[0] || got != want[1]) die("%s.wasm: made from another %s: translate it again", path.c_str(), path.c_str());
   const size_t slash = path.rfind('/');
-  const ecv_desc *d = ecv_module_load(bytes, size, path.c_str() + (slash == std::string::npos ? 0 : slash + 1));
+  // A library in two modules (tools/pieces.cpp): the cold one waits beside the main one until it is needed.
+  const std::string cold = path + ".cold.wasm";
+  const ecv_desc *d = ecv_module_load_with(bytes, size, path.c_str() + (slash == std::string::npos ? 0 : slash + 1), so, so_size,
+                                           access(cold.c_str(), R_OK) ? nullptr : cold.c_str());
+  free(so);  // (an image made from it is a copy)
   for (const std::string &n : needs(d))
     if (n.find('/') == std::string::npos) open_library(path.substr(0, slash == std::string::npos ? 0 : slash + 1) + n);  // else the system's
   auto *o = new Opened{path, ecv_load(d)};

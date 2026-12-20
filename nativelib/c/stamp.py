@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Option C: records in a library's module which .so it was made from, for the loader (rt/jvm.inc) to check.
 
-    stamp.py MODULE.wasm LIB.so
+    stamp.py MODULE.wasm LIB.so [--image REBASED.so] [--main MAIN.wasm]
 
 Appends a custom section "ecv.so": the .so's size and so_hash() of its bytes, two little-endian u64. A module that
 is stamped already is refused. The loader computes the same of the lib<name>.so beside lib<name>.so.wasm, and refuses
 a module made from another file (an app updated, its old translation left beside it).
+
+--image: a module whose embedded ELF was left out (tools/pieces.cpp) gets a section "ecv.elf": how REBASED.so (lift.sh's,
+the image the library was translated from) differs from LIB.so, from which the loader makes it again. Its size (uleb), the
+number of runs (uleb), then for each run the bytes skipped since the last one (uleb), its length (uleb) and its bytes.
+--main: a cold module (tools/pieces.cpp) gets a section "ecv.main": so_hash() of its main module, which the loader checks.
 """
 import struct
 import sys
@@ -34,7 +39,33 @@ def uleb(n):
             return bytes(out)
 
 
-def stamp(wasm, so):
+def section(name, body):
+    body = uleb(len(name)) + name + body
+    return b"\0" + uleb(len(body)) + body
+
+
+def image_runs(so, image):
+    """How IMAGE differs from SO, in runs (near differences together)."""
+    if len(image) < len(so):
+        sys.exit("the rebased image is smaller than the library")
+    runs, at, i, n = [], 0, 0, len(so)
+    while i < n:
+        if so[i] == image[i]:
+            i += 1
+            continue
+        start = end = i
+        while i < n and i - end <= 8:  # (a few equal bytes in a run cost less than a new run)
+            if so[i] != image[i]:
+                end = i
+            i += 1
+        runs.append(uleb(start - at) + uleb(end + 1 - start) + image[start:end + 1])
+        at = end + 1
+    if len(image) > n:
+        runs.append(uleb(n - at) + uleb(len(image) - n) + image[n:])
+    return uleb(len(image)) + uleb(len(runs)) + b"".join(runs)
+
+
+def stamp(wasm, so, image=None, main=None):
     with open(so, "rb") as f:
         data = f.read()
     with open(wasm, "rb") as f:
@@ -43,9 +74,15 @@ def stamp(wasm, so):
         sys.exit("%s: not a WebAssembly module" % wasm)
     if stamped(module):
         sys.exit("%s: stamped already" % wasm)
-    body = uleb(len(SECTION)) + SECTION + struct.pack("<QQ", len(data), so_hash(data))
+    out = section(SECTION, struct.pack("<QQ", len(data), so_hash(data)))
+    if image:
+        with open(image, "rb") as f:
+            out += section(b"ecv.elf", image_runs(data, f.read()))
+    if main:
+        with open(main, "rb") as f:
+            out += section(b"ecv.main", struct.pack("<Q", so_hash(f.read())))
     with open(wasm, "ab") as f:
-        f.write(b"\0" + uleb(len(body)) + body)
+        f.write(out)
 
 
 def stamped(module):
@@ -66,6 +103,9 @@ def stamped(module):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    a = sys.argv[1:]
+    opt = {k: a[a.index(k) + 1] for k in ("--image", "--main") if k in a}
+    pos = [x for i, x in enumerate(a) if not x.startswith("--") and (i == 0 or a[i - 1] not in opt)]
+    if len(pos) != 2:
         sys.exit(__doc__)
-    stamp(*sys.argv[1:])
+    stamp(*pos, image=opt.get("--image"), main=opt.get("--main"))

@@ -8,7 +8,7 @@ cd "$B/elfconv"
 cd build && "$N/jammy.sh" ninja -k 0 > /dev/null || true  # again: the remill test targets fail, the rest builds
 test -x lifter/elflift
 mkdir -p "$B/tools"
-for t in rebias split; do
+for t in rebias split pieces; do
   "$N/jammy.sh" bash -c "clang++ -O1 -std=c++17 \$(llvm-config --cxxflags) $N/tools/$t.cpp -o $B/tools/$t \$(llvm-config --ldflags --libs core irreader bitwriter transformutils)"
 done
 echo "elflift: $B/elfconv/build/lifter/elflift  rebias: $B/tools/rebias"

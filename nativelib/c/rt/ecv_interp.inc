@@ -265,6 +265,76 @@ struct Cpu {
   static void save(uint64_t a, int s, uint64_t x) { memcpy((void *) (uintptr_t) a, &x, 1 << s); }
 };
 
+// LSE atomics: LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN, SWP, CAS, CASP (sequentially consistent
+// whatever their ordering bits ask: a stronger order is a correct one).
+template <typename T>
+static T atomic_op(T *p, int op, T v) {
+  using S = std::make_signed_t<T>;
+  T old = __atomic_load_n(p, __ATOMIC_SEQ_CST), want;
+  do {
+    switch (op) {
+      case 0: want = old + v; break;
+      case 1: want = old & ~v; break;
+      case 2: want = old ^ v; break;
+      case 3: want = old | v; break;
+      case 4: want = (S) old > (S) v ? old : v; break;
+      case 5: want = (S) old < (S) v ? old : v; break;
+      case 6: want = old > v ? old : v; break;
+      case 7: want = old < v ? old : v; break;
+      default: want = v;  // SWP
+    }
+  } while (!__atomic_compare_exchange_n(p, &old, want, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+  return old;
+}
+static bool atomics(Cpu c, uint32_t w, bool dry) {
+  const int rt = w & 31, rn = bits(w, 9, 5), rs = bits(w, 20, 16), size = w >> 30;
+  if ((w & 0x3F200C00) == 0x38200000) {  // LD<op>, SWP
+    const int o3 = w >> 15 & 1, opc = bits(w, 14, 12);
+    if (o3 && opc) return false;
+    if (dry) return true;
+    void *p = (void *) (uintptr_t) c.base(rn);
+    const int op = o3 ? 8 : opc;
+    const uint64_t v = c.x(rs);
+    uint64_t old;
+    switch (size) {
+      case 0: old = atomic_op((uint8_t *) p, op, (uint8_t) v); break;
+      case 1: old = atomic_op((uint16_t *) p, op, (uint16_t) v); break;
+      case 2: old = atomic_op((uint32_t *) p, op, (uint32_t) v); break;
+      default: old = atomic_op((uint64_t *) p, op, v);
+    }
+    return c.setx(rt, old), true;
+  }
+  if ((w & 0x3FA07C00) == 0x08A07C00) {  // CAS: Rs is what is expected, and gets what was there
+    if (dry) return true;
+    void *p = (void *) (uintptr_t) c.base(rn);
+    const uint64_t want = c.x(rt);
+    uint64_t old = c.x(rs);
+    switch (size) {
+      case 0: { uint8_t e = (uint8_t) old; __atomic_compare_exchange_n((uint8_t *) p, &e, (uint8_t) want, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = e; break; }
+      case 1: { uint16_t e = (uint16_t) old; __atomic_compare_exchange_n((uint16_t *) p, &e, (uint16_t) want, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = e; break; }
+      case 2: { uint32_t e = (uint32_t) old; __atomic_compare_exchange_n((uint32_t *) p, &e, (uint32_t) want, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = e; break; }
+      default: __atomic_compare_exchange_n((uint64_t *) p, &old, want, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    }
+    return c.setx(rs, old), true;
+  }
+  if ((w & 0xBFA07C00) == 0x08207C00) {  // CASP: a pair, of W or X registers
+    if ((rs & 1) || (rt & 1)) return false;
+    if (dry) return true;
+    void *p = (void *) (uintptr_t) c.base(rn);
+    if (w >> 30 & 1) {  // 16 bytes: no atomic that wide in wasm (nor on every host), so under a lock of CASP's own
+      static std::mutex wide;
+      std::lock_guard<std::mutex> g(wide);
+      uint64_t *q = (uint64_t *) p, e0 = q[0], e1 = q[1];
+      if (e0 == c.x(rs) && e1 == c.x(rs + 1)) q[0] = c.x(rt), q[1] = c.x(rt + 1);
+      return c.setx(rs, e0), c.setx(rs + 1, e1), true;
+    }
+    uint64_t e = c.x(rs + 1) << 32 | (uint32_t) c.x(rs), d = c.x(rt + 1) << 32 | (uint32_t) c.x(rt);
+    __atomic_compare_exchange_n((uint64_t *) p, &e, d, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return c.setx(rs, (uint32_t) e), c.setx(rs + 1, e >> 32), true;
+  }
+  return false;
+}
+
 static bool loads(Cpu c, uint32_t w, bool dry) {
   int rt = w & 31, rn = bits(w, 9, 5), rm = bits(w, 20, 16);
   bool q = w >> 30 & 1, L = w >> 22 & 1;
@@ -536,7 +606,7 @@ static bool vectors(Cpu c, uint32_t w, bool dry) {
   if (k == 0x0E000000 && (w & 0x00200400) == 0x00200400) {  // three registers of the same type
     const int op = bits(w, 15, 11);
     if (op < 0x18) {
-      if (size == 3 && !q) return false;
+      if (size == 3 && !q && op != 3) return false;  // (op 3, the logical ones: size picks the operation)
       if (op == 3) {
         if (one) return false;
         if (dry) return true;
@@ -1036,9 +1106,185 @@ static bool hashes(Cpu c, uint32_t w, bool dry) {  // SHA-3 and SHA-512
   return c.setv(rd, r), true;
 }
 
+// Scalar floating point the lifted code never needed here: FMOV (immediate), conversions to and from integers, FCMP,
+// FCMPE, FCCMP, FCCMPE, FCSEL; single and double precision.
+static bool holds(const State *st, int cc) {  // a condition, from NZCV
+  const bool n = st->sr.n, z = st->sr.z, c = st->sr.c, v = st->sr.v;
+  bool r;
+  switch (cc >> 1) {
+    case 0: r = z; break;
+    case 1: r = c; break;
+    case 2: r = n; break;
+    case 3: r = v; break;
+    case 4: r = c && !z; break;
+    case 5: r = n == v; break;
+    case 6: r = !z && n == v; break;
+    default: return true;
+  }
+  return (cc & 1) ? !r : r;
+}
+static bool fp_scalars(Cpu c, uint32_t w, bool dry) {
+  const int rd = w & 31, rn = bits(w, 9, 5), rm = bits(w, 20, 16), type = bits(w, 23, 22);
+  const bool d = type == 1;
+  const int s = 2 + d;
+  if ((w & 0x7F000000) != 0x1E000000 || !(w >> 21 & 1) || type > 1) return false;
+  if ((w & 0xFF201FE0) == 0x1E201000) {  // FMOV (immediate): VFPExpandImm
+    if (w >> 31 || bits(w, 9, 5)) return false;
+    if (dry) return true;
+    const uint32_t imm8 = bits(w, 20, 13);
+    const int e = d ? 11 : 8, f = d ? 52 : 23;
+    const uint64_t sign = imm8 >> 7, b6 = imm8 >> 6 & 1;
+    const uint64_t exp = (b6 ^ 1) << (e - 1) | (b6 ? (1ULL << (e - 3)) - 1 : 0) << 2 | (imm8 >> 4 & 3);
+    const uint64_t frac = (uint64_t) (imm8 & 15) << (f - 4);
+    return c.scalar(rd, s, sign << (e + f) | exp << f | frac), true;
+  }
+  if ((w & 0x7F20FC00) == 0x1E200000) {  // between floating point and integers
+    const int rmode = bits(w, 20, 19), op = bits(w, 18, 16);
+    const bool sf = w >> 31;
+    if (op == 2 || op == 3) {  // SCVTF, UCVTF
+      if (rmode) return false;
+      if (dry) return true;
+      const bool u = op & 1;
+      const uint64_t v = sf ? c.x(rn) : u ? (uint32_t) c.x(rn) : (uint64_t) (int32_t) c.x(rn);
+      return c.scalar(rd, s, FP(from_int, d, v, u, 0)), true;
+    }
+    if (op > 5 || (op >= 4 && rmode)) return false;  // (FMOV: copies)
+    if (dry) return true;
+    static const char modes[] = "npmz";
+    return c.setx(rd, FP(to_int, d, ug(c.v(rn), s, 0), sf ? 64 : 32, op & 1, op >= 4 ? 'a' : modes[rmode], 0)), true;
+  }
+  if (w >> 29 & 7) return false;
+  auto compare = [&](uint64_t x, uint64_t y) {  // NZCV: unordered 0011, equal 0110, less 1000, greater 0010
+    if (FP(is_nan, d, x) || FP(is_nan, d, y)) return 3;
+    const bool eq = FP(fp_cmp, d, 0, x, y), ge = FP(fp_cmp, d, 1, x, y);
+    return eq ? 6 : ge ? 2 : 8;
+  };
+  auto set = [&](int nzcv) { c.st->sr.n = nzcv >> 3 & 1, c.st->sr.z = nzcv >> 2 & 1, c.st->sr.c = nzcv >> 1 & 1, c.st->sr.v = nzcv & 1; };
+  if ((w & 0xFF20FC07) == 0x1E202000) {  // FCMP, FCMPE (against Rm, or zero)
+    if ((w & 8) && rm) return false;
+    if (dry) return true;
+    return set(compare(ug(c.v(rn), s, 0), w & 8 ? 0 : ug(c.v(rm), s, 0))), true;
+  }
+  if ((w & 0xFF200C00) == 0x1E200400) {  // FCCMP, FCCMPE
+    if (dry) return true;
+    return set(holds(c.st, bits(w, 15, 12)) ? compare(ug(c.v(rn), s, 0), ug(c.v(rm), s, 0)) : (int) (w & 15)), true;
+  }
+  if ((w & 0xFF200C00) == 0x1E200C00) {  // FCSEL
+    if (dry) return true;
+    return c.scalar(rd, s, ug(c.v(holds(c.st, bits(w, 15, 12)) ? rn : rm), s, 0)), true;
+  }
+  return false;
+}
+
+// Advanced SIMD copy: DUP (element, general), INS (general, element), SMOV, UMOV; EXT; FMOV (general).
+static bool copies(Cpu c, uint32_t w, bool dry) {
+  const int rd = w & 31, rn = bits(w, 9, 5);
+  const bool q = w >> 30 & 1;
+  switch (w & 0xFFFFFC00) {  // FMOV (general): the bits, between a general and a SIMD&FP register
+    case 0x1EE60000: case 0x9EE60000: return dry || (c.setx(rd, ug(c.v(rn), 1, 0)), true);  // Wd, Hn; Xd, Hn
+    case 0x1E260000: return dry || (c.setx(rd, ug(c.v(rn), 2, 0)), true);                      // Wd, Sn
+    case 0x9E660000: return dry || (c.setx(rd, ug(c.v(rn), 3, 0)), true);                      // Xd, Dn
+    case 0x9EAE0000: return dry || (c.setx(rd, ug(c.v(rn), 3, 1)), true);                      // Xd, Vn.D[1]
+    case 0x1EE70000: case 0x9EE70000: return dry || (c.scalar(rd, 1, c.x(rn) & 0xFFFF), true);  // Hd, Wn; Hd, Xn
+    case 0x1E270000: return dry || (c.scalar(rd, 2, (uint32_t) c.x(rn)), true);                // Sd, Wn
+    case 0x9E670000: return dry || (c.scalar(rd, 3, c.x(rn)), true);                           // Dd, Xn
+    case 0x9EAF0000: {                                                                         // Vd.D[1], Xn
+      if (dry) return true;
+      Vec d = c.v(rd);
+      pt(d, 3, 1, c.x(rn));
+      return c.setv(rd, d), true;
+    }
+  }
+  if ((w & 0xBFE08400) == 0x2E000000) {  // EXT: bytes from pos of Vm:Vn
+    const int pos = bits(w, 14, 11), len = q ? 16 : 8;
+    if (!q && pos > 7) return false;
+    if (dry) return true;
+    const Vec n = c.v(rn), m = c.v(bits(w, 20, 16));
+    uint8_t cat[32];
+    memcpy(cat, n.b, len), memcpy(cat + len, m.b, len);
+    Vec r = {};
+    memcpy(r.b, cat + pos, len);
+    return c.half(rd, r, q), true;
+  }
+  if ((w & 0xBFE09C00) == 0x0E000000) {  // TBL, TBX: bytes of 1 to 4 consecutive registers, by index
+    if (dry) return true;
+    const int len = bits(w, 14, 13) + 1;
+    const bool tbx = w >> 12 & 1;
+    uint8_t table[64];
+    for (int i = 0; i < len; i++) memcpy(table + 16 * i, c.v((rn + i) % 32).b, 16);
+    const Vec m = c.v(bits(w, 20, 16)), old = c.v(rd);
+    Vec r = {};
+    for (int i = 0; i < (q ? 16 : 8); i++) r.b[i] = m.b[i] < 16 * len ? table[m.b[i]] : tbx ? old.b[i] : 0;
+    return c.half(rd, r, q), true;
+  }
+  if ((w & 0x9F3E0C00) == 0x0E300800) {  // across lanes: ADDV, SADDLV, UADDLV, SMAXV, UMAXV, SMINV, UMINV
+    const int size = bits(w, 23, 22), op = bits(w, 16, 12), n = (q ? 16 : 8) >> size;
+    const bool u = w >> 29 & 1, longer = op == 3;
+    if ((op != 3 && op != 10 && op != 26 && !(op == 27 && !u)) || size == 3 || n < 4) return false;
+    if (dry) return true;
+    const Vec v = c.v(rn);
+    uint64_t r = g(v, size, 0, u);
+    for (int i = 1; i < n; i++) {
+      const uint64_t x = g(v, size, i, u);
+      if (op == 3 || op == 27) r += x;
+      else if (op == 10) r = u ? std::max(r, x) : (uint64_t) std::max((int64_t) r, (int64_t) x);
+      else r = u ? std::min(r, x) : (uint64_t) std::min((int64_t) r, (int64_t) x);
+    }
+    return c.scalar(rd, size + longer, r & mask(8 << (size + longer))), true;
+  }
+  if ((w & 0xFFE0FC00) == 0x5E000400) {  // DUP (element), scalar: MOV Vd, Vn.T[i]
+    const int imm5 = bits(w, 20, 16), s = __builtin_ctz(imm5 | 32);
+    if (s > 3) return false;
+    if (dry) return true;
+    return c.scalar(rd, s, ug(c.v(rn), s, imm5 >> (s + 1))), true;
+  }
+  if ((w & 0x9FE08400) != 0x0E000400) return false;
+  const int imm5 = bits(w, 20, 16), imm4 = bits(w, 14, 11), s = __builtin_ctz(imm5 | 32);  // s: the element's size
+  if (s > 3) return false;
+  const int index = imm5 >> (s + 1);
+  if (w >> 29 & 1) {  // INS (element)
+    if (!q) return false;
+    if (dry) return true;
+    Vec d = c.v(rd);
+    pt(d, s, index, ug(c.v(rn), s, imm4 >> s));
+    return c.setv(rd, d), true;
+  }
+  switch (imm4) {
+    case 0:    // DUP (element)
+    case 1: {  // DUP (general)
+      if (s == 3 && !q) return false;
+      if (dry) return true;
+      const uint64_t v = imm4 ? c.x(rn) : ug(c.v(rn), s, index);
+      Vec r = {};
+      for (int i = 0; i < (q ? 16 : 8) >> s; i++) pt(r, s, i, v);
+      return c.half(rd, r, q), true;
+    }
+    case 3: {  // INS (general)
+      if (!q) return false;
+      if (dry) return true;
+      Vec d = c.v(rd);
+      pt(d, s, index, c.x(rn));
+      return c.setv(rd, d), true;
+    }
+    case 5: {  // SMOV
+      if (s == 3 || (s == 2 && !q)) return false;
+      if (dry) return true;
+      const uint64_t v = (uint64_t) sg(c.v(rn), s, index);
+      return c.setx(rd, q ? v : (uint32_t) v), true;
+    }
+    case 7:  // UMOV
+      if (q ? s != 3 : s == 3) return false;
+      if (dry) return true;
+      return c.setx(rd, ug(c.v(rn), s, index)), true;
+  }
+  return false;
+}
+
 }  // namespace interp
 
 static bool ecv_interp(State *st, uint32_t w, bool dry) {
   interp::Cpu c{st};
-  return interp::loads(c, w, dry) || interp::scalars(c, w, dry) || interp::vectors(c, w, dry) || interp::hashes(c, w, dry);
+  return interp::loads(c, w, dry) || interp::scalars(c, w, dry) || interp::vectors(c, w, dry) || interp::hashes(c, w, dry) ||
+         interp::copies(c, w, dry) || interp::fp_scalars(c, w, dry) ||
+         interp::atomics(c, w, dry);
 }

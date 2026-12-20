@@ -1,6 +1,7 @@
 // Runs every conformance test of gen.py over a few inputs and prints the output registers.
 //   oracle:     linked with conform.S (static arm64, under unkernel)
 //   TRANSLATED: calls the tests of the translated conform.so through nativelib/c/rt
+//   and JIT:    conform.so (argv[1]) with no module: translated as it runs (rt/jit.inc; conform/jit.sh)
 #include <signal.h>
 #include <setjmp.h>
 #include <stdint.h>
@@ -40,7 +41,9 @@ static void fill(uint8_t *in, int k) {
 
 #ifdef TRANSLATED
 #include "ecv.h"
+#ifndef JIT
 ECV_DESC(conform);
+#endif
 static ecv_lib *lib;
 static int untranslated;
 static void note(uint32_t w) { untranslated = 1; }
@@ -69,7 +72,25 @@ static void call(int i, uint8_t *in, uint8_t *out) { tests[i].f(in, out); }
 static sigjmp_buf fault;
 static void on_fault(int sig) { siglongjmp(fault, sig); }
 
-int main(void) {
+#ifdef JIT
+#include <stdlib.h>
+static const ecv_desc *jit_desc(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) perror(path), exit(1);
+  fseek(f, 0, SEEK_END);
+  static uint64_t size, base, link, none[1];
+  size = ftell(f);
+  rewind(f);
+  uint8_t *b = malloc(size);
+  if (fread(b, 1, size, f) != size) perror(path), exit(1);
+  fclose(f);
+  static ecv_desc d;
+  d.name = "conform", d.base = &base, d.elf = b, d.elf_size = &size, d.link = &link, d.fun_vmas = none, d.nblocks = none;
+  return &d;
+}
+#endif
+
+int main(int argc, char **argv) {
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = on_fault;
@@ -77,7 +98,11 @@ int main(void) {
   sigaction(SIGSEGV, &sa, NULL);
   sigaction(SIGBUS, &sa, NULL);
 #ifdef TRANSLATED
+#ifdef JIT
+  lib = ecv_load(jit_desc(argv[1]));
+#else
   lib = ecv_load(&conform_desc);
+#endif
   ecv_untranslated = note;
 #endif
   static uint8_t in[131072] __attribute__((aligned(64))), out[768] __attribute__((aligned(16)));
