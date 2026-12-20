@@ -108,10 +108,23 @@ class Module {
       s.sized(body);
     }
     section(out, 10, s);
+    if (!debug_name_.empty() && !funcs_.empty()) names(out, {{(uint32_t) imports_.size(), debug_name_}});
     return out.b;
   }
 
+  // The first defined function's name in profiles and stack traces.
+  void debug_name(const std::string& n) { debug_name_ = n; }
+  // The "name" section: functions (index, name), by index.
+  static void names(Bytes& out, const std::vector<std::pair<uint32_t, std::string>>& fns) {
+    Bytes map, s;
+    map.u32((uint32_t) fns.size());
+    for (const auto& f : fns) { map.u32(f.first); map.name(f.second); }
+    s.name("name"); s.u8(0x01); s.sized(map);
+    section(out, 0, s);
+  }
+
  private:
+  std::string debug_name_;
   struct Import { std::string mod, name; uint32_t type; };
   struct Memory { std::string mod, name; uint32_t min = 0, max = 0; bool shared = false, used = false; } memory_;
   struct Func { uint32_t type; std::vector<ValType> locals; Bytes body; std::string export_as; };
@@ -130,7 +143,7 @@ constexpr uint8_t unreachable = 0x00, block = 0x02, loop = 0x03, if_ = 0x04, els
   i32_load16_s = 0x2e, i32_load16_u = 0x2f, i32_store = 0x36, i64_store = 0x37, f32_store = 0x38, f64_store = 0x39,
   i32_store8 = 0x3a, i32_store16 = 0x3b,
   i32_const = 0x41, i64_const = 0x42, f32_const = 0x43, f64_const = 0x44,
-  i32_eqz = 0x45, i32_eq = 0x46, i32_ne = 0x47, i32_lt_s = 0x48, i32_gt_s = 0x4a, i32_le_s = 0x4c, i32_ge_s = 0x4e,
+  i32_eqz = 0x45, i32_eq = 0x46, i32_ne = 0x47, i32_lt_s = 0x48, i32_lt_u = 0x49, i32_gt_s = 0x4a, i32_le_s = 0x4c, i32_ge_s = 0x4e,
   i32_ge_u = 0x4f,
   i64_eqz = 0x50, i64_eq = 0x51, i64_ne = 0x52, i64_lt_s = 0x53, i64_gt_s = 0x55,
   f32_eq = 0x5b, f32_ne = 0x5c, f32_lt = 0x5d, f32_gt = 0x5e, f32_le = 0x5f, f32_ge = 0x60,
@@ -144,6 +157,7 @@ constexpr uint8_t unreachable = 0x00, block = 0x02, loop = 0x03, if_ = 0x04, els
   i32_wrap_i64 = 0xa7, i64_extend_i32_s = 0xac, i64_extend_i32_u = 0xad,
   f32_convert_i32_s = 0xb2, f32_convert_i64_s = 0xb4, f32_demote_f64 = 0xb6, f64_convert_i32_s = 0xb7,
   f64_convert_i64_s = 0xb9, f64_promote_f32 = 0xbb, i32_reinterpret_f32 = 0xbc, i64_reinterpret_f64 = 0xbd,
+  f32_reinterpret_i32 = 0xbe, f64_reinterpret_i64 = 0xbf,
   i32_extend8_s = 0xc0, i32_extend16_s = 0xc1;
 constexpr uint8_t void_ = 0x40;
 // 0xfc-prefixed: the saturating truncations, which are Java's f2i, d2i, f2l, d2l (NaN gives 0).

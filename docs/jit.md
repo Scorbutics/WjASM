@@ -31,8 +31,8 @@ Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/sn
 ## Next (not started)
 
 - **On-stack replacement**: a method already running (a long loop entered once) stays interpreted.
-- **Calls from compiled code without a helper**: a call to a compiled method still goes through `jit_op`
-  (below); emitting it in the caller's own code would save that.
+- **Calls from compiled code without a helper**: a resolved call goes to `jit_invoke_k` (below), which
+  builds the callee's frame; emitting that in the caller's own code would save the helper.
 
 ## Fields inline (2026-12-20)
 
@@ -174,3 +174,42 @@ Against the build before both (laptop, a quiet machine, alternating runs; median
 
 The first drag's first picture did not change (0.75-0.94 s). Both builds pause once for 145-250 ms in some
 30 s drags (2 runs of 6 before, 5 of 6 after); the cause is not known. No gap over 350 ms in either.
+
+## Resolved bytecodes in place (2026-12-20)
+
+`jit_op` looked everything up again at each run: the bytecode's operand, the resolved entry, the class.
+When a method is compiled, the VM has mostly resolved those already, so `jit_resolved` hands them to the
+translator (`WjitInline`, jit_module.h), which compiles the common case in place and keeps the helper for
+the rest. `-Djit.inline=false` turns it off.
+
+- **Calls** (static, special, virtual): `jit_invoke_k`, given the `Method*` or the vtable entry's offset.
+  A call to a getter is the field's load (behind a check of the vtable entry when it is virtual), and
+  `Object.<init>` is skipped for a class without a finalizer. Interface calls keep `jit_op`.
+- **Method handles**: `invokeBasic`, `linkToStatic`, `linkToSpecial` and `linkToVirtual` go to their
+  target, not through Zero's entry for them.
+- **Casts, `instanceof`**: two loads decide for a class; for an interface they only find a hit, in
+  `_secondary_super_cache`, which this JDK's C++ never writes: `jit_op` does.
+- **Static fields, string and class constants** (through their oop handles, which do not move),
+  **reference stores** with Serial's card mark, **`new`** in the thread's buffer up to 128 bytes,
+  `getClass`, `floatToRawIntBits` and the like.
+
+Checked: 13,082 Compose methods validated in V8, none rejected; jit/test/jvm.sh, now with JitProbeHot (20
+cases of 400 rounds, compiled once resolved, with and without this, objects moving under collections);
+jit/test/snap.sh; the lagoon's 155 answers replay.
+
+In two drags of the lagoon, `jit_op` runs far fewer bytecodes: checkcast 957,000 to 26,000, getstatic
+660,000 to 32,000, invokevirtual 2,051,000 to 331,000, new 91,000 to 400. Time in calls and helpers goes
+from 1,685 to 1,327 ms (one profile each), and a first drag draws about 6% more pictures (161 against 151,
+five runs each, alternating). The launch does not change (2.5 s).
+
+Tried and left out: the JDK's method handle customisation and branch profiling turned off
+(`MethodHandle.CUSTOMIZE_THRESHOLD=-1`, `PROFILE_GWT=false`): the launch is 0.2 s slower.
+
+**The launch waits on V8's optimising compiler.** With `--liftoff-only` the same launch takes about 1.3 s
+instead of 2.6 s, and the drags are as fast (two runs on a quiet machine). Letting V8 optimise only one
+function, `main_loop` or `jit_invoke_k`, costs almost nothing, so it is the number of functions. Why, and
+what a page can do about it, is open.
+
+Profiling: `-Djit.names=true` names compiled methods in wasm profiles, `-Djit.stats=true` counts what
+compiled code asks of the VM (`jit_stats_text`). Link with `SNAP_EXTRA_LDFLAGS=--profiling-funcs` for the
+VM's own names.

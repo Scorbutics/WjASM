@@ -22,4 +22,17 @@ for c in JitProbe JitProbeObjects; do
     head -20 "$B/$c.jit.err"
   fi
 done
+# The code for what is resolved (calls, casts, allocation, ...): compiled hot, once it is. Then without it.
+java -Duser.language=en -Duser.country=US -cp "$B" JitProbeHot > "$B/JitProbeHot.host.txt" 2>&1
+for how in true false; do
+  node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true -Djit.threshold=20 -Djit.only=JitProbeHot \
+    -Djit.inline=$how ${JIT_LOG:+-Djit.log=true} -cp /work/host JitProbeHot > "$B/JitProbeHot.jit.txt" 2> "$B/JitProbeHot.jit.err"
+  if diff "$B/JitProbeHot.host.txt" "$B/JitProbeHot.jit.txt" > "$B/JitProbeHot.$how.diff"; then
+    echo "JitProbeHot (jit.inline=$how): $(wc -l < "$B/JitProbeHot.host.txt") answers, all the host JVM's"
+  else
+    fail=1
+    echo "JitProbeHot (jit.inline=$how): $(grep -c '^<' "$B/JitProbeHot.$how.diff") answers differ (build/jit-test/JitProbeHot.$how.diff); stderr:"
+    head -20 "$B/JitProbeHot.jit.err"
+  fi
+done
 exit $fail

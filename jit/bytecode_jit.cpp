@@ -140,7 +140,7 @@ class Translator {
 
  private:
   enum { P_FRAME = 0, P_LOCALS = 1, P_POLL = 2, P_SB = 3, P_ASYNC = 4 };
-  enum { R_OP = 1, R_POLL = 2, R_THROW = 3, R_HANDLER = 4, R_BAIL = 5 };
+  enum { R_OP = 1, R_POLL = 2, R_THROW = 3, R_HANDLER = 4, R_BAIL = 5, R_INVOKE = 6 };
   const MethodIn& m_;
   std::vector<Insn> insns_;
   std::map<int, size_t> at_;  // bci -> instruction index
@@ -150,7 +150,7 @@ class Translator {
   std::map<int, St> pre_;     // bci -> the state before it
   std::vector<ValType> locals_;
   std::map<std::pair<int, char>, uint32_t> local_of_, stack_of_, tmp_of_;
-  uint32_t pc_ = 0, exc_bci_ = 0, r_ = 0, ta_ = 0, ti_ = 0, tw_ = 0;
+  uint32_t pc_ = 0, exc_bci_ = 0, r_ = 0, ta_ = 0, ti_ = 0, tw_ = 0, tk_ = 0;
   int monitors_ = 0;
   Bytes body_;
 
@@ -510,6 +510,7 @@ class Translator {
     get(P_FRAME); call(m_.site_kind); set(ti_);
     auto when = [&](int kind) { get(ti_); i32c(kind); u8(op::i32_eq); open_if(); };
     when(R_OP); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close();
+    when(R_INVOKE); get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.invoke); set(r_); close();
     when(R_POLL); get(P_FRAME); i32c(0); i32c(0); call(m_.poll); set(r_); close();
     when(R_THROW); get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.throw_); close();
     when(R_HANDLER); get(P_FRAME); i32c(0); call(m_.handler); set(r_); close();
@@ -528,6 +529,165 @@ class Translator {
     get(r_); u8(op::i32_eqz); open_if(); exc(i.bci); close();
     if (i.op == MONITORENTER) { get(r_); i32c(2); u8(op::i32_eq); open_if(); bail(i.bci, pre); close(); }
     reload(post, base);
+  }
+  // ---- what the VM has resolved, in place of the helper (WjitInline). ta_: the object; tk_: its class.
+  void otherwise() { u8(op::else_); }
+  void klass_of(uint32_t ref) { get(ref); mem(op::i32_load, 2, (uint32_t) m_.layout.klass); }
+  void oop_at(uint32_t address) { i32c((int32_t) address); mem(op::i32_load, 2, 0); }
+  static bool is_ref(char t) { return t == 'L' || t == '['; }
+  // The card of the address in local a, which has just been given a reference (Serial's post barrier).
+  void card_mark(uint32_t a) {
+    get(a); i32c(m_.layout.card_shift); u8(op::i32_shr_u); i32c((int32_t) m_.layout.card_base); u8(op::i32_add);
+    i32c(0); mem(op::i32_store8, 0, 0);
+  }
+  // tk_ (a class) has r.a among its supers, as far as two loads tell: exact when r.c, else a hit only.
+  void class_check(const WjitInline& r) {
+    get(tk_); mem(op::i32_load, 2, r.b); i32c((int32_t) r.a); u8(op::i32_eq);
+    if (!r.c) { get(tk_); i32c((int32_t) r.a); u8(op::i32_eq); u8(op::i32_or); }
+  }
+  // A call whose target is known: target as WjitInline's a; the arguments are the stack's last `taken`.
+  void invoke(const Insn& i, const St& pre, const std::vector<char>& post, uint32_t target) {
+    size_t base = pre.stack.size() - i.pops.size();
+    spill(pre.stack, base);
+    get(P_FRAME); i32c(i.bci); i32c((int32_t) target);
+    if (i.op == INVOKESTATIC) i32c(1); else read(pre.stack, (int) base);
+    tos(pre.stack); call(m_.invoke); set(r_);
+    unwound(R_INVOKE, i.bci, pre.locals, pre.stack, base, post);
+    get(r_); u8(op::i32_eqz); open_if(); exc(i.bci); close();
+    reload(post, base);
+  }
+  // The bytecode compiled from what is resolved; false: nothing emitted, the caller does it.
+  bool in_place(const Insn& i, const St& pre, const std::vector<char>& p) {
+    const std::vector<char>& s = pre.stack;
+    const Layout& l = m_.layout;
+    int d = (int) s.size();
+    // A reference's store into a resolved instance field.
+    if (i.op == PUTFIELD && i.foff >= 0 && is_ref(i.ft) && l.card_shift > 0) {
+      read(s, d - 2); set(ta_);
+      null_check(i.bci, ta_, s);
+      get(ta_); i32c(i.foff); u8(op::i32_add); set(ta_);
+      get(ta_); read(s, d - 1); mem(op::i32_store, 2, 0);
+      card_mark(ta_);
+      return true;
+    }
+    if (i.op == AASTORE) {  // null, or exactly the array's element class
+      if (l.klass < 0 || l.card_shift == 0) return false;
+      read(s, d - 3); set(ta_); read(s, d - 2); set(ti_); read(s, d - 1); set(tw_);
+      i32c(0); set(tk_);
+      get(ta_);
+      open_if();
+      get(ti_); get(ta_); mem(op::i32_load, 2, (uint32_t) l.array_length); u8(op::i32_lt_u);
+      open_if();
+      get(tw_); u8(op::i32_eqz);
+      u8(op::if_); u8(I32);
+      i32c(1);
+      u8(op::else_);
+      klass_of(tw_); klass_of(ta_); mem(op::i32_load, 2, (uint32_t) l.element_klass); u8(op::i32_eq);
+      u8(op::end);
+      set(tk_);
+      close();
+      close();
+      get(tk_);
+      open_if();
+      get(ta_); get(ti_); i32c(2); u8(op::i32_shl); u8(op::i32_add); i32c(l.base_a); u8(op::i32_add); set(ta_);
+      get(ta_); get(tw_); mem(op::i32_store, 2, 0);
+      card_mark(ta_);
+      otherwise();
+      helper(i, pre, p, 3);
+      close();
+      return true;
+    }
+    WjitInline r{};
+    if (!m_.resolved || !m_.resolved(i.bci, r)) return false;
+    switch (r.kind) {
+      case WJIT_STATIC:
+        if (i.op == PUTSTATIC) {
+          if (is_ref(r.t)) {
+            if (l.card_shift == 0) return false;
+            oop_at(r.a); i32c((int32_t) r.b); u8(op::i32_add); set(ta_);
+            get(ta_); read(s, d - 1); mem(op::i32_store, 2, 0);
+            card_mark(ta_);
+            return true;
+          }
+          oop_at(r.a); read(s, d - 1);
+          if (r.t == 'Z') { i32c(1); u8(op::i32_and); }
+          field_access(r.t, (int) r.b, true);
+          return true;
+        }
+        oop_at(r.a); field_access(r.t, (int) r.b, false); write(p, d);
+        return true;
+      case WJIT_ELEMENT: oop_at(r.a); mem(op::i32_load, 2, r.b); write(p, d); return true;
+      case WJIT_MIRROR: oop_at(r.a); write(p, d); return true;
+      case WJIT_CLASS:
+        if (l.klass < 0) return false;
+        read(s, d - 1); set(ta_);
+        if (i.op == CHECKCAST) {
+          get(ta_);
+          open_if();
+          klass_of(ta_); set(tk_);
+          class_check(r); u8(op::i32_eqz);
+          open_if(); helper(i, pre, p, 1); close();
+          close();
+          return true;
+        }
+        get(ta_); u8(op::i32_eqz);
+        open_if();
+        i32c(0); write(p, d - 1);
+        otherwise();
+        klass_of(ta_); set(tk_);
+        class_check(r);
+        if (r.c) write(p, d - 1);
+        else { open_if(); i32c(1); write(p, d - 1); otherwise(); helper(i, pre, p, 1); close(); }
+        close();
+        return true;
+      case WJIT_NEW: {
+        if (l.klass != 4 || l.tlab_top < 0 || r.b < 8 || r.b > 128 || r.b % 8 != 0) return false;
+        get(P_FRAME); mem(op::i32_load, 2, 0); set(tk_);  // AotFrame's first word: the thread
+        get(tk_); mem(op::i32_load, 2, (uint32_t) l.tlab_top); set(ta_);
+        get(tk_); mem(op::i32_load, 2, (uint32_t) l.tlab_end); get(ta_); u8(op::i32_sub); i32c((int32_t) r.b); u8(op::i32_ge_u);
+        open_if();
+        get(tk_); get(ta_); i32c((int32_t) r.b); u8(op::i32_add); mem(op::i32_store, 2, (uint32_t) l.tlab_top);
+        get(ta_); i32c((int32_t) l.mark); mem(op::i32_store, 2, 0);
+        get(ta_); i32c((int32_t) r.a); mem(op::i32_store, 2, 4);
+        for (uint32_t at = 8; at < r.b; at += 8) { get(ta_); i64c(0); mem(op::i64_store, 3, at); }
+        u8(0xfe); u8(0x03); u8(0x00);  // atomic.fence: the object before any store that publishes it
+        get(ta_); write(p, d);
+        otherwise();
+        helper(i, pre, p, 0);
+        close();
+        return true;
+      }
+      case WJIT_CALL: invoke(i, pre, p, r.a); return true;
+      case WJIT_OBJECT_INIT:
+        if (l.klass < 0) { invoke(i, pre, p, r.a); return true; }
+        read(s, d - 1); set(ta_);
+        klass_of(ta_); mem(op::i32_load8_u, 0, (uint32_t) l.klass_flags); i32c((int32_t) l.finalizer_bit); u8(op::i32_and);
+        open_if(); invoke(i, pre, p, r.a); close();
+        return true;
+      case WJIT_GETTER: {
+        if (l.klass < 0) return false;
+        read(s, d - 1); set(ta_);
+        null_check(i.bci, ta_, s);
+        bool guarded = (r.a & 1) != 0;
+        if (guarded) { klass_of(ta_); mem(op::i32_load, 2, r.a - 1); i32c((int32_t) r.b); u8(op::i32_eq); open_if(); }
+        get(ta_); field_access(r.t, (int) r.c, false); write(p, d - 1);
+        if (guarded) { otherwise(); invoke(i, pre, p, r.a); close(); }
+        return true;
+      }
+      case WJIT_BITS:
+        read(s, d - 1);
+        u8(s[d - 1] == 'F' ? op::i32_reinterpret_f32 : s[d - 1] == 'D' ? op::i64_reinterpret_f64
+           : s[d - 1] == 'I' ? op::f32_reinterpret_i32 : op::f64_reinterpret_i64);
+        write(p, d - 1);
+        return true;
+      case WJIT_GET_CLASS:
+        if (l.klass < 0) return false;
+        read(s, d - 1); set(ta_);
+        null_check(i.bci, ta_, s);
+        klass_of(ta_); mem(op::i32_load, 2, (uint32_t) l.klass_mirror); mem(op::i32_load, 2, 0); write(p, d - 1);
+        return true;
+      default: return false;
+    }
   }
   // A field of the type its descriptor starts with, at offset from the object on the wasm stack.
   void field_access(char t, int offset, bool store) {
@@ -573,7 +733,7 @@ class Translator {
     exc_block_ = (int) leaders_.size();
     blocks_ = exc_block_ + 1;
     pc_ = new_local(I32); exc_bci_ = new_local(I32); r_ = new_local(I32);
-    ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32);
+    ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32); tk_ = new_local(I32);
     rewind_prologue();
     // The primitive arguments into wasm locals; references stay in the frame.
     int n = 0;
@@ -665,7 +825,7 @@ class Translator {
       case LDC: case LDC_W: case LDC2_W: {
         char k; int64_t v;
         m_.constant(i.bci, k, v);
-        if (k == 'A') { helper(i, pre, p, 0); return true; }
+        if (k == 'A') { if (!in_place(i, pre, p)) helper(i, pre, p, 0); return true; }
         if (k == 'I') i32c((int32_t) v);
         else if (k == 'J') i64c(v);
         else if (k == 'F') { uint32_t b = (uint32_t) v; float f; memcpy(&f, &b, 4); u8(op::f32_const); body_.f32(f); }
@@ -819,12 +979,13 @@ class Translator {
         return true;
       case MONITORENTER: monitors_++; helper(i, pre, p, 1); return true;
       case ATHROW: helper(i, pre, p, 1); exc(i.bci); return true;
-      case AASTORE: helper(i, pre, p, 3); return true;
-      case NEW: helper(i, pre, p, 0); return true;
-      case NEWARRAY: case ANEWARRAY: case CHECKCAST: case INSTANCEOF: case MONITOREXIT: helper(i, pre, p, 1); return true;
+      case AASTORE: if (!in_place(i, pre, p)) helper(i, pre, p, 3); return true;
+      case NEW: if (!in_place(i, pre, p)) helper(i, pre, p, 0); return true;
+      case CHECKCAST: case INSTANCEOF: if (!in_place(i, pre, p)) helper(i, pre, p, 1); return true;
+      case NEWARRAY: case ANEWARRAY: case MONITOREXIT: helper(i, pre, p, 1); return true;
       default: break;
     }
-    // An instance field, resolved: loaded or stored in place (a reference's store keeps the helper: its card mark).
+    // An instance field, resolved: loaded or stored in place (a reference's store, with its card mark: in_place).
     if (o == GETFIELD && i.foff >= 0) {
       read(s, d - 1); set(ta_);
       null_check(i.bci, ta_, s);
@@ -840,6 +1001,7 @@ class Translator {
       field_access(i.ft, i.foff, true);
       return true;
     }
+    if (is_member(o) && in_place(i, pre, p)) return true;
     if (is_member(o) || o == MULTIANEWARRAY) { helper(i, pre, p, i.pops.size()); return true; }
     if (o >= ICONST_M1 && o <= ICONST_5) { i32c(o - ICONST_M1 - 1); write(p, d); return true; }
     if (o >= FCONST_0 && o <= FCONST_2) { u8(op::f32_const); body_.f32((float) (o - FCONST_0)); write(p, d); return true; }

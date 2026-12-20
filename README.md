@@ -78,9 +78,15 @@ A lagoon wants a snapshot warmed on what the lagoon itself asks: its app screen 
 expense, each with Back), ending in `!snapshot`. With it, launch takes 6.8 s and the first People tap
 3.2 s, down from 17.9 s and 6.9 s, on a loaded machine. Every screen then renders as on a phone.
 
+That recording never scrolls, and launches the app once. `robo/warm-gestures.js` adds what any page does
+(drags up and down, a fling, a second fresh launch over the running app) to any recorded tour, so those
+classes are loaded and their code compiled in the snapshot. On a laptop, the first drag's first picture
+goes from about 780 to about 50 ms; the page is ready 0.2 s later.
+
 ```sh
-# take it (about 2.5 min), compress it, then pack the host files a replay reads
-DIRECT=1 NATIVE=1 bash robo/run-node.sh snapshot out/snap-q robo/warm-lagoon.nrp $PWD/out/aot/snaps/direct-snap-q-lagoon.snap
+# the tour with gestures; take the snapshot (about 2.5 min), compress it, then pack the host files a replay reads
+node robo/warm-gestures.js robo/warm-lagoon.nrp > build/warm-lagoon-gestures.nrp
+DIRECT=1 NATIVE=1 bash robo/run-node.sh snapshot out/snap-q build/warm-lagoon-gestures.nrp $PWD/out/aot/snaps/direct-snap-q-lagoon.snap
 node aot/compress-site.js out/aot/snaps/direct-snap-q-lagoon.snap
 grep -v '^!snapshot' robo/warm-lagoon.nrp > out/aot/lagoon-replay.nrp; echo '{"type":"shutdown","seq":156}' >> out/aot/lagoon-replay.nrp
 JVM_READS=$PWD/out/aot/lagoon-reads.json DIRECT=1 NATIVE=1 bash robo/run-node.sh restore out/snap-q out/aot/lagoon-replay.nrp $PWD/out/aot/snaps/direct-snap-q-lagoon.snap

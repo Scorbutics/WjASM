@@ -21,7 +21,11 @@
 // What touches the VM (fields, calls, allocation, casts, ldc of objects, athrow, monitors, aastore) is one
 // helper, `op`: it runs that one bytecode on the frame, as the interpreter would. Arrays are inline, and so
 // are an instance field's loads and a primitive one's stores, once resolved (`field`): the Serial GC puts
-// no barrier on either (a reference's store, its card mark, stays the helper's).
+// no barrier on either. So is, once the VM has resolved it (`resolved`, jit_module.h's WjitInline), the
+// common case of the rest: a static field, a constant, a class check, an allocation in the thread's
+// buffer, a reference's store with its card mark, a getter. The uncommon case calls `op`. A resolved call
+// goes to `invoke`, which is given the method or the vtable entry: nothing is looked up again. What is
+// compiled in are Klass*, Method* and the addresses of oop handles, all of which outlive the method.
 // Exceptions go to one dispatch block, which asks the VM for this method's handler. A bail-out writes the
 // whole state to the frame and lets the interpreter finish the method.
 //
@@ -33,6 +37,7 @@
 // sees `async` and calls the same helper, which Asyncify restores; then `resume` has the interpreter
 // finish the method from there.
 #pragma once
+#include "jit_module.h"
 #include "wasm_writer.hpp"
 #include <cstdint>
 #include <functional>
@@ -49,11 +54,16 @@ struct Layout {
   // the JitFrame's resume fields (jit_zero.cpp): the site that unwound (an index into Translated::sites)
   // and the bci of the exception being dispatched (for a handler lookup)
   int resume_kind = 28, resume_bci = 32, resume_tos = 36;
+  // WjitMethod's, the same names
+  uint32_t card_base = 0;
+  int card_shift = 0, element_klass = 0, secondary_cache = 0, klass_flags = 0, klass_mirror = 0;
+  uint32_t finalizer_bit = 0, mark = 0;
+  int tlab_top = -1, tlab_end = -1;
 };
 
 struct Handler { int start, end, handler; };
 
-// A call that may unwind: which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail), the bci the interpreter
+// A call that may unwind: which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail, 6 invoke), the bci the interpreter
 // resumes at (-1: the exception's, in the frame), and its top of stack, in words below stack_base.
 struct Site { int kind, bci, tos_words; };
 
@@ -70,6 +80,8 @@ struct MethodIn {
   std::function<bool(int bci, std::string& descriptor)> member;
   // the getfield or putfield at bci, resolved and not volatile: its offset in the object (false: the helper)
   std::function<bool(int bci, int& offset)> field;
+  // what the VM has resolved for the bytecode at bci (false: the helper)
+  std::function<bool(int bci, WjitInline& out)> resolved;
   std::vector<Handler> handlers;
   Layout layout;
   uint32_t poll_bit = 1;
@@ -81,6 +93,7 @@ struct MethodIn {
   uint32_t bail = 0;     // (frame, bci, tos) -> (): the interpreter finishes the method from bci
   uint32_t fmod = 0;     // (f64, f64) -> f64
   uint32_t resume = 0;   // (frame, the helper's result) -> (): the interpreter finishes the method (rewound)
+  uint32_t invoke = 0;   // (frame, bci, WjitInline's a, the receiver (1: a static method), tos) -> i32: as op
   uint32_t site_kind = 0;  // (frame) -> i32: the kind of the site that unwound (from the method's table)
 };
 

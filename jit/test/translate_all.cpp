@@ -58,6 +58,33 @@ static int field(void* c, int bci, int* offset) {
   return 1;
 }
 
+// Every kind of resolved bytecode, made up, its variants by bci: that code is validated too.
+static int resolved(void* c, int bci, WjitInline* out) {
+  Ctx* x = (Ctx*) c;
+  const uint8_t* p = x->code + bci;
+  const Cp& cp = *x->cp;
+  auto ref = [&] { return (p[1] << 8) | p[2]; };
+  *out = WjitInline{0, 0x1000, 16, (uint32_t) (bci & 1), 0};
+  switch (p[0]) {
+    case 18: case 19: out->kind = bci & 1 ? WJIT_ELEMENT : WJIT_MIRROR; return 1;
+    case 178: case 179: out->kind = WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
+    case 187: out->kind = WJIT_NEW; out->b = bci & 1 ? 8 : 40; return 1;
+    case 192: case 193: out->kind = WJIT_CLASS; return 1;
+    case 182: case 183: case 184: {
+      std::string d = cp.descriptor_of(ref());
+      char r = d[d.find(')') + 1];
+      if (p[0] != 184) out->a = bci & 1 ? 0x101 : 0x1000;
+      out->kind = WJIT_CALL;
+      if (d == "()V" && p[0] == 183) out->kind = WJIT_OBJECT_INIT;
+      else if (d == "()Ljava/lang/Class;" && p[0] == 182) out->kind = WJIT_GET_CLASS;
+      else if (p[0] == 184 && (d == "(F)I" || d == "(I)F" || d == "(D)J" || d == "(J)D")) out->kind = WJIT_BITS;
+      else if (d[1] == ')' && r != 'V') { out->kind = p[0] == 184 ? WJIT_STATIC : WJIT_GETTER; out->t = r; }
+      return 1;
+    }
+    default: return 0;
+  }
+}
+
 static int member(void* c, int bci, char* out, int size) {
   Ctx* x = (Ctx*) c;
   int i = (x->code[bci + 1] << 8) | x->code[bci + 2];
@@ -127,6 +154,8 @@ int main(int argc, char** argv) {
             m.constant = constant;
             m.member = member;
             m.field = field;
+            m.resolved = resolved;
+            m.debug_name = "J some/Class.method";
             m.ctx = &ctx;
             m.handlers = hs.data();
             m.handler_count = nh;
@@ -134,6 +163,8 @@ int main(int argc, char** argv) {
             m.array_length = 8; m.base_b = m.base_c = m.base_s = m.base_i = m.base_f = m.base_a = 12; m.base_j = m.base_d = 16;
             m.klass = 4; m.bool_array_klass = 0x1234;
             m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
+            m.card_base = 0x2000; m.card_shift = 9; m.element_klass = 80; m.secondary_cache = 24; m.klass_flags = 20;
+            m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208;
             int mlen = 0, monitors = 0, nsites = 0;
             int* sites = nullptr;
             char why[300];
