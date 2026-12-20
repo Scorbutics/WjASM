@@ -17,12 +17,12 @@ CL="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --target=aarch64-linux-
 if [[ ${1:-} == --part ]]; then
   P=$2
   $CL -O1 -static -I"$P" -o "$P/conform-arm64" "$N/conform/run.c" "$P/conform.S" \
-    "$S/nativelib/harness/untagged_malloc.c" -Wl,--allow-multiple-definition
+    "$N/test/untagged_malloc.c" -Wl,--allow-multiple-definition
   $CL -shared -nostdlib -o "$P/conform.so" "$P/conform.S"
   first=$(grep -m1 -o '^T([0-9a-f]*' "$P/tests.inc" | cut -c3-)
   W=$P "$N/lift.sh" "$P/conform.so" conform 0x7e5720000000 "t_$first" > "$P/lift.log" 2>&1 || { cat "$P/lift.log"; exit 1; }
   clang -O1 -Wno-override-module -c "$P/conform.lib.bc" -o "$P/conform-lib.o"
-  clang -O2 -DTRANSLATED -I"$P" -I"$N/rt" -I"$B/harness/jniinc" -c "$N/conform/run.c" -o "$P/run-x86_64.o"
+  clang -O2 -DTRANSLATED -I"$P" -I"$N/rt" -I$S/build/wasm/images/static-jdk/include -I$S/build/wasm/images/static-jdk/include/linux -c "$N/conform/run.c" -o "$P/run-x86_64.o"
   clang++ -o "$P/conform-x86_64" "$P/run-x86_64.o" "$O/rt-x86_64.o" "$P/conform-lib.o" -lm
   "$P/conform-x86_64" > "$P/translated.txt"
   node --experimental-wasm-jspi "$N/conform/oracle.mjs" "$P/conform-arm64" > "$P/oracle.txt"
@@ -38,7 +38,7 @@ LIBS=("$@"); [[ $# -gt 0 ]] || LIBS=("$B/work/gpath.so")
 python3 "$N/conform/gen.py" "$O" "${LIBS[@]}"
 : > "$O/oracle.txt"; : > "$O/oracle2.txt"; : > "$O/translated.txt"
 ls -d "$O"/part* > /dev/null 2>&1 || exit 0  # every instruction was tested before
-clang++ -std=c++20 -O2 -I"$B/harness/jniinc" -I"$N/rt" -I"$B/elfconv/backend/remill/include" -Wno-deprecated-declarations \
+clang++ -std=c++20 -O2 -I$S/build/wasm/images/static-jdk/include -I$S/build/wasm/images/static-jdk/include/linux -I"$N/rt" -I"$B/elfconv/backend/remill/include" -Wno-deprecated-declarations \
   -c "$N/rt/ecv_rt.cpp" -o "$O/rt-x86_64.o"
 export O
 ls -d "$O"/part* | sort -V | xargs -P "${JOBS:-3}" -I{} "$0" --part {}

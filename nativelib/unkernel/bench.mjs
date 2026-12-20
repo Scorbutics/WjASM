@@ -1,5 +1,5 @@
 // Path B's engine: graphics-path's shipped arm64 .so, loaded by the static arm64 harness
-// (nativelib/harness), run inside unkernel's base system (busybox, no distro) under Node.
+// (nativelib/harness, removed since: it is in git history, before the split), run inside unkernel's base system (busybox, no distro) under Node.
 //   node --experimental-wasm-jspi nativelib/unkernel/bench.mjs <workload> <N> [runs] [--jit=0] [--mem=MiB] [--snap]
 // workload conic|iter|all: graphics-path.
 // Prints one JSON line per run: boot, copy-in, harness output, exec() round trip; with --snap, the

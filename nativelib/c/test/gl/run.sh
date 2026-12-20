@@ -12,7 +12,7 @@ EGL_PLATFORM=surfaceless "$T/host" > "$T/host.rgba"
 W=$T "$N/lift.sh" "$T/libglprobe.so" glprobe 0x7e5700000000 gl_start > "$T/lift.log" 2>&1 || { tail -n 5 "$T/lift.log"; exit 1; }
 source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
 emcc -pthread -O3 -Wno-override-module -c "$T/glprobe.lib.bc" -o "$T/glprobe.o"
-INC="-std=c++20 -I$B/harness/jniinc -I$N/rt -I$B/elfconv/backend/remill/include -Wno-deprecated-declarations"
+INC="-std=c++20 -I$S/build/wasm/images/static-jdk/include -I$S/build/wasm/images/static-jdk/include/linux -I$N/rt -I$B/elfconv/backend/remill/include -Wno-deprecated-declarations"
 em++ -pthread $INC -DECV_GLES -mexception-handling -O2 -c "$N/rt/ecv_rt.cpp" -o "$T/rt.o"
 em++ -pthread $INC -O2 -c "$G/run.cpp" -o "$T/run.o"
 em++ -pthread -O2 -o "$T/probe.js" "$T"/{run,rt,glprobe}.o -sENVIRONMENT=web,worker -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB \

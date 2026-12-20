@@ -1,5 +1,6 @@
 // Round trip host -> guest -> host through shared memory (see pingpong.c), the kernel in a worker with
 // 2 CPUs so the guest spins on one while the host waits.   node --experimental-wasm-jspi pingpong.mjs [N]
+// Its binary was built by nativelib/harness/build.sh, removed since (in git history).
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

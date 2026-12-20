@@ -75,7 +75,7 @@ for lib in libs:
         for word in {w[i * len(w) // min(len(w), FORM)] for i in range(min(len(w), FORM))}:
             seen.setdefault(word, words[word])
             users.setdefault(word, set()).add(os.path.basename(lib))
-# CONFORM_SKIP: a file of instruction words already tested with this lifter (translate_app.py's cache).
+# CONFORM_SKIP: a file of instruction words already tested with this lifter (translate.py's cache).
 skip = set(open(os.environ["CONFORM_SKIP"]).read().split()) if os.environ.get("CONFORM_SKIP") else set()
 tested_before = sum(w in skip for w in seen)
 seen = {w: v for w, v in seen.items() if w not in skip}

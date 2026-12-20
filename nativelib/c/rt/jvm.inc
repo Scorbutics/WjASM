@@ -1,4 +1,4 @@
-// Translated libraries in a JVM that is linked once, for every app (ECV_JVM; nativelib/jvm/link.sh loader). The JVM's own
+// Translated libraries in a JVM that is linked once, for every app (ECV_JVM; nativelib/jvm/link.sh). The JVM's own
 // way of loading a library is kept: System.loadLibrary finds lib<name>.so on java.library.path and calls dlopen, which here
 // loads its translation, the module lib<name>.so.wasm beside it (module.sh), after the ones it needs.
 // A native method's address is the arm64 function's own, in the library's image. The JVM makes every native call through

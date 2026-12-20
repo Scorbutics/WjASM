@@ -1,35 +1,32 @@
 #!/usr/bin/env python3
-"""Option C's build step: every arm64 library an app ships, translated for java.wasm, with no one picking
-files, symbols or signatures.
+"""Option C's build step: arm64 libraries translated for a JVM compiled to wasm, with no one picking files, symbols or
+signatures.
 
-    translate_app.py APP.apk OUT [--modules] [--allow-missing] [--no-verify]
+    translate.py OUT LIB.so|DIR... [--objects] [--imports FILE]... [--extension FILE.inc]... [--allow-missing] [--no-verify]
 
-For each lib/arm64-v8a/*.so in the APK:
-  - checks what it needs: its imports against the runtime's (rt/bionic_*.inc) and those of the shipped
-    libraries it is linked with (DT_NEEDED: translated too, and loaded first). A library that needs more,
-    or that needs a refused one, is refused, with the reasons, unless --allow-missing (a missing import
-    then aborts the program if it is ever called);
-  - translates it (lift.sh) at its own link address, entry JNI_OnLoad or its first exported function;
-  - verifies it: no armv8.0 instruction that neither the lifter nor the runtime's interpreter
-    (rt/ecv_interp.inc) translates, and every distinct data-processing instruction giving arm64's results (nativelib/c/conform, with unkernel running the real arm64 code;
-    --no-verify skips it). Only which NaN an operation returns may differ. Results are kept per instruction
-    and per lifter in build/nativelib/c/conform-cache;
+Takes every *.so given, or in each DIR. For each library:
+  - checks what it needs: its imports against the runtime's (rt/bionic_*.inc, rt/gles.inc, and the names listed in each
+    --imports file: what an extension answers, see rt/ecv_rt.cpp) and those of the libraries given with it that it is linked
+    with (DT_NEEDED: translated too, and loaded first). A library that needs more, or that needs a refused one, is refused,
+    with the reasons, unless --allow-missing (a missing import then stops the program if it is ever called);
+  - translates it (lift.sh), entry JNI_OnLoad or its first exported function;
+  - verifies it: no armv8.0 instruction that neither the lifter nor the runtime's interpreter (rt/ecv_interp.inc)
+    translates, and every distinct data-processing instruction giving arm64's results (nativelib/c/conform, with unkernel
+    running the real arm64 code; --no-verify skips it). Only which NaN an operation returns may differ. Results are kept
+    per instruction and per lifter in build/nativelib/c/conform-cache;
   - compiles it with emcc, a large library in parts (tools/split.cpp); JOBS compilers at once (default 3).
-Then generates, from the app's DEX files (dex.py):
-  - JNI_OnLoad_<library>, which java.wasm's System.loadLibrary finds for a built-in library: it loads the
-    translated image and runs the library's own JNI_OnLoad, if any;
-  - a host function for every Java_* the library exports that matches a native method, under that name,
-    so the JVM's lookup by name finds it;
-  - the RegisterNatives bridge pool: one bridge per native method, by JNI signature;
-and the runtime with that pool. OUT/objects.txt lists the objects to link (nativelib/jvm/link.sh app OUT);
-OUT/report.json and the printed summary say what was translated, refused and why.
 
---modules: nothing to link. Each library becomes a WebAssembly module (module.sh) that a java.wasm built once for every app
-(nativelib/jvm/link.sh loader) loads at System.loadLibrary: OUT/lib/<library> and <library>.wasm, the folder to have on
-java.library.path. No glue and no bridges are generated. Every library is translated at the same link address, so its
-module depends on its own bytes only: modules are kept in a cache (NATIVELIB_CACHE, default build/nativelib/c/module-cache)
-by the library's content, its entry and what translates it (translator_id()). A library met again, in this app or another,
-is not translated again. Each module records which .so it was made from (stamp.py); the loader checks it.
+Default: each library becomes a WebAssembly module (module.sh) that java.wasm (nativelib/jvm/link.sh) loads at
+System.loadLibrary: OUT/lib/<library> and <library>.wasm, the folder to have on java.library.path. Every library is
+translated at the same link address, so its module depends on its own bytes only: modules are kept in a cache
+(NATIVELIB_CACHE, default build/nativelib/c/module-cache) by the library's content, its entry and what translates it
+(translator_id()). A library met again is not translated again. Each module records which .so it was made from
+(stamp.py); the loader checks it.
+
+--objects: for a program of one's own instead (test/real.sh): OUT/objects.txt lists each library's object and the runtime's
+(built with the --extension files), OUT/link.txt the link's other options.
+
+OUT/report.json and the printed summary say what was translated, refused and why.
 """
 import concurrent.futures
 import glob
@@ -43,20 +40,17 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "../.."))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "rt"))
-import dex  # noqa: E402
 import eh  # noqa: E402
-import gen_bridges  # noqa: E402
 import stamp  # noqa: E402
 
 LINK0, LINK_STEP = 0x7E5700000000, 0x10000000  # each library gets 256 MB of link space
 PART_BYTES = 15 << 20  # a module above this size is compiled in parts (tools/split.cpp)
-SYSTEM_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so"}  # answered by the runtime's thunks
+SYSTEM_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so"}  # answered by the runtime's thunks
 JNI_INC = os.environ.get("JNI_INC", os.path.join(ROOT, "build/wasm/images/static-jdk/include"))
 REMILL_INC = os.path.join(ROOT, "build/nativelib/c/elfconv/backend/remill/include")
 CACHE = os.environ.get("NATIVELIB_CACHE", os.path.join(ROOT, "build/nativelib/c/module-cache"))
@@ -74,7 +68,7 @@ def run(cmd, **kw):
 
 def runtime_imports():
     """The import names the runtime answers (rt/bionic_*.inc): thunks and data symbols."""
-    src = "".join(open(os.path.join(HERE, "rt", f)).read() for f in ("bionic_libc.inc", "bionic_posix.inc", "android.inc"))
+    src = "".join(open(os.path.join(HERE, "rt", f)).read() for f in ("bionic_libc.inc", "bionic_posix.inc"))
     names = set(re.findall(r'\b(?:LIBC[EPR]?|VARIADIC)\("([^"]+)"', src))
     names |= set(re.findall(r'data_syms\["([^"]+)"\]', src))
     names |= set(re.findall(r'\bCT\((\w+)\);', src))
@@ -343,67 +337,68 @@ def c_ident(lib):
     return "ecv_" + re.sub(r"[^A-Za-z0-9_]", "_", s)
 
 
-def finish(report, out, apk, natives, libs, t0, unbridgeable, as_modules):
+def finish(report, out, t0, objects):
     report["seconds"] = round(time.time() - t0, 1)
     with open(os.path.join(out, "report.json"), "w") as f:
         json.dump(report, f, indent=1)
-
-    print("%s: %d native methods, %d arm64 libraries (%.1f s)" % (os.path.basename(apk), len(natives),
-                                                                   len(libs), report["seconds"]))
+    print("%d arm64 libraries (%.1f s)" % (len(report["libraries"]), report["seconds"]))
     for r in report["libraries"]:
         if r["status"] == "translated":
-            print("  translated %-34s %s, entry %s, %d Java_* bound, %d imports%s" % (
-                r["library"], r["link"], r["entry"], r["java_exports_bound"], r["imports"],
-                " (cached)" if r.get("cached") else ""))
+            print("  translated %-34s entry %s, %d Java_* exports, %d imports%s" % (
+                r["library"], r["entry"], len(r["java_exports"]), r["imports"], " (cached)" if r.get("cached") else ""))
             if r["stack_switches"]:
                 print("             may change stacks at +%s, which needs JSPI in the browser" %
                       ", +".join(r["stack_switches"]))
         else:
             print("  refused    %-34s %s" % (r["library"], "; ".join(r["reasons"])))
-    if unbridgeable:
-        print("  %d native methods without a bridge (signature not supported): see report.json" %
-              len(unbridgeable))
-    print("libraries: %s" % os.path.join(out, "lib") if as_modules else "objects: %s" % os.path.join(out, "objects.txt"))
+    print("objects: %s" % os.path.join(out, "objects.txt") if objects else "libraries: %s" % os.path.join(out, "lib"))
+
+
+def option(name):
+    """Every value of a repeated option NAME VALUE."""
+    a = sys.argv[1:]
+    return [a[i + 1] for i in range(len(a) - 1) if a[i] == name]
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    valued = ("--imports", "--extension")
+    args = [a for i, a in enumerate(sys.argv[1:]) if not a.startswith("--") and (i == 0 or sys.argv[i] not in valued)]
     allow_missing = "--allow-missing" in sys.argv
     no_verify = "--no-verify" in sys.argv
-    as_modules = "--modules" in sys.argv
-    if len(args) != 2:
+    as_modules = "--objects" not in sys.argv
+    extensions = [os.path.abspath(x) for x in option("--extension")]
+    if len(args) < 2:
         sys.exit(__doc__)
     if not shutil.which("emcc") or not shutil.which("em++"):
         sys.exit("emcc is not on the PATH: source emsdk_env.sh first")
-    apk, out = os.path.abspath(args[0]), os.path.abspath(args[1])
+    out = os.path.abspath(args[0])
+    sources = []
+    for a in args[1:]:
+        sources += sorted(glob.glob(os.path.join(a, "*.so"))) if os.path.isdir(a) else [a]
+    if not sources:
+        sys.exit("no .so given")
     so_dir, work, obj = (os.path.join(out, d) for d in ("so", "work", "obj"))
     for d in (so_dir, work, obj):
         os.makedirs(d, exist_ok=True)
     t0 = time.time()
-
-    with zipfile.ZipFile(apk) as z:
-        libs = sorted(n for n in z.namelist() if re.fullmatch(r"lib/arm64-v8a/[^/]+\.so", n))
-        for n in libs:
-            with open(os.path.join(so_dir, os.path.basename(n)), "wb") as f:
-                f.write(z.read(n))
-    natives = list(dex.app_natives([apk]))
-    by_symbol = {}
-    for st, cls, name, desc in natives:
-        for sym in dex.jni_names(cls, name, desc):
-            by_symbol[sym] = (st, cls, name, desc)
+    for s in sources:
+        shutil.copyfile(s, os.path.join(so_dir, os.path.basename(s)))
     have = runtime_imports()
+    for f in option("--imports"):
+        with open(f) as fh:
+            have |= set(fh.read().split())
 
-    report = {"apk": apk, "natives": len(natives), "libraries": []}
+    report = {"sources": [os.path.abspath(s) for s in sources], "libraries": []}
     ok = []
-    info = {os.path.basename(n): elf_info(os.path.join(so_dir, os.path.basename(n))) for n in libs}
+    info = {os.path.basename(s): elf_info(os.path.join(so_dir, os.path.basename(s))) for s in sources}
     shipped = set(info)
-    # (A java.wasm for every app always has them.)
+    # (java.wasm for every app always has them.)
     gles = report["gles"] = as_modules or any(uses_gles(os.path.join(so_dir, x), info[x][2]) for x in info)
     if gles:
         have |= gles_imports()
 
     def closure(lib, seen=()):
-        """The shipped libraries lib needs, directly or not, each after the ones it needs itself."""
+        """The libraries given that lib needs, directly or not, each after the ones it needs itself."""
         order = []
         for nd in info[lib][0]:
             if nd in shipped and nd not in seen and nd != lib:
@@ -415,11 +410,11 @@ def main():
     for lib in sorted(info, key=lambda x: (len(closure(x)), x)):  # a library after those it needs
         path = os.path.join(so_dir, lib)
         needed, exports, imports, span, _ = info[lib]
-        r = {"library": lib, "name": lib[3:-3], "size": os.path.getsize(path), "needed": needed}
+        r = {"library": lib, "size": os.path.getsize(path), "needed": needed}
         reasons = []
         r["loads_first"] = closure(lib)
         linked = set().union(*(info[x][4] for x in r["loads_first"])) if r["loads_first"] else set()
-        # Android's other libraries. One it lists but imports nothing from (a build system's habit) is no obstacle.
+        # The system's other libraries. One it lists but imports nothing from (a build system's habit) is no obstacle.
         system = [nd for nd in needed if nd not in shipped and nd not in SYSTEM_LIBS]
         missing = sorted(i for i, weak in imports.items() if i not in have and i not in linked and not weak)
         r["imports"], r["missing_imports"] = len(imports), missing
@@ -429,8 +424,7 @@ def main():
                 ", ..." if len(missing) > 12 else ""))
         if span >= LINK_STEP:
             reasons.append("image larger than %d MB" % (LINK_STEP >> 20))
-        jni_exports = [e for e in exports if e.startswith("Java_")]
-        r["java_exports"] = {e: by_symbol[e][3] if e in by_symbol else None for e in jni_exports}
+        r["java_exports"] = [e for e in exports if e.startswith("Java_")]
         r["has_jni_onload"] = "JNI_OnLoad" in exports
         blocking = [x for x in reasons if not (allow_missing and "imports the runtime lacks" in x)]
         r["status"] = "refused" if blocking else "translated"
@@ -440,7 +434,7 @@ def main():
             if not exports:
                 r["status"], r["reasons"] = "refused", reasons + ["exports no function"]
                 continue
-            entry = "JNI_OnLoad" if r["has_jni_onload"] else (jni_exports or exports)[0]
+            entry = "JNI_OnLoad" if r["has_jni_onload"] else (r["java_exports"] or exports)[0]
             ok.append((lib, path, entry, r))
 
     def refuse_dependents():
@@ -473,12 +467,16 @@ def main():
             refuse(r, "%d instructions translate differently from arm64: %s" % (
                 len(bad), ", ".join(d["insn"] for d in bad[:6])))
 
+    def refuse_undecoded(r):
+        und = r["undecoded"]
+        if und and not allow_missing:
+            refuse(r, "%d instructions the lifter cannot translate: %s" % (
+                len(und), ", ".join(sorted(set(m.split()[0] for m in und.values()))[:8])))
+
     # Translate, each library at its own link address (modules: all at the same one).
     for i, (lib, path, entry, r) in enumerate(ok):
         if lib in hits:
-            if r["undecoded"] and not allow_missing:
-                refuse(r, "%d instructions the lifter cannot translate: %s" % (
-                    len(r["undecoded"]), ", ".join(sorted(set(m.split()[0] for m in r["undecoded"].values()))[:8])))
+            refuse_undecoded(r)
             refuse_differing(r)
             continue
         prefix, link = c_ident(lib), LINK0 + (0 if as_modules else i * LINK_STEP)
@@ -492,12 +490,10 @@ def main():
         und, r["unreachable"], r["interpreted"] = undecoded(os.path.join(work, prefix + ".lib.bc"), os.path.join(work, prefix + ".so"))
         r["undecoded"] = und
         # Functions that may change stacks (stack.py, rt/fibers.inc), which needs JSPI. Reported, not refused: a
-        # library may hold them and the app never use them.
+        # library may hold them and the program never use them.
         r["stack_switches"] = [hex(f - link) for f in eh.analyse(
             os.path.join(work, prefix + ".so"), os.path.join(work, prefix + ".funcs"))["switch"]]
-        if und and not allow_missing:
-            refuse(r, "%d instructions the lifter cannot translate: %s" % (
-                len(und), ", ".join(sorted(set(m.split()[0] for m in und.values()))[:8])))
+        refuse_undecoded(r)
     ok = refuse_dependents()
 
     # The conformance test over every translated library: each distinct data-processing instruction,
@@ -515,8 +511,7 @@ def main():
     ok = refuse_dependents()
 
     # Compile what passed.
-    objects = []
-    modules = []
+    objects, pieces_to_build = [], []
     lib_out = os.path.join(out, "lib")
     if as_modules:
         shutil.rmtree(lib_out, ignore_errors=True)
@@ -531,14 +526,14 @@ def main():
         for old in glob.glob(os.path.join(work, prefix + ".part.*.bc")):
             os.remove(old)
         if parts == 1 and not as_modules:
-            modules.append((bc, os.path.join(obj, prefix + ".o")))
+            pieces_to_build.append((bc, os.path.join(obj, prefix + ".o")))
             continue
         # A large library in one piece takes the compiler more memory than most machines have.
         if parts > 1:
             run([os.path.join(HERE, "jammy.sh"), os.path.join(ROOT, "build/nativelib/c/tools/split"), bc,
                  os.path.join(work, prefix + ".part"), prefix, str(parts)])
+        pieces = [bc] if parts == 1 else [os.path.join(work, "%s.part.%d.bc" % (prefix, i)) for i in range(parts)]
         if as_modules:
-            pieces = [bc] if parts == 1 else [os.path.join(work, "%s.part.%d.bc" % (prefix, i)) for i in range(parts)]
             built = os.path.join(obj, prefix + ".wasm")
             t = time.time()
             run([os.path.join(HERE, "module.sh"), prefix, built] + pieces,
@@ -549,79 +544,27 @@ def main():
             shutil.copy(path, os.path.join(lib_out, lib))
             os.replace(built, os.path.join(lib_out, lib + ".wasm"))
             continue
-        modules += [(os.path.join(work, "%s.part.%d.bc" % (prefix, i)), os.path.join(obj, "%s.%d.o" % (prefix, i)))
-                    for i in range(parts)]
+        pieces_to_build += [(p, os.path.join(obj, "%s.%d.o" % (prefix, i))) for i, p in enumerate(pieces)]
 
-    def compile_module(m):
+    if as_modules:
+        return finish(report, out, t0, False)
+
+    def compile_piece(m):
         run(["emcc", "-pthread", "-O3", "-Wno-override-module", "-c", m[0], "-o", m[1]])
         return m[1]
 
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "3"))) as pool:
-        objects += pool.map(compile_module, modules)
-
-    if as_modules:
-        for *_, r in ok:
-            r["java_exports_bound"] = len(r["java_exports"])
-        return finish(report, out, apk, natives, libs, t0, {}, True)
-
-    # The RegisterNatives pool: one bridge per native method that has a bridgeable signature.
-    slots, unbridgeable = {}, {}
-    for st, cls, name, desc in natives:
-        why = gen_bridges.supported(desc)
-        if why:
-            unbridgeable["%s.%s%s" % (cls, name, desc)] = why
-        else:
-            slots[desc] = slots.get(desc, 0) + 1
-    report["unbridgeable_natives"] = unbridgeable
-    with open(os.path.join(out, "bridges.inc"), "w") as f:
-        f.write(gen_bridges.pool(slots) + "\n")
-
-    # The glue: JNI_OnLoad_<library>, and the exported Java_* functions under their names.
-    g = ["// Generated by nativelib/c/translate_app.py for %s: do not edit." % os.path.basename(apk),
-         "#include <jni.h>", "#include <stdint.h>", "#include <string.h>", '#include "ecv.h"',
-         gen_bridges.HELPERS, ""]
-    for lib, path, entry, r in ok:
-        p = r["prefix"]
-        g += ['extern "C" {', "ECV_DESC(%s);" % p, "}",
-              "static ecv_lib *%s_lib() {" % p,
-              "  static ecv_lib *l = (%secv_load(&%s_desc));  // once, thread-safe; what it needs first" % (
-                  "".join("%s_lib(), " % c_ident(x) for x in r["loads_first"]), p),
-              "  return l;", "}",
-              # A built-in library's JNI_OnLoad_<name> must report JNI 1.8 or later.
-              'extern "C" __attribute__((used, visibility("default"))) jint %s_onload(JavaVM *vm, void *) '
-              '__asm__("JNI_OnLoad_%s");' % (p, r["name"]),
-              "jint %s_onload(JavaVM *vm, void *) {" % p,
-              "  jint v = ecv_onload(%s_lib(), vm);" % p,
-              "  return v < 0 ? v : (v < JNI_VERSION_1_8 ? JNI_VERSION_1_8 : v);", "}"]
-        bound = 0
-        for k, (sym, desc) in enumerate(sorted(r["java_exports"].items())):
-            if desc is None or gen_bridges.supported(desc):
-                continue
-            fn = "%s_java_%d" % (p, k)
-            addr = "%s_addr_%d" % (p, k)
-            attrs = 'extern "C" __attribute__((used, visibility("default")))'
-            g.append("static uint64_t %s;" % addr)
-            body = gen_bridges.function(fn, desc, "%s_lib()" % p,
-                                        '(%s ? %s : (%s = ecv_sym(%s_lib(), "%s")))' % (addr, addr, addr, p, sym),
-                                        attrs)
-            decl = body.split(" {\n", 1)[0] + ' __asm__("%s");' % sym
-            g += [decl, body]
-            bound += 1
-        r["java_exports_bound"] = bound
-        g.append("")
-    glue = os.path.join(out, "glue.cpp")
-    with open(glue, "w") as f:
-        f.write("\n".join(g) + "\n")
-
+        objects += pool.map(compile_piece, pieces_to_build)
     rt_inc = os.path.join(HERE, "rt")
     if ok:
-        jni = ["-I" + JNI_INC, "-I" + JNI_INC + "/linux"]
-        run(["em++", "-pthread", "-O2", "-std=c++20"] + jni + ["-I" + rt_inc, "-c", glue,
-                                                               "-o", os.path.join(obj, "glue.o")])
-        run(["em++", "-pthread", "-O2", "-std=c++20", "-mexception-handling"] + jni + ["-I" + rt_inc, "-I" + REMILL_INC,
-            '-DECV_BRIDGES="%s"' % os.path.join(out, "bridges.inc"), "-Wno-deprecated-declarations"] + (["-DECV_GLES"] if gles else []) + [
-            "-c", os.path.join(rt_inc, "ecv_rt.cpp"), "-o", os.path.join(obj, "ecv_rt.o")])
-        objects += [os.path.join(obj, "glue.o"), os.path.join(obj, "ecv_rt.o")]
+        flags = ["-I" + JNI_INC, "-I" + JNI_INC + "/linux", "-I" + rt_inc, "-I" + REMILL_INC, "-Wno-deprecated-declarations"]
+        if extensions:
+            with open(os.path.join(out, "extensions.h"), "w") as f:
+                f.write("".join('#include "%s"\n' % x for x in extensions))
+            flags.append('-DECV_EXTENSIONS="%s"' % os.path.join(out, "extensions.h"))
+        run(["em++", "-pthread", "-O2", "-std=c++20", "-mexception-handling"] + flags + (["-DECV_GLES"] if gles else []) +
+            ["-c", os.path.join(rt_inc, "ecv_rt.cpp"), "-o", os.path.join(obj, "ecv_rt.o")])
+        objects.append(os.path.join(obj, "ecv_rt.o"))
     with open(os.path.join(out, "objects.txt"), "w") as f:
         f.write("".join(o + "\n" for o in objects))
     # What the link needs besides: musl's printf rounds long double to double unless asked.
@@ -631,7 +574,7 @@ def main():
             f.write("--js-library\n%s\n" % os.path.join(rt_inc, js))
         if gles:
             f.write("-sMIN_WEBGL_VERSION=2\n-sMAX_WEBGL_VERSION=2\n-sFULL_ES2=1\n")
-    finish(report, out, apk, natives, libs, t0, unbridgeable, False)
+    finish(report, out, t0, True)
 
 
 if __name__ == "__main__":

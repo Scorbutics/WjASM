@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
     return nullptr;
   };
 
-  // The instructions the lifter left to the runtime's interpreter, for translate_app.py to check.
+  // The instructions the lifter left to the runtime's interpreter, for translate.py to check.
   if (auto *warning = m->getFunction("__ecv_warning")) {
     std::error_code ec;
     raw_fd_ostream list(std::string(argv[2]) + ".untranslated", ec);

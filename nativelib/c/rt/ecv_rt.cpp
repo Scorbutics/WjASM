@@ -6,7 +6,7 @@
 // __remill_function_call / __remill_jump recognise. A thunk unpacks a C function's parameters from the
 // guest registers following AAPCS64 and writes its result back (call_host below).
 //
-// Build: -I<elfconv>/backend/remill/include -DECV_BRIDGES=\"bridges.inc\"
+// Build: -I<elfconv>/backend/remill/include [-DECV_EXTENSIONS=\"list.h\"]
 #ifdef __wasm__
 #include <emscripten/console.h>
 #include <emscripten/stack.h>
@@ -316,12 +316,38 @@ static void call_host(State *st, R (*fn)(A...)) {
 
 // ---- libc imports ----
 
+// The libraries whose functions the runtime answers, which dlopen opens without a file. An extension adds its own.
+static std::vector<std::string> &own_libraries() {
+  static std::vector<std::string> all{"liblog.so", "libc.so", "libm.so", "libdl.so"};
+  return all;
+}
+
 #include "bionic_libc.inc"
 #include "ecv_interp.inc"
 #ifdef ECV_GLES
 #include "gles.inc"
 #endif
-#include "android.inc"
+
+// Extensions: more of a platform's libraries for translated code, kept outside this runtime. -DECV_EXTENSIONS="list.h", a
+// file that includes each one. An extension answers imports with LIBC() and the like from its init function, and may be
+// told of each library's JNI_OnLoad: ECV_EXTENSION(name, init, onload), either function may be null. Its init names the
+// libraries it stands for in own_libraries(), for dlopen.
+struct EcvExtension {
+  void (*init)();
+  void (*onload)(JavaVM *);
+};
+static std::vector<EcvExtension> &extensions() {
+  static std::vector<EcvExtension> all;
+  return all;
+}
+static bool add_extension(void (*init)(), void (*onload)(JavaVM *)) {
+  extensions().push_back({init, onload});
+  return true;
+}
+#define ECV_EXTENSION(name, init, onload) static const bool ecv_extension_##name = add_extension(init, onload)
+#ifdef ECV_EXTENSIONS
+#include ECV_EXTENSIONS
+#endif
 
 // ---- JNI ----
 
@@ -345,47 +371,6 @@ uint64_t ecv_guest_env(JNIEnv *env) {
 }
 uint64_t ecv_guest_vm(JavaVM *vm) { return (uint64_t) (uintptr_t) guest_obj(vm, vm_table); }
 
-static ecv_lib *lib_of(uint64_t addr);
-#ifdef ECV_BRIDGES
-static inline uint64_t f2b(float f) {
-  uint32_t b;
-  memcpy(&b, &f, 4);
-  return b;
-}
-static inline uint64_t d2b(double f) {
-  uint64_t b;
-  memcpy(&b, &f, 8);
-  return b;
-}
-static inline float b2f(uint64_t b) {
-  float f;
-  uint32_t u = (uint32_t) b;
-  memcpy(&f, &u, 4);
-  return f;
-}
-static inline double b2d(uint64_t b) {
-  double f;
-  memcpy(&f, &b, 8);
-  return f;
-}
-#  include ECV_BRIDGES
-void *ecv_bridge(ecv_lib *l, uint64_t addr, const char *sig) {
-  LASTING static std::mutex m;
-  std::lock_guard<std::mutex> g(m);
-  for (auto &b : bridge_table) {
-    if (strcmp(b.sig, sig)) continue;
-    if (bridge_lib[b.si][b.k] == l && bridge_addr[b.si][b.k] == addr) return b.fn;
-    if (!bridge_lib[b.si][b.k]) {
-      bridge_lib[b.si][b.k] = l;
-      bridge_addr[b.si][b.k] = addr;
-      return b.fn;
-    }
-  }
-  return nullptr;
-}
-#else
-void *ecv_bridge(ecv_lib *, uint64_t, const char *) { return nullptr; }
-#endif
 
 // RegisterNatives: the guest's JNINativeMethod is {char *name, char *signature, void *fnPtr}, 8 bytes each.
 static jint g_RegisterNatives(JNIEnv *env, jclass c, const uint64_t *m, jint n) {
@@ -396,9 +381,9 @@ static jint g_RegisterNatives(JNIEnv *env, jclass c, const uint64_t *m, jint n) 
 #ifdef ECV_JVM
     void *br = (void *) (uintptr_t) fn;  // __wrap_ffi_call knows it (jvm.inc)
 #else
-    void *br = ecv_bridge(lib_of(fn), fn, sig);
+    void *br = nullptr;
 #endif
-    if (!br) die("RegisterNatives: no bridge for %s%s (add the signature to gen_bridges.py)", name, sig);
+    if (!br) die("RegisterNatives %s%s: only in a JVM built with the loader (ECV_JVM), whose ffi_call passes the arguments", name, sig);
     host[i] = {(char *) name, (char *) sig, br};
   }
   return env->functions->RegisterNatives(env, c, host.data(), n);
@@ -599,7 +584,8 @@ static void init_once() {
 #ifdef ECV_GLES
     init_gles();
 #endif
-    init_android();
+    for (const EcvExtension &e : extensions())
+      if (e.init) e.init();
   });
 }
 
@@ -762,7 +748,8 @@ uint64_t ecv_sym(ecv_lib *l, const char *name) {
 }
 
 jint ecv_onload(ecv_lib *l, JavaVM *vm) {
-  android_onload(vm);
+  for (const EcvExtension &e : extensions())
+    if (e.onload) e.onload(vm);
   uint64_t f = ecv_sym(l, "JNI_OnLoad");
   if (!f) return JNI_VERSION_1_6;
   uint64_t x[2] = {ecv_guest_vm(vm), 0};

@@ -756,6 +756,50 @@ becomes a trap. The engine's module, with counters added, went from 91.1 to 89.7
 
 **Not done:** unloading.
 
+### What is WjASM's, and what is Android's (2026-12-20)
+
+The layer is WjASM's and is linked to no app framework. It keeps what any arm64 library needs: the translation, bionic's
+ABI (`rt/bionic_*.inc`, `rt/sockets.js`), EGL and OpenGL ES (`rt/gles.inc`), JNI and the loader. **No Android core code
+stays here.** The NDK's Android APIs, APKs, DEX files and the tests in motu's renderer moved to motu, in
+`packages/android-browser/native-libs/` (branch `feat/native-libs`):
+
+- `ndk/android.inc`: `libandroid`, now an extension of the runtime;
+- `apk/translate_apk.py`: an APK's `lib/arm64-v8a` through WjASM's `translate.py`;
+- `test/`: `ndk.sh`, `surface.sh`, `site.sh`, and `psdk/`, the sample app.
+
+Earlier sections name these files where they were then: `rt/android.inc`, `translate_app.py`, `dex.py`, `test/ndk.sh`,
+`test/surface.sh` and `probes/apps/psdk/`. The AndroidX graphics-path spike (`nativelib/harness/`, `nativelib/gpath/`,
+`link.sh gpath|c|control|app`, the bridges per JNI signature) is gone too; it is still in git history. A library's
+natives now come only from its own `JNI_OnLoad` and `RegisterNatives`, or from its `Java_*` exports through the loader.
+
+**The extension point,** for whatever lives outside WjASM:
+
+- `ECV_EXTENSION(name, init, onload)` in an `.inc` file, compiled into `rt/ecv_rt.cpp` (`-DECV_EXTENSIONS="list.h"`).
+  `init` runs once before the first library loads; it adds imports (`LIBC`, `add_thunk`) and names its libraries for
+  `dlopen` (`own_libraries()`). `onload(JavaVM *)` runs with the first `JNI_OnLoad`.
+- `nativelib/jvm/link.sh [obj...]`:
+  - `EXTENSIONS="a.inc b.inc"`;
+  - `EXTRA_LINK=FILE`, one entry a line: `*.o` and `*.a` are linked in, any other line is a link option;
+  - `NAME=x` for `build/nativelib/jvm-x` and `out/nl-x`.
+- `nativelib/c/translate.py OUT LIB.so|DIR... [--imports FILE] [--objects] [--extension FILE.inc]`:
+  - `--imports`: the names an extension answers, so the build gate does not refuse a library for them;
+  - `--extension`: the runtime that `--objects` builds includes these;
+  - with no flag, it makes stamped, cached modules for the loader.
+
+**Checked after the split:**
+
+- `test/run.sh lib ref test x86 wasm modules translate`: x86_64, wasm, modules and `translate.py` give arm64's output, line for line.
+- `link.sh` builds the plain loader, `out/nl-loader`, in 387 s; `test/jni.sh` gives the desktop JDK's answers.
+- From motu, through the extension point:
+  - `test/ndk.sh` passes its 25 checks;
+  - `test/site.sh` links `out/nl-android` in 401 s;
+  - PSDK's APK through `apk/translate_apk.py` translates all 4 libraries in 1209 s, again from nothing, because
+    `tools/rebias` changed;
+  - the engine in Chrome: 132 frames right, 18 black while Ruby starts, none wrong;
+  - `test/surface.sh` is right in Node and Chrome.
+- These frame checks need motu's fix for torn SurfaceView frames (8892bbd). With an app classpath built before it, each run
+  had one frame that mixed two of the library's frames.
+
 ### Toward a translation layer in WjASM
 
 Where the spike stands: the risky part, translating correctly and running inside `java.wasm` (snapshot
@@ -974,55 +1018,47 @@ These are in the tables above.
 
 ## Files
 
-- **`nativelib/gpath/fetch.sh`:** graphics-path's sources at 794e380 (Apache-2.0), into
-  `build/nativelib/gpath-src`.
-- **`nativelib/compat/android/api-level.h`:** a stand-in for bionic's header.
-- **`nativelib/harness/`:**
-  - `harness.c`: the loader, the fake `JNIEnv` and the workloads;
-  - `untagged_malloc.c`: the allocator workaround for unkernel;
-  - `build.sh`: builds all the variants.
+As of the split (above). What moved to motu is in its `packages/android-browser/native-libs/`; the graphics-path spike is in
+git history.
+
 - **`nativelib/unkernel/`:**
   - `bench.mjs`: boot, run, the `exec` round trip, snapshot and restore;
   - `pingpong.c` and `pingpong.mjs`: the shared-memory crossing.
-- **`nativelib/jvm/`:**
-  - `gpath_onload.c`: the built-in library shim and the synthetic path;
-  - `link.sh`: relinks `java.wasm` from `build/wasm`'s objects into `build/nativelib/jvm-<variant>`
-    and `out/nl-<variant>`.
-- **`probes/nativelib/src/`:** `nativelib/GPathProbe.java` (the Java probe), `SnapGPath.java`, and
-  stand-in classes for androidx and `android.graphics.Path`.
+- **`nativelib/jvm/link.sh`:** relinks `java.wasm`, with the loader of translated libraries and any extensions, from
+  `build/wasm`'s objects (or `INPUTS`) into `build/nativelib/jvm-NAME` and `out/nl-NAME`.
 - **`nativelib/c/`, option C:**
   - `fetch-toolchain.sh`, `build-elfconv.sh`: elfconv at 8bfe808 with `elfconv.patch` applied, its LLVM
     16 environment (no Docker; `jammy.sh` runs commands in it with bubblewrap), and `tools/rebias`;
   - `fetch-qemu.sh`: QEMU's arm64 user mode, the second oracle, from Ubuntu's archive, without root;
-  - `lift.sh in.so PREFIX LINK [ENTRY]`, with `rebase.py`, `funcs.py` and `tools/rebias.cpp`: a `.so`
-    to `build/nativelib/c/work/PREFIX.lib.bc`;
-  - `rt/`: `ecv_rt.cpp` (the loader, linking, thunks, JNI and dispatch), `bionic_libc.inc` and
-    `bionic_posix.inc` (bionic's libc over Emscripten's), `abi_arm64.h` (generated by `abi/layout.py header`), `ecv.h`,
-    `gen_bridges.py`;
-  - `test/surface.sh`, `test/surface/`: a translated library on an app's `SurfaceView`, in Node and Chrome; `lib.sh` has the steps
-    an app's own probe shares;
-  - `rt/android.inc`: `libandroid` over motu's `Ndk` class; `test/ndk.sh` and `test/ndk/` test it, and JNI;
-  - `rt/sockets.js` (link with `--js-library`): `socketpair`, which Emscripten lacks;
-  - `stack.py`, `rt/fibers.inc`, `rt/fibers.js` (link with `--js-library`): changes of stack; `test/stack.sh` tests the first;
-  - `rt/gles.inc`: EGL and OpenGL ES 2 over WebGL 2; `test/gl/run.sh` compares it with the host's driver;
-  - `module.sh`, `rt/modules.inc`, `rt/modules.js` (link with `--js-library`), `rt/exports.txt`, `rt/jvm.inc`: libraries loaded
-    while the program runs; `test/jni.sh` and `test/jni/` test them in the JVM;
-  - `eh.py`: the places where an exception or `longjmp` can resume a function;
-  - `rt/ecv_interp.inc`: the interpreter for what the lifter does not translate; `rt/interp_check.cpp` lists the words
-    it does not know either;
-  - `tools/split.cpp`: a large translated library in parts, for the compiler;
-  - `test/`: `run.sh` builds and runs the C++ test, as arm64, x86_64 and wasm; `real.sh` a library on both sides (`real*.cpp`, `real.h`, `sqlciphertest.cpp`).
-    `fuzzdecode.py` makes random instruction words for the lifter;
-  - `build.sh [native]`: the translated harness, native and wasm; `bench.sh`: native, A and C
-    interleaved;
+  - `lift.sh in.so PREFIX LINK [ENTRY]`, with `rebase.py`, `funcs.py`, `eh.py` and `tools/rebias.cpp`: a `.so`
+    to `PREFIX.lib.bc`; `eh.py` finds the places where an exception or `longjmp` can resume a function;
+  - `translate.py`: libraries to stamped, cached modules (or to objects, `--objects`), behind the build gate;
+  - `module.sh`, `stamp.py`: one translated library to a module, stamped with the `.so` it was made from;
+  - `rt/`:
+    - `ecv_rt.cpp`: the loader, linking, thunks, JNI, dispatch and the extension point;
+    - `ecv.h`;
+    - `bionic_libc.inc`, `bionic_posix.inc`: bionic's libc over Emscripten's;
+    - `abi_arm64.h`, generated by `abi/layout.py header`;
+    - `sockets.js` (link with `--js-library`): `socketpair`, which Emscripten lacks;
+    - `gles.inc`: EGL and OpenGL ES 2 over WebGL 2;
+    - `modules.inc`, `modules.js` (link with `--js-library`), `exports.txt`, `jvm.inc`: libraries loaded while the
+      program runs, and coverage;
+    - `ecv_interp.inc`: the interpreter for what the lifter does not translate; `interp_check.cpp` lists the words it
+      does not know either;
+    - `fibers.inc`, `fibers.js`: changes of stack (with `stack.py`); `shared_files.inc`;
+  - `tools/`:
+    - `split.cpp`: a large translated library in parts, for the compiler;
+    - `coverage.py`, `wasm_funcs.py`: what ran, and how large a module's functions are;
+  - `test/`:
+    - `run.sh`: the C++ test as arm64, x86_64, wasm, modules and through `translate.py`;
+    - `real.sh`: a library on both sides (`real*.cpp`, `real.h`, `sqlciphertest.cpp`);
+    - `jni.sh`, `jni/`: modules in the JVM;
+    - `stack.sh`; `gl/run.sh`: `gles.inc` against the host's driver;
+    - `fuzzdecode.py`: random instruction words for the lifter;
   - `conform/`: the instruction conformance test (`gen.py`, `run.c`, `build.sh`, `oracle.mjs`,
-    `diff.py`), and `isa.py`, a library with every instruction form;
-  - `jvm/gpath_c_onload.c`: the `java.wasm` shim; `nativelib/jvm/link.sh c` builds `out/nl-c`.
-- **`nativelib/c/translate_app.py`, `nativelib/c/dex.py`:** phase 1, an APK to linkable objects;
-  `nativelib/c/jvm/gpath_probe.c`: the probe's synthetic path, beside them.
-- **`probes/apps/psdk/`:** what is about the sample app: its tests, probes and results. Its `libepsakdf` workload (`kdf` in
-  the tables above) is no longer in the harness, only there, from Java.
-- **`probes/nativelib/src/nativelib/`:** `LoadLibs.java` loads the libraries it is given with `System.loadLibrary`; `CxxTest.java` runs the
-  C++ and exception test.
-- **`build/nativelib/results/`:** raw output of every run (C: `c-bench.txt`, `jvm-c.txt`, and
-  `jvm-a2.txt` for A on the same JVM build).
+    `diff.py`), and `isa.py`, a library with every instruction form.
+- **`probes/nativelib/src/nativelib/`:**
+  - `LoadLibs.java`: loads the libraries it is given with `System.loadLibrary`;
+  - `CxxTest.java`: runs the C++ and exception test;
+  - `JniTest.java`: drives `test/jni.sh`.
+- **`build/nativelib/results/`:** raw output of the early runs.

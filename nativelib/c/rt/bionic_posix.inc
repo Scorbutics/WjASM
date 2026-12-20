@@ -1107,8 +1107,8 @@ static void init_processes() {
     const char *base = strrchr(name, '/') ? strrchr(name, '/') + 1 : name;
     for (auto *l : libs)
       if (!strcmp(l->d->name, base) || std::string("lib") + l->d->name + ".so" == base) return guest(l);
-    for (const char *own : {"libandroid.so", "liblog.so", "libc.so", "libm.so", "libdl.so"})  // the runtime's
-      if (!strcmp(base, own)) return (uint64_t) 1;
+    for (const std::string &own : own_libraries())  // the runtime's
+      if (own == base) return (uint64_t) 1;
 #ifdef ECV_GLES
     for (const char *gl : {"libEGL.so", "libGLESv2.so", "libGLESv3.so"})
       if (!strcmp(base, gl)) return (uint64_t) 1;

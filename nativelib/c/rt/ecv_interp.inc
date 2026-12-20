@@ -1,7 +1,7 @@
 // Option C: the instructions the lifter has no translation for, interpreted. The lifted code calls
 // __ecv_warning(pc) for each, with every guest register in State; the word is read from the loaded image.
 //   ecv_interp(st, w, false)  runs the instruction word; false if it is not one of these
-//   ecv_interp(nullptr, w, true)  only says whether it would (interp_check.cpp, for translate_app.py)
+//   ecv_interp(nullptr, w, true)  only says whether it would (interp_check.cpp, for translate.py)
 // Families are implemented whole, from the Arm manual's pseudocode. nativelib/c/conform compares them with arm64.
 // FPCR's modes are not followed (rounding is to nearest), nor is FPSR updated, as in the lifted code.
 namespace interp {

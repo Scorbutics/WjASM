@@ -2,7 +2,7 @@
 # A whole library on both sides: the arm64 .so itself (real_arm64.cpp, under unkernel) and its translation (wasm, under
 # Node) run the same test and must print the same lines.
 #   real.sh LIB.so TEST.cpp PREFIX APP OUT
-# APP: where translate_app.py put the library's objects, PREFIX: its name there (ecv_sqlcipher). The test gets a third
+# APP: where translate.py put the library's objects, PREFIX: its name there (ecv_sqlcipher). The test gets a third
 # argument, a file the other side left as exchange.db: wasm reads arm64's, then arm64 reads wasm's.
 #   real.sh libsqlcipher.so nativelib/c/test/sqlciphertest.cpp ecv_sqlcipher build/nativelib/c/sqlcipher/app build/nativelib/c/sqlcipher
 set -euo pipefail
@@ -20,7 +20,7 @@ arm64() { # OUTPUT [FILE]
     "${put[@]}" --get=/tmp/db/exchange.db:"$T/arm64.db" -- /tmp/lib.so /tmp/db "${arg[@]}" > "$1"
 }
 (
-  "$NDK/clang" $A -c "$S/nativelib/harness/untagged_malloc.c" -o "$T/malloc-arm64.o"
+  "$NDK/clang" $A -c "$N/test/untagged_malloc.c" -o "$T/malloc-arm64.o"
   "$NDK/clang++" $A -std=c++20 -c "$test" -I"$N/test" -o "$T/test-arm64.o"
   "$NDK/clang++" $A -std=c++20 -I"$T" -c "$N/test/real_arm64.cpp" -o "$T/real-arm64.o"
   "$NDK/clang++" $A -static "$T"/{test,real,malloc}-arm64.o -Wl,--allow-multiple-definition -o "$T/test-arm64"
