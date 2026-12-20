@@ -294,3 +294,39 @@ section above (its snapshot's pages not aligned):
 The last build is better than the published one in all nine rounds, on each line; the last step alone is
 small (launch better in seven rounds of nine). What is left of a call is the frame: a quarter of a launch's
 busy time is still `jit_invoke_k` and `jit_entry`.
+
+**The threshold: 4,000 calls.** It was 1,000. Same java.wasm, only the snapshot's `-Djit.threshold` differs.
+Laptop, first visit, nine rounds in rotating order for the times (500 to 2,000 in one series, 2,000 to
+8,000 in another: compare within a series), six for the renderer process's CPU time:
+
+| | 500 | 1,000 | 2,000 | 2,000 | 4,000 | 8,000 |
+|---|---|---|---|---|---|---|
+| ready + launch | 3.74 s | 3.60 s | 3.56 s | 3.61 s | 3.50 s | 3.50 s |
+| pictures in the first drag | 189 | 195 | 200 | 201 | 201 | 201 |
+| CPU, load and launch | | 13.1 s | 12.7 s | | 12.3 s | 11.9 s |
+| CPU, first drag | | 9.1 s | 8.7 s | | 8.6 s | 8.4 s |
+| CPU, each of the next four | | 8.2 s | 7.8 s | | 7.8 s | 7.8 s |
+| snapshot | 328 MB | 322 MB | 311 MB | | 306 MB | 302 MB |
+
+Pictures stop at what the laptop can show (about 209 a drag), so the CPU time is what tells them apart.
+Drags six to nine are too noisy to (6.0 to 6.8 s, deviation 0.8).
+
+**One function kept a core busy for 24 s after every first load.** Those CPU times are far more than the Java
+thread's 2 s a drag: a background thread of Chrome's was at 100 %, the app idle or not. In a trace that
+waits for it to finish (`--trace-wasm-compilation-times`), one function takes 23.9 of TurboFan's 26.3 s:
+`try_call`, 614 KB, the native-call bridge (`snap/gen_ffi.py`) with its 4,105 signatures. They were in
+functions of their own, but `wasm-opt` merges functions with one caller (as it did `main_loop`'s), and
+traces that stop before the function is done do not show it. Each signature is now a function reached
+through a table. `snap/test-ffi.py` calls every one and checks its arguments and result.
+
+Both together (nine rounds in rotating order, laptop, first visit; the middle column is the old bridge):
+
+| | 1,000, old bridge | 4,000, old bridge | 4,000, new bridge |
+|---|---|---|---|
+| page ready | 2.48 s | 2.43 s | 2.30 s |
+| launch | 1.06 s | 1.02 s | 0.90 s |
+| pictures in the first drag | 197 | 198 | 203 |
+| TurboFan, in all | 26.3 s | | 1.9 s |
+
+Open: with the new bridge there are more short pauses in mid-drag (gaps of 42 ms or more in twelve drags:
+9.5 a run against 4.5; two snapshots of each, two runs each, from 4 to 17 a run). Not explained, and few runs.

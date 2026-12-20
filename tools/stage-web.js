@@ -68,7 +68,6 @@ for (const f of ["java.wasm", "java.js"]) encoded.push(...withBr(path.join(site,
 place(path.join(site, "jdk.bundle.gz"), "site/jdk.bundle.gz");
 if (fs.existsSync(path.join(site, "SHA256SUMS"))) place(path.join(site, "SHA256SUMS"), "site/SHA256SUMS");
 encoded.push(...withBr(snapFile, "snap/app.snap"));
-place(path.resolve(filesArg), "snap/app.files");
 
 // host.json: the mounts, and a listing of every directory the JVM may look into that the pack does not
 // create: the classpath's directories, whole, and the way down to each from its mount (only the next
@@ -99,20 +98,57 @@ const wayDown = (dir) => {
     at = path.join(at, part);
   }
 };
-for (const e of env.classpath()) {
-  if (!fs.existsSync(e) || !fs.statSync(e).isDirectory()) continue;
-  wayDown(e);
-  whole(e);
+const pack = fs.readFileSync(path.resolve(filesArg));
+const packed = JSON.parse(pack.toString("utf8", 8, 8 + pack.readUInt32LE(4)));
+// Staged with another app's settings than the snapshot was taken with (local.env, APP, CLASSPATH_FILE,
+// JVM_MOUNTS), the page would look for classes where there are none: only what the snapshot had already
+// loaded would work. The files the snapshot read say where its app is.
+const astray = packed.find((f) => !mounts.some((m) => f.path.startsWith(m + "/")));
+if (astray) throw new Error(`${astray.path}: the snapshot reads it, and it is in none of the mounts (${mounts.join(", ")}): stage with the APP, CLASSPATH_FILE and JVM_MOUNTS the snapshot was taken with`);
+const classpath = env.classpath().filter((e) => fs.existsSync(e));
+const known = new Set(packed.map((f) => f.path));
+const jars = []; // the classpath's jars the snapshot never opened: served like the packed ones, by range
+const loose = []; // its files in directories (classes): small, so whole in the pack, no request for each
+for (const e of classpath) {
+  if (!mounts.some((m) => e.startsWith(m + "/"))) throw new Error(`${e}: on the classpath, in none of the mounts (${mounts.join(", ")})`);
+  if (fs.statSync(e).isDirectory()) {
+    wayDown(e);
+    whole(e);
+  } else if (!known.has(e)) {
+    const dir = path.dirname(e), size = fs.statSync(e).size;
+    wayDown(dir);
+    const s = (stats[dir] ??= { dir: true, entries: [] });
+    if (!s.entries.some((x) => x.name === path.basename(e))) s.entries.push({ name: path.basename(e), size });
+    jars.push({ path: e, size });
+  }
+}
+for (const e of classpath) {
+  if (!fs.statSync(e).isDirectory()) continue;
+  for (const [dir, s] of Object.entries(stats)) {
+    if (dir !== e && !dir.startsWith(e + "/")) continue;
+    for (const x of s.entries) if (!x.dir && !known.has(path.join(dir, x.name))) loose.push({ path: path.join(dir, x.name), size: x.size });
+  }
 }
 fs.writeFileSync(path.join(out, "host.json"), JSON.stringify({ mounts, stats }));
 
+// The pack (robo/pack-reads.js's format), the loose files added: a class the snapshot had not loaded
+// (another screen, an island on its own) must be there, and a host may refuse names like A$B.class.
+{
+  const PG = 4096, added = loose.map((f) => ({ ...f, pages: Array.from({ length: Math.ceil(f.size / PG) }, (_, i) => i) }));
+  const head = Buffer.from(JSON.stringify([...packed, ...added])), pre = Buffer.alloc(8);
+  pre.write("FILS", 0);
+  pre.writeUInt32LE(head.length, 4);
+  const data = added.map((f) => { const b = Buffer.alloc(f.pages.length * PG); fs.readFileSync(f.path).copy(b); return b; });
+  const dest = path.join(out, "snap/app.files");
+  fs.rmSync(dest, { force: true });
+  fs.writeFileSync(dest, Buffer.concat([pre, head, pack.subarray(8 + pack.readUInt32LE(4)), ...data]));
+}
+
 // The host files themselves, under host/: the pack has only the pages a replay read, and a class the
-// replay never loaded (a tap on something it never touched) is read from these.
-const pack = fs.readFileSync(path.resolve(filesArg));
-const packed = JSON.parse(pack.toString("utf8", 8, 8 + pack.readUInt32LE(4)));
+// replay never loaded (a tap on something it never touched, another screen) is read from these.
 fs.rmSync(path.join(out, "host"), { recursive: true, force: true });
 let hostBytes = 0;
-for (const f of packed) {
+for (const f of new Map([...packed, ...jars].map((f) => [f.path, f])).values()) {
   if (!fs.existsSync(f.path)) throw new Error(`${f.path}: in the pack, not on this machine`);
   const dest = path.join(out, "host", f.path);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -134,4 +170,4 @@ fs.writeFileSync(path.join(out, "motu-web.json"), JSON.stringify({
 let bytes = 0;
 const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else bytes += fs.statSync(p).size; } };
 walk(out);
-console.log(`staged ${out} from ${path.relative(ROOT, site)}: ${(bytes / 1048576).toFixed(0)} MB on disk (hard links), ${packed.length} host files linked (${(hostBytes / 1048576).toFixed(0)} MB), ${Object.keys(stats).length} directories listed in host.json, renderer ${renderer}`);
+console.log(`staged ${out} from ${path.relative(ROOT, site)}: ${(bytes / 1048576).toFixed(0)} MB on disk (hard links), ${packed.length + jars.length} host files linked and ${loose.length} class files packed (${(hostBytes / 1048576).toFixed(0)} MB), ${Object.keys(stats).length} directories listed in host.json, renderer ${renderer}`);
