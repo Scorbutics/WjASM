@@ -4,6 +4,7 @@
 // path>, byte ranges of the host files a restored JVM reads (only below the directories it mounts:
 // JVM_MOUNTS, or the defaults below), for pages the packed files do not hold.
 //   node snap/web/serve.js [port]
+// SERVE_ALSO=/prefix=dir,…: those directories too, under those paths (a page's plugin kept elsewhere).
 "use strict";
 const http = require("http");
 const fs = require("fs");
@@ -13,6 +14,10 @@ const integrity = require("../integrity.js");
 const ROOT = path.resolve(__dirname, "../..");
 const PORT = Number(process.argv[2] || 8870);
 const MOUNTS = require("../../tools/env.js").mounts().map((r) => path.resolve(r) + "/");
+const ALSO = (process.env.SERVE_ALSO || "").split(",").filter(Boolean).map((e) => {
+  const [prefix, dir] = e.split("=");
+  return { prefix: "/" + prefix.replace(/^\/+|\/+$/g, "") + "/", dir: path.resolve(dir) };
+});
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".gz": "application/octet-stream", ".class": "application/octet-stream", ".json": "application/json" };
 
 http.createServer((req, res) => {
@@ -42,8 +47,9 @@ http.createServer((req, res) => {
     });
   }
   const host = pathname.startsWith("/host/");
-  const file = host ? path.resolve(pathname.slice("/host".length)) : path.join(ROOT, pathname);
-  if (host ? !MOUNTS.some((m) => file.startsWith(m)) : !file.startsWith(ROOT)) { res.writeHead(403).end(); return; }
+  const also = !host && ALSO.find((a) => pathname.startsWith(a.prefix));
+  const file = host ? path.resolve(pathname.slice("/host".length)) : also ? path.join(also.dir, pathname.slice(also.prefix.length)) : path.join(ROOT, pathname);
+  if (host ? !MOUNTS.some((m) => file.startsWith(m)) : !file.startsWith(also ? also.dir + "/" : ROOT)) { res.writeHead(403).end(); return; }
   fs.stat(file, (e, st) => {
     if (e || !st.isFile()) { res.writeHead(404).end(); return; }
     // A site file or snapshot damaged on disk is refused, not served (snap/integrity.js).

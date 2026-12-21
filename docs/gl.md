@@ -19,12 +19,12 @@ taken by the one renderer the page arms (`motu_webgl_arm`, asked by hwui's patch
   (`GL.createContext`). The build has no `OFFSCREENCANVAS_SUPPORT` and no `OFFSCREEN_FRAMEBUFFER`, so GL
   calls are not proxied: they run on the thread that made the context.
 - **How a frame leaves.** After each whole frame, `transferToImageBitmap()` (the GPU's picture, no
-  readback) is posted to the frame's main thread. `snap/web/snap-web.js` gives it to the page with the
+  readback) is posted to the frame's main thread. motu's page plugin (wjasm/page/motu.js, on `snap/web/snap-web.js`) gives it to the page with the
   tick's answer (`frame: "gl"`, sent as `frame: "bitmap"`). One picture per answer, in order. An answer
   can come before its picture: hwui lets the JVM go on once the frame is synced and draws it afterwards.
   Such an answer waits for its picture, up to 2 s, then goes as `none` (the page keeps what it shows).
 - **How the renderer knows.** `PageBridge.liveOnCanvas()` (robo/page-patches) reads one byte from
-  `/dev/motu-gl` (snap/frames-device.js). The page answers `1` only when it is a restored bridge page,
+  `/dev/motu-gl` (motu's wjasm/page/frames-device.js). The page answers `1` only when it is a restored bridge page,
   not `?cpu`, and WebGL2 works on an OffscreenCanvas in a worker (probed at start). On `1` it arms the
   pipeline. The Node runner has no such device, so snapshots are taken on the CPU path and hold no GL
   state. The context is made at the first live frame after a restore.

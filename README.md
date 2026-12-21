@@ -46,14 +46,10 @@ the in-browser renderer of [motu](https://github.com/Scorbutics/motu), which hol
 
 ## Setting up a machine
 
-Copy `local.env.example` to `local.env` (not committed). Set:
-- `APP`: an Android app with motu's unit-test classpath (`motu/android/build/classpath.txt`);
-- `PLAYWRIGHT`, if Playwright is not installed here.
-
-Everything else has a default:
-- `tools/env.js` serves the Node scripts, and `env.sh` the shell scripts;
-- the host directories mounted into the JVM are this repository, the app's repository, `~/.gradle`,
-  `~/.m2`, and the directory of any classpath entry outside those.
+Copy `local.env.example` to `local.env` (not committed), and set `PLAYWRIGHT` if Playwright is not
+installed here. `tools/env.js` reads it, for the Node scripts and the shell ones (`node tools/env.js <key>`).
+The host directories mounted into the JVM are this repository, `~/.gradle` and `~/.m2`, unless
+`JVM_MOUNTS` names others.
 
 The JDK build trees (`build/host`, `build/wasm`) hold the absolute path they were configured in. After
 moving a checkout, run `./build.sh host` and `./build.sh configure` again before the next HotSpot build.
@@ -74,6 +70,16 @@ They reach this JVM through two extension points of `build.sh`:
   names: a `JNI_OnLoad_<name>` there makes `<name>` a library built into the program);
 - `EXTRA_LINK=FILE`: one entry a line, in order: objects and archives (`*.o`, `*.a`) linked in, anything
   else a link option; `#` starts a comment.
+
+And what runs on it drives it through two plugins:
+
+- Node, `JVM_PLUGIN=<module>` (`snap/jvm-node.js`): `(api) => hooks`, with `api.push(text)` (standard
+  input), `snapshot()`, `resume()`, `exit(code)`; hooks `stdin` (live standard input), `preRun(FS)`,
+  `line(text)` (each line printed), `start()` (the program started, or the snapshot was restored).
+- Page, `&plugin=<url>` (`snap/web/snap-web.js`): an ES module, `export default (api) => hooks`, with
+  `api.push(text)`, `api.Module`, `line`, `status`, `mark`, `finish`; hooks `stdin`, `progress(step,
+  info)`, `preRun(FS)` (its devices), `hide(text)`, `line(text)`, `restored()`, `finish(code, error)`.
+  `snap/web/serve.js` serves a plugin kept elsewhere: `SERVE_ALSO=/prefix=dir,…`.
 
 ## License
 

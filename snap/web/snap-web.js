@@ -12,38 +12,48 @@
   const flags = (q.get("flags") || "-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=64m -XX:MaxMetaspaceSize=128m -Xmx128m -Xms16m --enable-native-access=ALL-UNNAMED").split(" ").filter(Boolean);
   const classes = (q.get("classes") || "Snap SnapProbe SnapProbe$Loaded Steps Taker ThreadList").split(" ").filter(Boolean);
   // mode=restore with &snap=<url>: a snapshot file written by snap/jvm-node.js (gzip if it ends in .gz)
-  // instead of IndexedDB; &files=<url>: host files it needs (motu wjasm/robo/pack-reads.js); &script=<url>: NRP
-  // messages fed to standard input after the restore, one per answer (as JVM_SCRIPT in jvm-node.js).
+  // instead of IndexedDB; &files=<url>: host files it needs (the pack of a recorded restore's reads).
   // &snapsplit=<part>,<total>: that snapshot in parts (fetchSnapshot).
-  const snapUrl = q.get("snap"), filesUrl = q.get("files"), scriptUrl = q.get("script");
-  // ?bridge (with mode=restore): the renderer of the page that frames this one, as motu's lagoon speaks to
-  // its in-browser renderer (@motujs/native-islands FrameSocket): NRP messages posted in as
-  // { motuNrp: text }, every answer posted back the same way, and motuNrpReady / motuNrpCredit /
-  // motuNrpProgress / motuNrpFailed around them.
-  const BRIDGE = q.has("bridge") && window.parent !== window;
-  const toParent = (m, transfer) => { if (BRIDGE) window.parent.postMessage(m, "*", transfer || []); };
+  const snapUrl = q.get("snap"), filesUrl = q.get("files");
+  // &plugin=<url>: an ES module that drives the program (a renderer's protocol, a scripted session); its
+  // default export (api) => hooks is called before anything is loaded:
+  //   api   { q, mode, spike, mark, status, line, finish, push(text), Module (once made) }
+  //         push: bytes into live standard input (browser-jvm's stdin shim)
+  //   hooks { stdin: true for live standard input, progress(step, info) ("runtime", "jvm"), preRun(FS)
+  //         (devices, files), hide(text) (true keeps a line off this page's log), line(text) (each line the
+  //         program prints, once logged), restored() (the threads are back), finish(code, error) }
+  let hooks = {};
 
   const PAGE = 65536, WORK = "/work", APP = WORK + "/app", JAVA_HOME = "/jdk";
   const spike = (window.__spike = { mode, done: false, code: null, lines: [], marks: {}, info: {} });
   const mark = (name) => { spike.marks[name] = Math.round(performance.now()); };
   const status = (s) => { document.getElementById("status").textContent = s; };
   const outEl = document.getElementById("out");
-  let onNrp = null;
   const line = (s) => {
-    const nrp = s.startsWith("NRP ");
-    // A bridge's answers carry its frames (PNG in base64): not kept, not shown.
-    if (!(BRIDGE && nrp)) { spike.lines.push(s); outEl.textContent += s + "\n"; }
+    if (!(hooks.hide && hooks.hide(s))) { spike.lines.push(s); outEl.textContent += s + "\n"; }
     if (!spike.marks.firstLine) mark("firstLine");
-    if (onNrp && s.startsWith("NRP ")) { try { onNrp(JSON.parse(s.slice(4))); } catch (e) { console.error(e); } }
+    if (hooks.line) { try { hooks.line(s); } catch (e) { console.error(e); } }
   };
   const finish = (code, error) => {
     spike.code = code; spike.error = error || null; spike.done = true; mark("done");
-    toParent({ motuNrpFailed: error ? String(error).slice(0, 300) : `the JVM exited with ${code}` });
+    if (hooks.finish) { try { hooks.finish(code, error); } catch (e) { console.error(e); } }
     status(`${mode}: ${error ? "error: " + error : "exit " + code} — ` + Object.entries(spike.marks).map(([k, v]) => `${k} ${v} ms`).join(", "));
   };
   window.addEventListener("error", (e) => { if (!spike.done) finish(-1, String(e.message)); });
   window.addEventListener("unhandledrejection", (e) => { if (!spike.done) finish(-1, e.reason && e.reason.errno !== undefined ? `ErrnoError ${e.reason.errno}` : String(e.reason && e.reason.stack || e.reason)); });
 
+  const api = { q, mode, spike, mark, status, line, finish, Module: null };
+  api.push = (text) => {
+    const Module = api.Module, bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox();
+    new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
+    Module._jvm_stdin_push(bytes.length);
+  };
+  if (q.get("plugin")) {
+    try { hooks = (await import(new URL(q.get("plugin"), location.href))).default(api) || {}; }
+    catch (e) { finish(-1, "plugin " + q.get("plugin") + ": " + (e && e.message || e)); return; }
+  }
+  const progress = (step, info) => { if (hooks.progress) hooks.progress(step, info || {}); };
+  // After the plugin: a page that frames this one learns why it stopped.
   if (!crossOriginIsolated) { finish(-1, "page is not cross-origin isolated"); return; }
 
   // IndexedDB: one store, snapshot records by key.
@@ -59,112 +69,6 @@
     tx.oncomplete = () => res(r.result);
     tx.onerror = () => rej(tx.error);
   });
-
-  // Raw frames by the renderer's sequence number (frames-device.js), and the PNG the lagoon is sent: the
-  // browser's own encoder, as CheerpJ's page does, not one in the JVM.
-  const rawFrames = new Map();
-
-  // Live frames drawn on the GPU (motu aosp-wasm/gl/SkiaWebGLOffscreen.cpp): hwui's render thread, a worker, posts
-  // each as an ImageBitmap. A restored page that answers a page in this browser asks for them (not
-  // `?cpu`, and WebGL2 on an OffscreenCanvas here). One per answer naming a GL frame ("gl"), in order:
-  // an answer can come before its frame (hwui lets the JVM go on once the frame is synced, and draws
-  // it after), and then waits for it.
-  // Asked where the render thread will ask it, in a worker (a browser may have WebGL2 on its page and not
-  // in a worker); answered long before the renderer asks (it asks after the restore, at its first frame).
-  const GL_ASKED = BRIDGE && mode === "restore" && !q.has("cpu") && typeof OffscreenCanvas !== "undefined";
-  let GL_WANTED = false;
-  if (GL_ASKED) {
-    const probe = new Worker(URL.createObjectURL(new Blob([
-      'let ok = false; try { const gl = new OffscreenCanvas(1, 1).getContext("webgl2"); ok = !!gl; gl?.getExtension("WEBGL_lose_context")?.loseContext(); } catch {} postMessage(ok);',
-    ], { type: "text/javascript" })));
-    probe.onmessage = (e) => { GL_WANTED = e.data === true; probe.terminate(); };
-  }
-  let glLatest = null, glMade = 0, glTaken = 0, glOrder = Promise.resolve();
-  // Answers waiting for their picture, oldest first: a page that has the next tick on its way while this
-  // one's picture is drawn (see `pictures`) has more than one.
-  const glWaiters = [];
-  if (GL_ASKED) {
-    const Native = window.Worker;
-    const Hooked = function (...args) {
-      const w = new Native(...args);
-      w.addEventListener("message", (e) => {
-        const d = e.data;
-        if (!d || !(d.motuGLFrame || d.motuGLPixels)) return;
-        // Pixels: the pipeline's fallback without the GPU. Made bitmaps in order, as frames come.
-        glOrder = glOrder.then(async () => {
-          const bitmap = d.motuGLFrame || await createImageBitmap(new ImageData(new Uint8ClampedArray(d.motuGLPixels), d.width, d.height));
-          glLatest?.bitmap.close();
-          glLatest = { bitmap, width: d.width, height: d.height };
-          glMade++;
-          serveGl();
-        });
-      });
-      return w;
-    };
-    Hooked.prototype = Native.prototype;
-    window.Worker = Hooked;
-  }
-  const takeGl = () => { const f = glLatest; glLatest = null; glTaken = Math.max(glTaken, glMade); return f; };
-  function serveGl() {
-    while (glWaiters.length && glMade >= glWaiters[0].need) { const w = glWaiters.shift(); clearTimeout(w.timer); w.ok(takeGl()); }
-  }
-  // The picture of the next answer that has one: the render thread's next frame, in order.
-  function nextGlFrame(ms) {
-    const need = ++glTaken;
-    if (glMade >= need) return Promise.resolve(takeGl());
-    return new Promise((ok) => {
-      const w = { need, ok, timer: 0 };
-      w.timer = setTimeout(() => { const i = glWaiters.indexOf(w); if (i >= 0) glWaiters.splice(i, 1); ok(takeGl()); }, ms);
-      glWaiters.push(w);
-    });
-  }
-  let canvas = null;
-  async function pngOf(f) {
-    const t = performance.now();
-    if (!canvas || canvas.width !== f.width || canvas.height !== f.height) canvas = new OffscreenCanvas(f.width, f.height);
-    canvas.getContext("2d").putImageData(new ImageData(WjasmFrames.toRgba(f.pixels), f.width, f.height), 0, 0);
-    const blob = await canvas.convertToBlob({ type: "image/png" });
-    const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
-    const out = { frame: "png", png: url.slice(url.indexOf(",") + 1), width: f.width, height: f.height };
-    if (crypto.subtle) out.pngSha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    spike.info.pngMs = (spike.info.pngMs || 0) + (performance.now() - t); spike.info.pngs = (spike.info.pngs || 0) + 1;
-    return out;
-  }
-
-  // The picture as decoded pixels, moved to the page that asked for them (motu's FrameSocket says so once
-  // it is ready): no PNG to encode here and decode there.
-  // Made in a worker: this thread answers the JVM's file system calls (PROXY_TO_PTHREAD), and the
-  // swizzle and the bitmap are some 12 ms a frame it would not answer them.
-  let bitmaps = false, bitmapWorker = null, bitmapNext = 0;
-  // The page takes a tick's picture apart from its answer (motu's FrameSocket says so with `bitmaps`):
-  // the answer goes as soon as the JVM gives it, and the page sends the next request while the render
-  // thread still draws this one's picture — the JVM's thread and the render thread work at the same time.
-  let pictures = false;
-  const bitmapWaiting = new Map();
-  const BITMAP_WORKER = `onmessage = async (e) => {
-    const { id, width, height, buffer, offset } = e.data;
-    const words = new Uint32Array(buffer, offset, width * height);
-    for (let i = 0; i < words.length; i++) { const v = words[i]; words[i] = (v & 0xff00ff00) | ((v >>> 16) & 0xff) | ((v & 0xff) << 16); }
-    const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(buffer, offset, width * height * 4), width, height));
-    postMessage({ id, bitmap }, [bitmap]);
-  };`;
-  function bitmapOf(f) {
-    const t = performance.now();
-    if (!bitmapWorker) {
-      bitmapWorker = new Worker(URL.createObjectURL(new Blob([BITMAP_WORKER], { type: "text/javascript" })));
-      bitmapWorker.onmessage = (e) => { const w = bitmapWaiting.get(e.data.id); bitmapWaiting.delete(e.data.id); w && w(e.data.bitmap); };
-    }
-    // The record's own copy goes to the worker whole when the pixels are all of it; else a copy of them.
-    const px = f.pixels.byteLength + 24 === f.pixels.buffer.byteLength && f.pixels.byteOffset === 24 ? f.pixels : f.pixels.slice();
-    const id = ++bitmapNext;
-    return new Promise((ok) => {
-      bitmapWaiting.set(id, (bitmap) => {
-        spike.info.bitmapMs = (spike.info.bitmapMs || 0) + (performance.now() - t); spike.info.bitmaps = (spike.info.bitmaps || 0) + 1;
-        ok(bitmap);
-      });
-      bitmapWorker.postMessage({ id, width: f.width, height: f.height, buffer: px.buffer, offset: px.byteOffset }, [px.buffer]);
-    });
-  }
 
   async function fetchBytes(url) {
     const r = await fetch(url);
@@ -407,8 +311,7 @@
 
   try {
     mark("start");
-    toParent({ motuNrpCredit: { text: "WjASM: OpenJDK in WebAssembly", href: "https://github.com/Scorbutics/WjASM" } });
-    toParent({ motuNrpProgress: { step: "runtime", at: Math.round(performance.now()) } });
+    progress("runtime");
     let snap = null;
     const loads = [
       JvmHost.fetchBundle(site + "/jdk.bundle.gz"),
@@ -421,18 +324,16 @@
     const mountsLoad = !filesUrl ? null : hostUrl
       ? fetch(hostUrl).then((r) => r.json()).then((h) => { hostMounts = h.mounts; hostTable = h.stats; })
       : fetch("/host-mounts").then((r) => r.json()).then((m) => { hostMounts = m; });
-    loads.push(scriptUrl ? fetch(scriptUrl).then((r) => r.text()) : null);
-    const [jdk, wasmModule, , stored, pack, scriptText] = await Promise.all(loads);
+    const [jdk, wasmModule, , stored, pack] = await Promise.all(loads);
     await mountsLoad;
     mark("loaded");
-    toParent({ motuNrpProgress: { step: "jvm", bytes: spike.info.downloaded || 0, at: Math.round(performance.now()) } });
+    progress("jvm", { bytes: spike.info.downloaded || 0 });
     if (mode === "restore") {
       if (!stored) throw new Error("no snapshot named " + key);
       snap = stored;
       spike.info.snapshotBytes = snap.data.byteLength;
       spike.info.memoryMB = Math.round(snap.byteLength / 1048576);
     }
-    const script = scriptText ? scriptText.split("\n").filter((l) => l.trim() && !l.startsWith("!")) : [];
     const appFiles = mode === "restore" || !classes.length || q.get("classes") === "" ? [] : await Promise.all(classes.map(async (c) => {
       const r = await fetch("../../probes/classes/" + encodeURIComponent(c) + ".class");
       if (!r.ok) throw new Error("class " + c + ": " + r.status);
@@ -458,18 +359,8 @@
         Object.assign(Module.ENV, { HOME: "/home/java", USER: "java", LANG: "C.UTF-8" });
         if (pack) { writePackedFiles(FS, pack); hookHostLookups(FS); }
         if (snap) { mkdirp(FS, snap.js.cwd); restoreJsState(FS, snap.js); }
-        // /dev/motu-frames: a renderer on the page transport (PAGE=1) writes its frames there, raw; the
-        // answer that names one follows (frame "rgba" / "raw"), and gets the picture made here.
-        WjasmFrames.frameDevice(FS, (f) => { rawFrames.set(f.seq, f); });
-        WjasmFrames.glDevice(FS, () => {
-          const yes = GL_WANTED && bitmaps && typeof Module._motu_webgl_arm === "function";
-          // `wjasm-gl` = "raster" in this origin's storage: the pipeline's fallback without the GPU, to test it.
-          let raster = false; try { raster = localStorage.getItem("wjasm-gl") === "raster"; } catch {}
-          if (yes) Module._motu_webgl_arm(raster ? 2 : 1);
-          spike.info.gl = yes;
-          return yes;
-        });
-        if (script.length || BRIDGE) {
+        if (hooks.preRun) hooks.preRun(FS);
+        if (hooks.stdin) {
           // Live standard input (browser-jvm's stdin shim), FIONREAD answered from it. The standard
           // streams exist once FS.init has run (default devices: print and printErr still apply).
           if (!FS.getStream(0)) FS.init();
@@ -486,6 +377,7 @@
       onExit: (code) => finish(code),
       onAbort: (what) => finish(-1, "abort: " + what),
     };
+    api.Module = Module;
 
     if (mode === "snapshot") {
       Module.onSnapshot = async () => {
@@ -521,105 +413,7 @@
       Module.onRuntimeInitialized = () => {
         spike.info.threads = Module.snapResumeThreads();
         mark("resumed");
-        if (BRIDGE) {
-          // Each request goes in under a sequence number of this page's (the renderer has answered the
-          // snapshot's own requests already), and its answers go back under the page's.
-          const push = (text) => {
-            const bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox();
-            new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
-            Module._jvm_stdin_push(bytes.length);
-          };
-          const theirs = new Map();
-          let ours = 1000;
-          // In order: an answer whose picture is being encoded holds back the ones after it.
-          let inOrder = Promise.resolve(), picturesInOrder = Promise.resolve();
-          onNrp = (m) => {
-            if (!theirs.has(m.seq)) return;
-            const { seq, type } = theirs.get(m.seq);
-            if (m.type !== "event") theirs.delete(m.seq);
-            const raw = m.type !== "event" && (m.frame === "rgba" || m.frame === "raw") ? rawFrames.get(m.seq) : null;
-            const gl = m.type !== "event" && m.frame === "gl";
-            if (raw) rawFrames.delete(m.seq);
-            inOrder = inOrder
-              .then(async () => {
-                if (gl && pictures && type === "tick") {
-                  // Its picture follows on its own (in order), when the render thread has drawn it.
-                  const f = nextGlFrame(2000);
-                  picturesInOrder = picturesInOrder.then(() => f).then((f) => {
-                    if (f) toParent({ motuNrpPicture: { seq, width: f.width, height: f.height }, motuNrpBitmap: f.bitmap }, [f.bitmap]);
-                  });
-                  return toParent({ motuNrp: JSON.stringify({ ...m, frame: "follows", seq }) });
-                }
-                if (gl) {
-                  const f = await nextGlFrame(2000);
-                  if (f) return toParent({ motuNrp: JSON.stringify({ ...m, frame: "bitmap", width: f.width, height: f.height, seq }), motuNrpBitmap: f.bitmap }, [f.bitmap]);
-                  return toParent({ motuNrp: JSON.stringify({ ...m, frame: "none", seq }) }); // the page keeps what it shows
-                }
-                if (raw && bitmaps) {
-                  const bitmap = await bitmapOf(raw);
-                  return toParent({ motuNrp: JSON.stringify({ ...m, frame: "bitmap", width: raw.width, height: raw.height, seq }), motuNrpBitmap: bitmap }, [bitmap]);
-                }
-                toParent({ motuNrp: JSON.stringify({ ...m, ...(raw ? await pngOf(raw) : {}), seq }) });
-              })
-              .catch((e) => toParent({ motuNrp: JSON.stringify({ type: "error", seq, code: 2, message: "WjASM: " + (e && e.message || e) }) }));
-          };
-          addEventListener("message", (e) => {
-            if (e.source === window.parent && e.data?.motuNrpBitmaps === true) { bitmaps = true; pictures = e.data.motuNrpPictures === true; return; }
-            if (e.source !== window.parent || typeof e.data?.motuNrp !== "string") return;
-            const msg = JSON.parse(e.data.motuNrp);
-            const s = ++ours;
-            theirs.set(s, { seq: msg.seq, type: msg.type });
-            push(JSON.stringify({ ...msg, seq: s }) + "\n");
-          });
-          toParent({ motuNrpProgress: { step: "screen", at: Math.round(performance.now()) } });
-          toParent({ motuNrpReady: true });
-          status("bridge: answering the page that framed this one");
-          return;
-        }
-        if (script.length) {
-          // One message at a time: the next once the renderer has answered (mark "seq<n>").
-          let at = 0, waiting = null;
-          spike.answers = [];
-          const push = (text) => {
-            const bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox();
-            new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
-            Module._jvm_stdin_push(bytes.length);
-          };
-          const next = () => {
-            if (at >= script.length) return;
-            const l = script[at++];
-            waiting = JSON.parse(l).seq;
-            push(l + "\n");
-          };
-          onNrp = (m) => {
-            if (m.seq !== waiting) return;
-            mark("seq" + m.seq);
-            spike.answers.push(m);
-            waiting = null;
-            if (m.semantics) line("SEMANTICS seq " + m.seq + ": " + m.semantics.text.replace(/\n/g, " | "));
-            if (m.png) {
-              // Phase 4: the frame Skia drew (CPU raster, PNG in the reply) onto the page's canvas; mark
-              // "frame<n>" once it is on screen, and hash the canvas pixels so restores compare by what shows.
-              const seq = m.seq, png = m.png;
-              delete m.png;
-              (async () => {
-                const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
-                const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
-                const canvas = document.getElementById("frame");
-                canvas.width = bmp.width; canvas.height = bmp.height;
-                const ctx = canvas.getContext("2d", { willReadFrequently: true });
-                ctx.drawImage(bmp, 0, 0);
-                await new Promise(requestAnimationFrame);
-                mark("frame" + seq);
-                const px = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
-                const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", px)), (b) => b.toString(16).padStart(2, "0")).join("");
-                (spike.frames = spike.frames || []).push({ seq, width: bmp.width, height: bmp.height, pngSha256: m.pngSha256, canvasSha256: sha });
-              })().catch((e) => console.error(e));
-            }
-            next();
-          };
-          next();
-        }
+        if (hooks.restored) hooks.restored();
       };
     } else {
       Module.instantiateWasm = (imports, done) => {
