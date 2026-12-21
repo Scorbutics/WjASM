@@ -1,9 +1,19 @@
-# WjASM
+# WjASM: run Java in WebAssembly, a real OpenJDK with a JIT
 
-OpenJDK in WebAssembly that starts from a snapshot: a warm JVM, saved and restored, threads and all, in
-Node or the browser, with a JIT that compiles Java bytecode to wasm as it runs. It is only the JVM:
-[motu](https://github.com/Scorbutics/motu) runs Android UI (Robolectric, Jetpack Compose) on it, in a
-page, and holds everything Android.
+WjASM is OpenJDK in WebAssembly that starts from a snapshot: a warm JVM, saved and restored, threads and
+all, in Node or the browser, with a JIT that compiles Java bytecode to wasm as it runs. It runs the full
+JDK, not a subset: reflection, class loading, threads, `java.nio`, the class library as OpenJDK ships it.
+
+**See it run:** [an Android app (Jetpack Compose, through Robolectric) in a browser
+tab](https://motu.bulgarelli.dev/Scorbutics/motu/latest/wasm), restored from a snapshot and drawn
+live. [motu](https://github.com/Scorbutics/motu) holds everything Android; WjASM is only the JVM.
+
+What it does that the [related projects](#related-projects) do not, together:
+- **HotSpot itself** (OpenJDK 27, its Zero interpreter), so Java behaves as on a desktop JVM;
+- **snapshots**: a JVM that has started, loaded its classes and compiled its hot code is saved and
+  restored in seconds, in another process or another browser;
+- **a JIT to wasm**: hot methods become wasm modules at run time, with no per-app build step;
+- **faster than CheerpJ** on the same Android screens, and first drawn up to 8 times sooner (below).
 
 - **Base:** [browser-jvm](https://github.com/uhvesta/browser-jvm), which is OpenJDK 27's Zero
   interpreter built with Emscripten.
@@ -43,6 +53,23 @@ page, and holds everything Android.
 
 Earlier figures, from the AOT tier to the decision, are in [SPIKE.md](SPIKE.md) (phases 0–5) and
 [AOT.md](AOT.md) (the compiler, the fence fix that matched CheerpJ, startup, the snapshot shrink).
+
+## Related projects
+
+Running the JVM, or Java, on the web has been done many ways; pick the one that fits.
+
+| Project | What it is | Compared with WjASM |
+| :-- | :-- | :-- |
+| [browser-jvm](https://github.com/uhvesta/browser-jvm) | OpenJDK's Zero interpreter built with Emscripten | WjASM's base: WjASM adds the snapshots, the JIT, plugins, and the fixes it needed |
+| [CheerpJ](https://cheerpj.com/) | A JVM for the browser by Leaning Technologies, with its own JIT | Commercial and closed source; WjASM is open and is HotSpot itself. Measured against it below |
+| [TeaVM](https://teavm.org/) | Ahead-of-time compiler from bytecode to JavaScript and wasm | Compiles one application ahead of time, with a class library of its own; WjASM runs bytecode as it is, on OpenJDK's library |
+| [GraalVM Web Image](https://www.graalvm.org/) | Native Image compiling a closed-world Java application to wasm | Same trade as TeaVM: small and fast, but closed-world; WjASM loads classes at run time |
+| [JWebAssembly](https://github.com/i-net-software/JWebAssembly), [Bytecoder](https://github.com/mirkosertic/Bytecoder) | Ahead-of-time compilers from bytecode to wasm | As above |
+| [DoppioJVM](https://github.com/plasma-umass/doppio) | A JVM interpreter written in TypeScript | Interprets in JavaScript; WjASM is HotSpot compiled to wasm |
+
+Building on WjASM rather than starting over: a host drives it through a plugin of the Node runner or
+of the page (below), with no fork; fixes that are not about snapshots or the JIT belong upstream in
+browser-jvm.
 
 ## Layout
 
