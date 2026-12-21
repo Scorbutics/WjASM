@@ -608,8 +608,11 @@ How it is built, and its limits:
 
 - **Shared contexts are one WebGL context.** WebGL cannot share, so each guest context's settings are saved and put back.
   Settings outside the saved list (stencil and depth functions, pixel alignment) leak from one context to the other.
-- **One thread only.** A WebGL context belongs to the thread that made it; a second thread using it stops the program with
-  a message, also when it only frees a texture.
+- **One thread draws.** A WebGL context belongs to the thread that made it. Another thread may make a context of the same
+  group current, to free what it no longer uses (a garbage collector, a resource's destructor): its deletions wait and are
+  made by the owning thread at its next `eglMakeCurrent` or `eglSwapBuffers`; it is answered `glGetError`, `glFlush`,
+  `glFinish` and `glGetString`. Any other call there stops the program with a message naming it. A GL call with no context
+  current is ignored, as on Android (since 2026-12-21; see below).
 - **A window's frame is read back** and given to `ecv_window_post`, which puts it on the app's `Surface` (below).
 - **Link options:** hwui's WebGL pipeline in `java.wasm` uses `-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2`. This needs
   `-sFULL_ES2=1` as well: many libraries draw from memory arrays, which WebGL lacks. With that option
@@ -636,7 +639,8 @@ that the bar moves.
   `probes/apps/psdk/README.md`.
 - **A snapshot cannot hold a native thread's stack.** Take it with the library loaded and idle; show the surface after the
   restore.
-- **Time per frame:** see the same file. Each OpenGL frame still goes GPU to memory, then to a canvas.
+- **Time per frame:** see the same file. Each OpenGL frame is still read back from the GPU (`glReadPixels`, about 3.4 ms at
+  720x400 in Chrome's software renderer), then given to the window; `eglSwapBuffers` logs both every 1,800 frames.
 - **A stall of about 2 s every 4.3 s, found and explained:** it is in Android's host code, for any library that posts frames.
   hwui's `ThreadBase::waitForWork` keeps its wait in an `int`. Work to do now is queued with the time 0, so the wait is
   `0 - now` in 32 bits of nanoseconds: positive for half of every 2^32 ns, and the render thread sleeps with work in its queue.
@@ -834,6 +838,10 @@ Without a profile, `translate.py` still leaves the image out (a module and no co
   and its cold part 36.9 MB, against 88.6 MB; libc++ (no profile) goes from 5.5 to 4.4 MB. In Chrome, from a snapshot:
   132 frames right, 18 black while Ruby starts, none wrong, as with whole modules. That run did not say whether the cold
   part was loaded; the loader now logs it ("a function outside the profile was called").
+- It is (2026-12-21): 12 s after the page starts, before the engine's first frame, the 36.9 MB cold part loads. The first 60
+  frames have one of about 0.6 s, in each run: likely that module compiling; not measured apart.
+- Time per frame, as in the sample's README (`surface.sh speed`, 5,400 frames, three runs): 9.41, 9.49 and 9.38 ms, against
+  9.4, 9.7 and 9.6 with whole modules: loading in pieces costs nothing once loaded.
 
 **Not done:** a profile from more than one screen; fetching the cold part before it is needed.
 
@@ -960,6 +968,37 @@ conformance test, and a static relink with a hand-written shim per library.
   the AOSP code already linked (androidfw's assets, hwui's bitmaps) under the NDK wrappers.
 - **Practical note:** a relinked `java.wasm` takes whatever AOT method set `deps/jdksrc`'s `cpu/zero`
   holds at link time. Check that no AOT rewrite (`aot/app-site.sh`) is running before relinking.
+
+### Sound, touch, GL from other threads, faster frames (2026-12-21)
+
+The sample engine, loaded in pieces, on a `java.wasm` linked with motu's libandroid and libOpenSLES extensions
+(`android-browser/native-libs/test/site.sh`). Each check runs in Chrome from a snapshot; `surface.sh` names them.
+
+- **Sound** (`ndk/opensles.inc` in motu: an engine, an output mix, buffer-queue players, each a stream of motu's `audio.c`).
+  The engine's OpenAL opens it with `dlopen` and plays through it. `test/ndk.sh` checks it against stand-in classes, 35 checks.
+  In a page the PCM goes to a ring in the program's memory, read by an AudioWorklet: nothing passes through the page's main
+  thread but the setting up. `surface.sh played` plays a looping 440 Hz tone from Ruby for about 4 minutes: 48,000 frames a
+  second, the peak at 0.218 as made, **no underrun**. The two steps to that:
+  - Proxying each chunk to the page's main thread delivered about 7,000 frames a second of 48,000: about 600 chunks late.
+  - With the worklet, still 8 to 10 underruns per run, one about 2 s after each of the JVM's young collections (7 to 117 ms).
+    The stream's thread also wrote each chunk to the app's AudioTrack, through JNI, and that waits out the collection, longer
+    than the 2 bursts of the device's buffer. Now, in a page, the chunk goes to the page only (`motu_audio_sink` returns 1;
+    the AudioTrack is still made, played, paused and stopped), and the buffer there is 125 ms. The worklet keeps about 100 ms
+    ahead and plays up to 0.5% faster or slower to hold it: `audio.c`'s clock and the sound device's drift apart.
+- **Touch:** motu's `Touch` from the page to the app's SurfaceView, then to the engine's `on_touch_began/moved/ended` through
+  JNI. `surface.sh played` sends a press at (100, 300), a move and a release: Ruby gets the three, at the right places.
+- **GL from other threads** (`rt/gles.inc`): another thread may make a context of the same group current and free textures,
+  buffers and the like; they are deleted by the drawing thread at its next swap. `test/gl/run.sh` does it from a second
+  thread at frame 1: no error, the texture gone after the swap; the frames are the same as before (25,103 bytes differ, by at
+  most 1, from the desktop driver's).
+- **Frames:** each frame used to be flipped, then its red and blue swapped, then copied into a Java bitmap by `Ndk.post`
+  (3.6 to 4.7 ms with the reading back). Now one pass flips and swaps, and motu's `SurfaceLayers.post` copies straight into
+  the SurfaceView's spare buffer: 0.6 ms arranging, 0.4 in `Ndk.post`. Reading the frame back from the GPU is the rest, 3.5 ms.
+  `surface.sh speed 5400`, from frame 600: **5.92 and 5.92 ms a frame** (169 frames a second), against 9.43 before; a third
+  run while another Chrome loaded the machine, 10.6. `surface.sh chrome`: 132 frames right, 18 black while Ruby starts, none wrong.
+
+**Not done:** reading frames back without waiting (a pixel buffer, a frame later; a frame drawn once and then left would
+never show); a real game; the app's own screens; sound from more than one player at once in a page.
 
 ## Answers to the brief's questions
 
