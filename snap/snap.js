@@ -19,10 +19,10 @@ addToLibrary({
     debug: null,  // read at run time: a library object's fields are evaluated at link time
     // The thread's Asyncify state, for JIT-compiled code (jit/bytecode_jit.hpp, SNAPSHOTS): 0, 1 unwinding,
     // 2 rewinding. That code is not instrumented: it checks this word after each call that may park.
-    jit(v) { if (wasmExports['jit_async_addr']) HEAP32[wasmExports['jit_async_addr']() >> 2] = v; },
+    jit(v) { if (wasmExports['jit_async_addr']) HEAP32[wasmExports['jit_async_addr']() >>> 2] = v; },
     log(e, what) {
-      var d = HEAPU32[(e + 32) >> 2];
-      err(`snap: ${what} table=${wasmTable.length} thread=${HEAPU32[(e + 8) >> 2]} start=${HEAPU32[(e + 12) >> 2]} arg=${HEAPU32[(e + 16) >> 2]} tls=${HEAPU32[(e + 20) >> 2]} sp=${HEAPU32[(e + 24) >> 2]} buf=${HEAPU32[d >> 2] - d - 8}B`);
+      var d = HEAPU32[(e + 32) >>> 2];
+      err(`snap: ${what} table=${wasmTable.length} thread=${HEAPU32[(e + 8) >>> 2]} start=${HEAPU32[(e + 12) >>> 2]} arg=${HEAPU32[(e + 16) >>> 2]} tls=${HEAPU32[(e + 20) >>> 2]} sp=${HEAPU32[(e + 24) >>> 2]} buf=${HEAPU32[d >>> 2] - d - 8}B`);
     },
   },
 
@@ -54,7 +54,7 @@ addToLibrary({
     }
     Snap.unwinding = e;
     Snap.jit(1);
-    wasmExports['asyncify_start_unwind'](HEAPU32[(e + 32) >> 2]);
+    wasmExports['asyncify_start_unwind'](HEAPU32[(e + 32) >>> 2]);
   },
 
   // Emscripten points a new thread's stack pointer at the top of its stack
@@ -70,7 +70,7 @@ addToLibrary({
     var reg = _snap_registry_addr();
     for (var i = 0; i < 64; i++) {
       var e = reg + 16 + i * 36;
-      if (HEAP32[e >> 2] === 3 && HEAPU32[(e + 8) >> 2] === pthread_ptr) sp = HEAPU32[(e + 24) >> 2];
+      if (HEAP32[e >>> 2] === 3 && HEAPU32[(e + 8) >>> 2] === pthread_ptr >>> 0) sp = HEAPU32[(e + 24) >>> 2];
     }
     stackRestore(sp);
   },
@@ -87,14 +87,14 @@ addToLibrary({
   $snapRewind__deps: ['$wasmTable', '$Snap', '$stackRestore', 'snap_set_tls_base'],
   $snapRewind: (e, entry, arg) => {
     if (Snap.debug ??= typeof process == 'object' && !!process.env.SNAP_DEBUG) Snap.log(e, 'resume');
-    _snap_set_tls_base(HEAPU32[(e + 20) >> 2]);
-    stackRestore(HEAPU32[(e + 24) >> 2]);
-    Atomics.store(HEAP32, e >> 2, 1);
+    _snap_set_tls_base(HEAPU32[(e + 20) >>> 2]);
+    stackRestore(HEAPU32[(e + 24) >>> 2]);
+    Atomics.store(HEAP32, e >>> 2, 1);
     // JIT-compiled code on this stack: in this thread's table before the rewind reaches it.
     if (wasmExports['jit_restore_thread']) wasmExports['jit_restore_thread']();
     Snap.jit(2);
     Snap.rewinding = true;
-    wasmExports['asyncify_start_rewind'](HEAPU32[(e + 32) >> 2]);
+    wasmExports['asyncify_start_rewind'](HEAPU32[(e + 32) >>> 2]);
     try {
       return entry(arg);
     } catch (x) {
@@ -111,15 +111,15 @@ addToLibrary({
     var entry = getWasmTableEntry(ptr);
     var e = _snap_entry_self();
     var result;
-    if (e && Atomics.load(HEAP32, e >> 2) === 3) {
+    if (e && Atomics.load(HEAP32, e >>> 2) === 3) {
       // A thread of the snapshot, started again in a restored instance.
       // Debug (SNAP_BARRIER): rewind only once every restored thread is here.
       if (typeof process == 'object' && process.env.SNAP_BARRIER) {
         var reg0 = _snap_registry_addr();
-        Atomics.add(HEAP32, (reg0 + 8) >> 2, 1);
-        Atomics.notify(HEAP32, (reg0 + 8) >> 2);
+        Atomics.add(HEAP32, (reg0 + 8) >>> 2, 1);
+        Atomics.notify(HEAP32, (reg0 + 8) >>> 2);
         var want = Number(process.env.SNAP_BARRIER);
-        while (Atomics.load(HEAP32, (reg0 + 8) >> 2) < want) Atomics.wait(HEAP32, (reg0 + 8) >> 2, Atomics.load(HEAP32, (reg0 + 8) >> 2), 100);
+        while (Atomics.load(HEAP32, (reg0 + 8) >>> 2) < want) Atomics.wait(HEAP32, (reg0 + 8) >>> 2, Atomics.load(HEAP32, (reg0 + 8) >>> 2), 100);
       }
       result = snapRewind(e, entry, arg);
     } else {
@@ -155,24 +155,24 @@ addToLibrary({
       wasmExports['asyncify_stop_unwind']();
       Snap.unwinding = 0;
       Snap.jit(0);
-      Atomics.store(HEAP32, e >> 2, 3);
+      Atomics.store(HEAP32, e >>> 2, 3);
       if (Snap.debug ??= typeof process == 'object' && !!process.env.SNAP_DEBUG) Snap.log(e, 'parked');
       var reg = _snap_registry_addr();
-      Atomics.add(HEAP32, (reg + 8) >> 2, 1);
-      Atomics.notify(HEAP32, (reg + 8) >> 2);
-      if (HEAP32[(e + 4) >> 2]) {
+      Atomics.add(HEAP32, (reg + 8) >>> 2, 1);
+      Atomics.notify(HEAP32, (reg + 8) >>> 2);
+      if (HEAP32[(e + 4) >>> 2]) {
         // The taker parks last: wait for the others, then hand memory over.
         var live = _snap_live_count();
         for (;;) {
-          var n = Atomics.load(HEAP32, (reg + 8) >> 2);
+          var n = Atomics.load(HEAP32, (reg + 8) >>> 2);
           if (n >= live) break;
-          Atomics.wait(HEAP32, (reg + 8) >> 2, n, 1000);
+          Atomics.wait(HEAP32, (reg + 8) >>> 2, n, 1000);
         }
         postMessage({ cmd: CMD_CALL_HANDLER, handler: 'onSnapshot', args: [] });
       }
       // Resumed in this same process when the host bumps the generation.
-      var gen = Atomics.load(HEAP32, (reg + 12) >> 2);
-      Atomics.waitAsync(HEAP32, (reg + 12) >> 2, gen).value.then(() => {
+      var gen = Atomics.load(HEAP32, (reg + 12) >>> 2);
+      Atomics.waitAsync(HEAP32, (reg + 12) >>> 2, gen).value.then(() => {
         back();
       });
       runtimeKeepalivePush();
@@ -194,7 +194,7 @@ addToLibrary({
     'emscripten_main_runtime_thread_id', '$spawnThread', 'snap_registry_addr'],
   $snapRestoreRuntime: () => {
     var main = _emscripten_main_runtime_thread_id();
-    if (Module.snapDebug) err(`snap: main=${main} self=${HEAPU32[main >> 2]} mem=${HEAP8.length}`);
+    if (Module.snapDebug) err(`snap: main=${main} self=${HEAPU32[main >>> 2]} mem=${HEAP8.length}`);
     __emscripten_init_main_thread_js(main);
     __emscripten_thread_mailbox_await(main);
   },
@@ -205,7 +205,7 @@ addToLibrary({
   $proxyToMainThread__deps: ['_emscripten_run_js_on_main_thread', '$serializeProxiedArgs', '$withStackSave', 'snap_js_depth_addr'],
   $proxyToMainThread: (funcIndex, emAsmAddr, proxyMode, ...callArgs) => withStackSave(() => {
     var [bufPtr, bufSize] = serializeProxiedArgs(callArgs);
-    var depth = _snap_js_depth_addr() >> 2;
+    var depth = _snap_js_depth_addr() >>> 2;
     HEAP32[depth]++;
     try {
       return __emscripten_run_js_on_main_thread(funcIndex, emAsmAddr, bufSize, bufPtr, proxyMode);
@@ -219,7 +219,7 @@ addToLibrary({
   $snapRequest__deps: ['snap_request'],
   $snapRequest: () => _snap_request(),
   $snapFfiLast__deps: ['snap_ffi_last_addr'],
-  $snapFfiLast: () => { const a = _snap_ffi_last_addr() >> 2; return { fn: HEAP32[a], key: HEAP32[a + 1] }; },
+  $snapFfiLast: () => { const a = _snap_ffi_last_addr() >>> 2; return { fn: HEAP32[a], key: HEAP32[a + 1] }; },
   $snapCounts__deps: ['snap_live_count', 'snap_parked_count'],
   $snapCounts: () => ({ live: _snap_live_count(), parked: _snap_parked_count() }),
 
@@ -227,31 +227,31 @@ addToLibrary({
   $snapContinue__deps: ['snap_registry_addr'],
   $snapContinue: () => {
     var reg = _snap_registry_addr();
-    HEAP32[(reg + 4) >> 2] = 0;
-    HEAP32[(reg + 8) >> 2] = 0;
-    Atomics.add(HEAP32, (reg + 12) >> 2, 1);
-    Atomics.notify(HEAP32, (reg + 12) >> 2);
+    HEAP32[(reg + 4) >>> 2] = 0;
+    HEAP32[(reg + 8) >>> 2] = 0;
+    Atomics.add(HEAP32, (reg + 12) >>> 2, 1);
+    Atomics.notify(HEAP32, (reg + 12) >>> 2);
   },
 
   $snapResumeThreads__deps: ['$spawnThread', 'snap_registry_addr', 'snap_debug_addr', '_emscripten_thread_set_strongref', '$runtimeKeepalivePush'],
   $snapResumeThreads: () => {
-    if (typeof process == 'object' && process.env.SNAP_DEBUG) HEAP32[_snap_debug_addr() >> 2] = 1;
+    if (typeof process == 'object' && process.env.SNAP_DEBUG) HEAP32[_snap_debug_addr() >>> 2] = 1;
     // As callMain does for PROXY_TO_PTHREAD: the runtime lives until the
     // proxied main calls exit.
     runtimeKeepalivePush();
     var reg = _snap_registry_addr();
-    HEAP32[(reg + 4) >> 2] = 0;            // requested
-    HEAP32[(reg + 8) >> 2] = 0;            // parked
-    HEAP32[(reg + 12) >> 2] += 1;          // generation
+    HEAP32[(reg + 4) >>> 2] = 0;            // requested
+    HEAP32[(reg + 8) >>> 2] = 0;            // parked
+    HEAP32[(reg + 12) >>> 2] += 1;          // generation
     var resumed = 0;
     for (var i = 0; i < 64; i++) {
       var e = reg + 16 + i * 36;
-      if (HEAP32[e >> 2] !== 3) continue;
-      var rc = spawnThread({ pthread_ptr: HEAPU32[(e + 8) >> 2], startRoutine: HEAPU32[(e + 12) >> 2], arg: HEAPU32[(e + 16) >> 2] });
+      if (HEAP32[e >>> 2] !== 3) continue;
+      var rc = spawnThread({ pthread_ptr: HEAPU32[(e + 8) >>> 2], startRoutine: HEAPU32[(e + 12) >>> 2], arg: HEAPU32[(e + 16) >>> 2] });
       if (rc) throw new Error('snap: no worker for a parked thread: ' + rc);
       // The original workers were referenced as their threads required
       // (the proxied main strongly); keep each restored one referenced.
-      __emscripten_thread_set_strongref(HEAPU32[(e + 8) >> 2]);
+      __emscripten_thread_set_strongref(HEAPU32[(e + 8) >>> 2]);
       resumed++;
     }
     return resumed;

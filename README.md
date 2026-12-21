@@ -1,36 +1,48 @@
 # WjASM
 
 OpenJDK in WebAssembly that starts from a snapshot: a warm JVM, saved and restored, threads and all, in
-Node or the browser. It was built to run Android UI code (Robolectric, Jetpack Compose) in a page, as
-the in-browser renderer of [motu](https://github.com/Scorbutics/motu), which holds everything Android.
+Node or the browser, with a JIT that compiles Java bytecode to wasm as it runs. It is only the JVM:
+[motu](https://github.com/Scorbutics/motu) runs Android UI (Robolectric, Jetpack Compose) on it, in a
+page, and holds everything Android.
 
 - **Base:** [browser-jvm](https://github.com/uhvesta/browser-jvm), which is OpenJDK 27's Zero
   interpreter built with Emscripten.
 - **Snapshots:** Asyncify parks every thread, then linear memory and the JS-side state are saved.
-- **AOT compiler:** Java methods are compiled to C++ ahead of time, after Shark's design, with an
-  app-independent hot list.
-- **Extensions:** a platform's own natives are linked in from outside (`SHIMS`, `EXTRA_LINK`): motu
-  links AOSP's graphics this way.
+- **JIT** ([docs/jit.md](docs/jit.md)): a method run 4,000 times is compiled to a wasm module and
+  instantiated next to `java.wasm`, sharing its memory and table. The compiled code is part of the
+  snapshot. It is the default tier, and needs no per-app list.
+- **AOT compiler** ([AOT.md](AOT.md)): Java methods compiled to C++ ahead of time, after Shark's design.
+  It came first; with the JIT on it is kept off (`-Daot.off=true`).
+- **Extensions:** a platform's own natives are linked in from outside (`SHIMS`, `EXTRA_LINK`), and
+  what runs on it drives it through plugins of the Node runner and of the page (below).
 
-## Where it stands (2026-12-19)
+## Where it stands (2026-12-21)
 
 | | WjASM | CheerpJ |
 | :-- | --: | --: |
-| Draw, steady state (people list, Chrome 158, quiet machine) | 7.2 ms | 8.1 ms |
-| Recompose (people list, Chrome 158, quiet machine) | 10.9 ms | 17.1 ms |
-| First frame, first visit, localhost | 5.4 s | 30.8 s |
-| First frame, first visit, 100 Mbps | 13.3 s | 37.2 s |
-| First frame, first visit, 25 Mbps | 39.0 s | 76.7 s |
-| First-visit download (brotli) | 91.9 MB | 93.5 MB |
+| Draw, second pass (people list) | 6.2 ms | 9.7 ms |
+| Recompose (people list) | 9.4 ms | 19.4 ms |
+| Steady draw (people list) | 5.3 ms | 8.7 ms |
+| Draw, second pass (expense form) | 6.5 ms | 11.4 ms |
+| Recompose (expense form) | 9.7 ms | 21.8 ms |
+| Steady draw (expense form) | 5.2 ms | 8.7 ms |
+| First frame, first visit, localhost | 3.6 s | 30.8 s |
+| First frame, first visit, 100 Mbps / 20 ms | 14.0 s | 37.2 s |
+| First frame, first visit, 25 Mbps / 40 ms | 40.4 s | 76.7 s |
+| First-visit download (brotli) | 101 MB | 93.5 MB |
 
-- Frame times are medians of 5 runs, and startup times medians of 3.
-- The snapshot is 250 MB, 60 MB compressed.
-- The hot list carries over to a screen it was never profiled on.
-- Machine, method and every intermediate result are in the two documents below.
+- **Ours:** site `snap-gl22` (the JIT, AOT off), Chrome 158 on an i7-9750H pinned to cores 6–11, load
+  2–3.5. Frames are medians of 5 runs, a fresh browser each, people and expense alternating
+  (motu's `wjasm/bench/chrome-bench.js`); first visits are medians of 3 (`startup-bench.js`).
+- **CheerpJ:** the figures measured on 2026-12-19 on the same machine and Chrome, with the same scripts
+  and screens ([AOT.md](AOT.md), step 6). They were not measured again.
+- **The snapshot** holds the people list, mounted: 270 MB, 64.5 MB with brotli. The download is 9 MB
+  more than on 2026-12-19 (the AOT site): the JIT's engine and its compiled code.
+- Frames are drawn on the CPU here, as on CheerpJ's page. motu's lagoon draws on the GPU when it can
+  ([docs/gl.md](docs/gl.md)).
 
-- [SPIKE.md](SPIKE.md): phases 0–5, from building the base to the decision.
-- [AOT.md](AOT.md): the compiler, the fence fix that matched CheerpJ, and the follow-ups (step 6:
-  restore integrity, a second screen, startup, the snapshot shrink).
+Earlier figures, from the AOT tier to the decision, are in [SPIKE.md](SPIKE.md) (phases 0–5) and
+[AOT.md](AOT.md) (the compiler, the fence fix that matched CheerpJ, startup, the snapshot shrink).
 
 ## Layout
 

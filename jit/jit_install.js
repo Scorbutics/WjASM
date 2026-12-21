@@ -22,6 +22,9 @@ addToLibrary({
   },
   $jitInstance__deps: ['$wasmTable', '$wasmMemory', '$jitRawExport'],
   $jitInstance: (ptr, len) => {
+    // A pointer reaches JS as a signed int: above 2 GB (MAXIMUM_MEMORY=4GB) it is negative, and slice()
+    // would count it from the end. Unsigned, as every pointer this file and snap.js read.
+    ptr >>>= 0;
     const bytes = HEAPU8.slice(ptr, ptr + len); // a copy: compiling from shared memory is not allowed
     const module = new WebAssembly.Module(bytes);
     const imports = {};

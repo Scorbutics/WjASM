@@ -44,7 +44,7 @@
 
   const api = { q, mode, spike, mark, status, line, finish, Module: null };
   api.push = (text) => {
-    const Module = api.Module, bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox();
+    const Module = api.Module, bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox() >>> 0; // pointers: unsigned (above 2 GB)
     new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
     Module._jvm_stdin_push(bytes.length);
   };
@@ -367,7 +367,7 @@
           const s0 = FS.getStream(0), tty = s0.stream_ops;
           s0.stream_ops = Object.assign({}, tty, {
             ioctl(stream, cmd, argp) {
-              if (cmd === 0x541b) { new DataView(Module.wasmMemory.buffer).setInt32(argp, Module._jvm_stdin_available(), true); return 0; }
+              if (cmd === 0x541b) { new DataView(Module.wasmMemory.buffer).setInt32(argp >>> 0, Module._jvm_stdin_available(), true); return 0; }
               return tty.ioctl(stream, cmd, argp);
             },
           });

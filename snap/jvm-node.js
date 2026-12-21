@@ -321,7 +321,7 @@ async function main() {
         ioctl(stream, cmd, argp) {
           if (cmd === 0x541b) {
             const n = live ? Module._jvm_stdin_available() : stdinBytes ? stdinBytes.length - stdinAt : 0;
-            new DataView(Module.wasmMemory.buffer).setInt32(argp, n, true);
+            new DataView(Module.wasmMemory.buffer).setInt32(argp >>> 0, n, true); // pointers: unsigned (above 2 GB)
             return 0;
           }
           return tty.ioctl(stream, cmd, argp);
@@ -338,7 +338,7 @@ async function main() {
 
   const push = (text) => {
     const bytes = Buffer.from(text, "utf8");
-    const inbox = Module._jvm_stdin_inbox(), size = Module._jvm_stdin_inbox_size();
+    const inbox = Module._jvm_stdin_inbox() >>> 0, size = Module._jvm_stdin_inbox_size();
     for (let i = 0; i < bytes.length; i += size) {
       const chunk = bytes.subarray(i, i + size);
       new Uint8Array(Module.wasmMemory.buffer, inbox, chunk.length).set(chunk);

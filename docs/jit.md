@@ -1,7 +1,9 @@
 # A JIT tier for WjASM: Java bytecode to wasm, at run time
 
-Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/snap-jit`, snapshot
-`out/aot/snaps/direct-snap-jit-walk.snap`).
+Status (2026-12-21): the default tier. motu's lagoons run on it with AOT off (published on `snap-gl21`;
+`snap-gl22` adds the fix for pointers above 2 GB, below). Against CheerpJ, frames take 35–55% less time
+and a first visit's first frame comes 1.9 to 8.6 times sooner
+(README, "Where it stands"). The sections below are dated: the later ones change what the earlier say.
 - **Coverage**: every bytecode but `jsr`/`ret`; every method but native, abstract and synchronized
   ones. References live in the interpreter frame (bytecode_jit.hpp), so a GC needs no spill code.
   What touches the VM goes through `jit_op`; arrays, arithmetic, floats and branches are inline.
@@ -12,16 +14,19 @@ Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/sn
   compiles all 13,764 methods of a run, the JDK's startup included, and the answers are the same.
 - **Snapshots**: `jit/test/snap.sh` parks threads with compiled frames on their stacks (up to 40
   calls deep), snapshots, and goes on in a new process with the same answers.
-- **Policy** (default): a method is compiled after 1,000 entries plus back-edges
-  (`-Djit.threshold`); `-Djit.eager=true` compiles at link time (the tests). No OSR yet: a running
+- **Policy** (default): a method is compiled after 4,000 entries plus back-edges
+  (`-Djit.threshold`; it was 1,000 until "AOT off with the JIT on", below); `-Djit.eager=true` compiles at link time (the tests). No OSR yet: a running
   activation stays interpreted.
-- **Numbers** (android-hello, Node): the snapshot's warm tour (boot plus 155 answers) takes 109 s on
+- **Numbers** (android-hello, Node, 2026-12-19): the snapshot's warm tour (boot plus 155 answers) takes 109 s on
   the JIT against 242 s on `snap-r` (boot 79 s against 148 s). Replaying the 445-answer lagoon session
   from each snapshot takes 44.6 s against 47.3 s. `snap-r`'s AOT list was profiled on that same
   session, so the JIT matches a per-app AOT build without one, and beats it slightly. `sumTo`: 30x.
-- **Browser** (Chrome, a quiet machine, dragging the expense list): the JIT lagoon and the `snap-r`
-  one are alike: 14 ms against 12 ms per answer, 7 ms of drawing, frames as fast as the pointer
-  moves (one every 47 against 44 ms). Drawing is 15% of a frame: GPU drawing is not worth it.
+- **Browser** (Chrome, a quiet machine, dragging the expense list, 2026-12-19): the JIT lagoon and the
+  `snap-r` one were alike: 14 ms against 12 ms per answer, 7 ms of drawing. On a phone drawing
+  weighed more, and the lagoon now draws on the GPU (docs/gl.md).
+- **Pointers above 2 GB** (2026-12-21): memory grows to 4 GB, and a pointer reaches JavaScript as a
+  signed int. `jitInstance` read a module placed above 2 GB from the wrong end of memory ("expected
+  magic word"), in long sessions. jit_install.js and snap.js now read every pointer unsigned.
 - **Snapshot details**: a method with exception handlers writes its locals to the frame where it
   throws, so the handler lookup may park too. Each call that may park costs about 15 bytes (its site
   index; the spill code is shared, and jit_resume reads the site's bci and top of stack from the
