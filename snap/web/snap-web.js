@@ -29,8 +29,19 @@
   const mark = (name) => { spike.marks[name] = Math.round(performance.now()); };
   const status = (s) => { document.getElementById("status").textContent = s; };
   const outEl = document.getElementById("out");
+  // The page shows the last OUT_LINES lines, written once a frame: appending each line to the element
+  // made the browser lay all of it out again, and every call a thread proxies to this thread (a file
+  // read, a write) waited behind that (60–90 ms). spike.lines keeps them all.
+  const OUT_LINES = 500, shown = [];
+  let outQueued = false;
+  const showLines = () => { outQueued = false; outEl.textContent = shown.join("\n") + "\n"; };
   const line = (s) => {
-    if (!(hooks.hide && hooks.hide(s))) { spike.lines.push(s); outEl.textContent += s + "\n"; }
+    if (!(hooks.hide && hooks.hide(s))) {
+      spike.lines.push(s);
+      shown.push(s);
+      if (shown.length > OUT_LINES) shown.splice(0, shown.length - OUT_LINES);
+      if (!outQueued) { outQueued = true; requestAnimationFrame(showLines); }
+    }
     if (!spike.marks.firstLine) mark("firstLine");
     if (hooks.line) { try { hooks.line(s); } catch (e) { console.error(e); } }
   };
@@ -405,12 +416,19 @@
         snap.pages.forEach((p, i) => mem.set(snap.data.subarray(i * PAGE, (i + 1) * PAGE), p * PAGE));
         snap.data = null; // in linear memory now: let the copy go
         mark("memoryFilled");
-        WebAssembly.instantiate(wasmModule, imports).then((instance) => {
+        WebAssembly.instantiate(wasmModule, imports).then(async (instance) => {
+          // Separate modules the program had loaded (dlopen), compiled now: not synchronously at start.
+          if (instance.exports.snap_dsos_addr && Module.snapPrecompileDsos) {
+            const r = await Module.snapPrecompileDsos(instance.exports, memory);
+            if (r.count) { mark("modulesCompiled"); spike.info.modules = r; }
+          }
           done({ exports: Object.assign({}, instance.exports, { __wasm_call_ctors: () => Module.snapRestoreRuntime() }) }, wasmModule);
         });
         return {};
       };
-      Module.onRuntimeInitialized = () => {
+      Module.onRuntimeInitialized = async () => {
+        // The program's libraries on this thread, before the threads that call into them resume.
+        if (Module.snapDlsyncAsync && spike.info.modules?.count) { await Module.snapDlsyncAsync(); mark("modulesLoaded"); }
         spike.info.threads = Module.snapResumeThreads();
         mark("resumed");
         if (hooks.restored) hooks.restored();

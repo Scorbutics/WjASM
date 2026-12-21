@@ -43,4 +43,16 @@ if [[ -n "${EXTRA_LINK:-}" ]]; then
   done < "$EXTRA_LINK"
   export JVM_PORT_LDFLAGS
 fi
+# Dynamic linking (EXTRA_LINK with -sMAIN_MODULE: a JNI library as a separate wasm module): the table of
+# the JDK's built-in natives keeps answering dlopen(NULL), and Emscripten's dlopen the rest (snap/dlfcn_dylink.py).
+DLFCN_MODE=static
+if [[ " ${JVM_PORT_LDFLAGS:-} " == *" -sMAIN_MODULE"* ]]; then
+  DLFCN_MODE=dylink
+  export WJASM_PYTHON="$EMSDK_PYTHON" EMSDK_PYTHON="$S/snap/dlfcn-python.sh"
+  # Its modules compiled before a restored page starts (snap.js snapPrecompileDsos).
+  export JVM_PORT_LDFLAGS="${JVM_PORT_LDFLAGS/snapRestoreRuntime,/snapRestoreRuntime,snapPrecompileDsos,snapDlsyncAsync,}"
+fi
+DLFCN="$BUILDDIR/support/static-native/launcher/emscripten/static_dlfcn"
+if [[ "$(cat "$DLFCN.mode" 2>/dev/null || echo static)" != "$DLFCN_MODE" ]]; then rm -f "$DLFCN.c" "$DLFCN.o"; fi
+if [[ -d "$(dirname "$DLFCN")" ]]; then echo "$DLFCN_MODE" > "$DLFCN.mode"; fi
 exec bash "$S/browser-jvm/port/build.sh" "$@"

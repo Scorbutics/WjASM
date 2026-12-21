@@ -16,6 +16,17 @@
 
 EMSCRIPTEN_KEEPALIVE snap_registry snap_reg = {.magic = SNAP_MAGIC};
 
+// The libraries loaded as separate modules (dlopen; Emscripten's struct dso, whose list is private to
+// its dynlink.c): a restored page compiles them before the runtime starts (snapPrecompileDsos, snap.js),
+// as a page's main thread may not compile one over 8 MB synchronously.
+#define SNAP_DSOS 16
+EMSCRIPTEN_KEEPALIVE void* snap_dsos[SNAP_DSOS + 1];  // [0]: count
+EMSCRIPTEN_KEEPALIVE void snap_dso_note(void* dso) {
+  for (uintptr_t i = 0; i < (uintptr_t)snap_dsos[0]; i++) if (snap_dsos[1 + i] == dso) return;  // every thread loads it
+  if ((uintptr_t)snap_dsos[0] < SNAP_DSOS) { snap_dsos[1 + (uintptr_t)snap_dsos[0]] = dso; snap_dsos[0] = (void*)((uintptr_t)snap_dsos[0] + 1); }
+}
+EMSCRIPTEN_KEEPALIVE void** snap_dsos_addr(void) { return snap_dsos; }
+
 // Frames of a call that went through JavaScript (libffi's JS ffi_call, see
 // gen_ffi.py) on this thread's stack: Asyncify cannot unwind through them.
 _Thread_local int snap_js_ffi_depth;

@@ -29,6 +29,51 @@ addToLibrary({
   snap_breath__deps: ['$Snap'],
   snap_breath: () => { Snap.breath = true; },
 
+#if MAIN_MODULE
+  // dlopen loads synchronously, as without Asyncify. With ASYNCIFY, Emscripten unwinds the caller to load
+  // the library asynchronously, and the other threads never get it in their table. Every thread that
+  // calls dlopen is a worker (PROXY_TO_PTHREAD), where compiling a module synchronously is allowed.
+  _dlopen_js__deps: ['$dlopenInternal', 'snap_dso_note'],
+  _dlopen_js__async: false,
+  _dlopen_js: (handle) => {
+    var ok = dlopenInternal(handle, { loadAsync: false });
+    if (ok) _snap_dso_note(handle);
+    return ok;
+  },
+
+  // Before a restored instance starts (snap-web.js, in instantiateWasm): the libraries its program had
+  // loaded, compiled from the bytes Emscripten keeps in memory for its threads (struct dso: file_data at
+  // 28, its size at 32, the name at 36), into sharedModules, where every load looks first: the main
+  // thread then instantiates them without compiling (a page may not compile over 8 MB synchronously
+  // there), and the threads get them compiled with the runtime's.
+  $snapDlsyncAsync__deps: ['$makePromise', '_emscripten_dlsync_self_async', '$runtimeKeepalivePush', '$runtimeKeepalivePop'],
+  $snapDlsyncAsync: () => {
+    // The threads got the compiled modules with the runtime's (snapPrecompileDsos). This thread
+    // instantiates its own from the bytes, asynchronously: given a compiled module, Emscripten's loader
+    // instantiates it synchronously even when asked to load asynchronously (libdylink.js
+    // loadWebAssemblyModule), which a page's main thread may not do over 8 MB.
+    for (var name in sharedModules) delete sharedModules[name];
+    // Awaited in onRuntimeInitialized: the runtime would end when that returns, nothing keeping it
+    // alive before the threads resume (snapResumeThreads, right after it resolves, keeps it then).
+    runtimeKeepalivePush();
+    var p = makePromise();
+    __emscripten_dlsync_self_async(p.id);
+    return p.promise.then((r) => { runtimeKeepalivePop(); return r; });
+  },
+
+  $snapPrecompileDsos: async (exports, memory) => {
+    var u8 = new Uint8Array(memory.buffer), u32 = new Uint32Array(memory.buffer);
+    var at = exports['snap_dsos_addr']() >>> 2, n = u32[at], t = performance.now();
+    for (var i = 0; i < n; i++) {
+      var dso = u32[at + 1 + i], data = u32[(dso + 28) >>> 2], size = u32[(dso + 32) >>> 2];
+      var end = dso + 36; while (u8[end]) end++;
+      var name = new TextDecoder().decode(u8.slice(dso + 36, end));
+      if (data && size && !sharedModules[name]) sharedModules[name] = await WebAssembly.compile(u8.slice(data, data + size));
+    }
+    return { count: n, ms: Math.round(performance.now() - t) };
+  },
+#endif
+
   snap_unwind__deps: ['$Snap'],
   snap_unwind: (e) => {
     if (Snap.rewinding) {
@@ -104,10 +149,19 @@ addToLibrary({
   },
 
   $invokeEntryPoint__deps: ['_emscripten_thread_exit', '$runtimeKeepalivePop', '$Snap', '$stackRestore', '$snapRewind', '$snapLeft',
-    'snap_entry_self', 'snap_register'],
+    'snap_entry_self', 'snap_register',
+#if MAIN_MODULE
+    '_emscripten_dlsync_self',
+#endif
+  ],
   $invokeEntryPoint: (ptr, arg) => {
     runtimeKeepaliveCounter = 0;
     noExitRuntime = 0;
+#if MAIN_MODULE
+    // Libraries loaded at run time (dlopen) into this thread's table first, as Emscripten's own
+    // invokeEntryPoint does: the entry point, or what it calls, may be in one.
+    __emscripten_dlsync_self();
+#endif
     var entry = getWasmTableEntry(ptr);
     var e = _snap_entry_self();
     var result;
@@ -191,11 +245,22 @@ addToLibrary({
   // every constructed object; only the runtime thread's wasm globals and
   // mailbox need setting, then the snapshot's threads start again.
   $snapRestoreRuntime__deps: ['_emscripten_init_main_thread_js', '_emscripten_thread_mailbox_await',
-    'emscripten_main_runtime_thread_id', '$spawnThread', 'snap_registry_addr'],
+    'emscripten_main_runtime_thread_id', '$spawnThread', 'snap_registry_addr',
+#if MAIN_MODULE
+    '_emscripten_dlsync_self',
+#endif
+  ],
   $snapRestoreRuntime: () => {
     var main = _emscripten_main_runtime_thread_id();
     if (Module.snapDebug) err(`snap: main=${main} self=${HEAPU32[main >>> 2]} mem=${HEAP8.length}`);
     __emscripten_init_main_thread_js(main);
+#if MAIN_MODULE
+    // The libraries the snapshot's program had loaded (dlopen), at the addresses memory holds for them:
+    // this thread too calls into them (functions they registered to run at exit, calls proxied here).
+    // A page may not instantiate one over 8 MB synchronously on its main thread: it awaits
+    // snapDlsyncAsync before the threads resume (snap-web.js).
+    if (!ENVIRONMENT_IS_WEB) __emscripten_dlsync_self();
+#endif
     __emscripten_thread_mailbox_await(main);
   },
 

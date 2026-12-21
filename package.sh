@@ -16,6 +16,20 @@ mkdir -p "$OUT"
 cp "$S/build/wasm/images/static-jdk/bin/java" "$OUT/java.js"
 cp "$S/build/wasm/images/static-jdk/bin/java.wasm" "$OUT/java.wasm"
 rm -rf "$IMG"
+# java.desktop (java.awt.*, javax.imageio: Android's and other UIs' host classes), which the wasm build does
+# not make: the host JDK's classes, configuration and notices, without its natives, as a wasm32 module.
+if [[ ",$EXTRA," == *",java.desktop,"* && -z "${JMODS_EXTRA:-}" ]]; then
+  D="$S/build/desktop-jmod"; H="$S/build/host/images/jdk/bin"
+  if [[ ! -f "$D/java.desktop.jmod" ]]; then
+    rm -rf "$D" && mkdir -p "$D/x"
+    (cd "$D/x" && "$H/jmod" extract "$S/build/host/images/jmods/java.desktop.jmod")
+    "$H/jmod" create --class-path "$D/x/classes" --config "$D/x/conf" --legal-notices "$D/x/legal" \
+      --module-version "$("$H/java" -version 2>&1 | sed -n 's/.*version "\([^"]*\)".*/\1/p')" \
+      --target-platform linux-wasm32 "$D/java.desktop.jmod"
+    rm -rf "$D/x"
+  fi
+  JMODS_EXTRA="$D"
+fi
 "$S/build/host/images/jdk/bin/jlink" --module-path "$S/build/wasm/images/jmods${JMODS_EXTRA:+:$JMODS_EXTRA}" \
   --add-modules "$MODULES" --strip-debug --no-man-pages --no-header-files "--include-locales=$LOCALES" \
   --output "$IMG"
