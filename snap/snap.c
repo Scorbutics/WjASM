@@ -151,18 +151,26 @@ EMSCRIPTEN_KEEPALIVE void snap_set_idle(int idle) {
 
 int __real_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms);
 
+// A library that must do work on a thread while it waits (sowasm runs the WebGL calls other threads
+// queue for the thread owning their context) defines this; each wait below goes through it, which calls
+// `next` to wait. Not linked in: a null weak reference, and the waits are the real one.
+int ecv_futex_wait(volatile void* addr, uint32_t val, double ms, int (*next)(volatile void*, uint32_t, double)) __attribute__((weak));
+static int snap_next_wait(volatile void* addr, uint32_t val, double ms) {
+  return ecv_futex_wait ? ecv_futex_wait(addr, val, ms, __real_emscripten_futex_wait) : __real_emscripten_futex_wait(addr, val, ms);
+}
+
 // Every blocking wait ends here. A snapshot request wakes it, the thread
 // parks, and on restore the wait returns 0: a spurious wake-up, which every
 // caller of a futex wait must already handle.
 int __wrap_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms) {
   snap_thread* e = snap_entry_self();
-  if (!e) return __real_emscripten_futex_wait(addr, val, ms);
+  if (!e) return snap_next_wait(addr, val, ms);
   // Inside a JS call (a call proxied to the main runtime thread, see proxyToMainThread in snap.js, or
   // libffi's JS fallback): JS frames on the stack, which Asyncify cannot unwind. Not a place to park:
   // the call completes, and the thread parks at its next wait.
-  if (snap_js_ffi_depth) return __real_emscripten_futex_wait(addr, val, ms);
+  if (snap_js_ffi_depth) return snap_next_wait(addr, val, ms);
   // Busy on what Asyncify cannot unwind (see snap_park_only_idle): its next idle wait parks it.
-  if (snap_only_idle && !snap_idle_now) return __real_emscripten_futex_wait(addr, val, ms);
+  if (snap_only_idle && !snap_idle_now) return snap_next_wait(addr, val, ms);
   if (atomic_load(&snap_reg.requested)) {
     park_self(e);
     return 0;
@@ -173,7 +181,7 @@ int __wrap_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms) {
   e->wait_addr = addr;
   for (;;) {
     double slice = left < 50 ? left : 50;
-    r = __real_emscripten_futex_wait(addr, val, slice);
+    r = snap_next_wait(addr, val, slice);
     if (r != -ETIMEDOUT || atomic_load(&snap_reg.requested)) break;
     if (!isinf(ms) && (left -= slice) <= 0) break;
   }
