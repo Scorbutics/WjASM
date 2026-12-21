@@ -86,5 +86,5 @@ BUNDLE=${BUNDLE:-$(ls -t "$S"/out/snap-*/jdk.bundle.gz 2>/dev/null | head -n 1)}
 [[ -f $BUNDLE ]] || { echo "link.sh: no jdk.bundle.gz in out/snap-*: set BUNDLE" >&2; exit 1; }
 cp "$OUT/java" "$SITE/java.js"; cp "$OUT/java.wasm" "$SITE/java.wasm"; cp "$BUNDLE" "$SITE/"
 for a in "${CMD[@]}"; do [[ $a == *.so && -f $a ]] && cp "$a" "$SITE/"; done  # (the side modules it was linked against)
-(cd "$SITE" && sha256sum java.js java.wasm jdk.bundle.gz > SHA256SUMS)
+(cd "$SITE" && sha256sum java.js java.wasm jdk.bundle.gz $(ls *.so 2>/dev/null) > SHA256SUMS)
 ls -la "$SITE"
