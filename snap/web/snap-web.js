@@ -56,8 +56,14 @@
   const api = { q, mode, spike, mark, status, line, finish, Module: null };
   api.push = (text) => {
     const Module = api.Module, bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox() >>> 0; // pointers: unsigned (above 2 GB)
-    new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
-    Module._jvm_stdin_push(bytes.length);
+    // The inbox holds jvm_stdin_inbox_size() bytes, and each push copies it out: a longer text goes in
+    // pieces, as the Node runner's push does (a 259 MB file picked in a lagoon overwrote the JVM's memory).
+    const size = Module._jvm_stdin_inbox_size();
+    for (let i = 0; i < bytes.length; i += size) {
+      const chunk = bytes.subarray(i, i + size);
+      new Uint8Array(Module.wasmMemory.buffer, inbox, chunk.length).set(chunk);
+      Module._jvm_stdin_push(chunk.length);
+    }
   };
   if (q.get("plugin")) {
     try { hooks = (await import(new URL(q.get("plugin"), location.href))).default(api) || {}; }
