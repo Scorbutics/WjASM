@@ -25,13 +25,18 @@ INC="-I$I/build/wasm/images/static-jdk/include -I$I/build/wasm/images/static-jdk
 SW=$(cd "${SOWASM:-$S/nativelib/sowasm}" && pwd -P); SB=${SOWASM_BUILD:-$SW/build}
 [[ -f $SW/rt/ecv_rt.cpp ]] || { echo "link.sh: no sowasm at $SW: git submodule update --init, or set SOWASM" >&2; exit 1; }
 CR="$SW/rt"; SLOTS=${SLOTS:-262144}  # functions all the modules may have
+# The JVM's dlfcn: a table of the libraries built in (static), or that table beside Emscripten's dynamic linker
+# (dylink: java.wasm a MAIN_MODULE, libraries as wasm side modules), as its build/wasm left it.
+DM="$L/emscripten/static_dlfcn.mode"; MODE=static; [[ -f $DM ]] && MODE=$(tr -d ' \n' < "$DM")
+[[ $MODE == static || $MODE == dylink ]] || { echo "link.sh: dlfcn mode $MODE: neither static nor dylink" >&2; exit 1; }
+WRAP=(); PIC=(); [[ $MODE == dylink ]] && WRAP=(-DECV_DLFCN_WRAP) PIC=(-fPIC)  # (a MAIN_MODULE's objects: position independent)
 : > "$OUT/extensions.h"
 for e in ${EXTENSIONS:-}; do printf '#include "%s"\n' "$(realpath "$e")" >> "$OUT/extensions.h"; done
-em++ -pthread -O2 -std=c++20 -mexception-handling $INC -I"$I/deps/libffi-wasm/include" -I"$CR" -I"$SB/elfconv/backend/remill/include" \
-  -DECV_GLES -DECV_MODULES -DECV_JVM ${JIT:+-DECV_JIT -DECV_JIT_DEFAULT=$([[ $JIT == all ]] && echo 2 || echo 1)} -DECV_TABLE_SLOTS=$SLOTS -DECV_EXTENSIONS="\"$OUT/extensions.h\"" -Wno-deprecated-declarations \
+em++ -pthread -O2 "${PIC[@]}" -std=c++20 -mexception-handling $INC -I"$I/deps/libffi-wasm/include" -I"$CR" -I"$SB/elfconv/backend/remill/include" \
+  -DECV_GLES -DECV_MODULES -DECV_JVM ${JIT:+-DECV_JIT -DECV_JIT_DEFAULT=$([[ $JIT == all ]] && echo 2 || echo 1)} -DECV_TABLE_SLOTS=$SLOTS "${WRAP[@]}" -DECV_EXTENSIONS="\"$OUT/extensions.h\"" -Wno-deprecated-declarations \
   -c -o "$OUT/ecv_rt.o" "$CR/ecv_rt.cpp"
 # ecv_rt.o has the first word on dlopen, dlsym and ffi_call: the program's own get other names.
-emcc -pthread -O2 -I"$I/deps/libffi-wasm/include" -D__wrap_ffi_call=ecv_next_ffi_call -c -o "$OUT/snap_ffi.o" "$I/browser-jvm/port/shim/snap_ffi.c"
+emcc -pthread -O2 "${PIC[@]}" -I"$I/deps/libffi-wasm/include" -D__wrap_ffi_call=ecv_next_ffi_call -c -o "$OUT/snap_ffi.o" "$I/browser-jvm/port/shim/snap_ffi.c"
 EXTRA=("$OUT/ecv_rt.o" "$@")
 LINK_EXTRA=(-sTABLE_BASE=$SLOTS -sPRINTF_LONG_DOUBLE=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES2=1)
 if [[ -n ${EXTRA_LINK:-} ]]; then
@@ -56,9 +61,14 @@ for a in "${CMD[@]}"; do
   [[ "$a" == */emscripten/shim/*.o ]] && SHIMS+=("$a")
 done
 # The dlsym table over every library and shim, and the objects added.
-python3 "$S/browser-jvm/port/gen_dlfcn.py" "$OUT/static_dlfcn.c" "${LIBS[@]}" "${SHIMS[@]}" "${EXTRA[@]}"
-NEXT=(-Ddlopen=ecv_next_dlopen -Ddlsym=ecv_next_dlsym -Ddlclose=ecv_next_dlclose)
-emcc -pthread -O2 "${NEXT[@]}" -c -o "$OUT/static_dlfcn.o" "$OUT/static_dlfcn.c"
+if [[ $MODE == dylink ]]; then  # dlopen and dlclose are Emscripten's: wrapped, not renamed
+  python3 "$S/snap/dlfcn_dylink.py" "$S/browser-jvm/port/gen_dlfcn.py" "$OUT/static_dlfcn.c" "${LIBS[@]}" "${SHIMS[@]}" "${EXTRA[@]}"
+  NEXT=(-Ddlsym=ecv_next_dlsym); LINK_EXTRA+=(-Wl,--wrap=dlopen,--wrap=dlclose --js-library "$CR/dlfcn-wrap.js")
+else
+  python3 "$S/browser-jvm/port/gen_dlfcn.py" "$OUT/static_dlfcn.c" "${LIBS[@]}" "${SHIMS[@]}" "${EXTRA[@]}"
+  NEXT=(-Ddlopen=ecv_next_dlopen -Ddlsym=ecv_next_dlsym -Ddlclose=ecv_next_dlclose)
+fi
+emcc -pthread -O2 "${PIC[@]}" "${NEXT[@]}" -c -o "$OUT/static_dlfcn.o" "$OUT/static_dlfcn.c"
 NEW=()
 for ((i = 0; i < ${#CMD[@]}; i++)); do
   a="${CMD[$i]}"
@@ -71,6 +81,10 @@ T0=$(date +%s)
 "${NEW[@]}" "${LINK_EXTRA[@]}" 2> "$OUT/link.log"
 echo "link: $(( $(date +%s) - T0 )) s"
 SITE="$S/out/nl-$V"; mkdir -p "$SITE"
-cp "$OUT/java" "$SITE/java.js"; cp "$OUT/java.wasm" "$SITE/java.wasm"; cp "$S/out/snap-q/jdk.bundle.gz" "$SITE/"
+# The JDK's files: BUNDLE, or those of a site the same build/wasm made.
+BUNDLE=${BUNDLE:-$(ls -t "$S"/out/snap-*/jdk.bundle.gz 2>/dev/null | head -n 1)}
+[[ -f $BUNDLE ]] || { echo "link.sh: no jdk.bundle.gz in out/snap-*: set BUNDLE" >&2; exit 1; }
+cp "$OUT/java" "$SITE/java.js"; cp "$OUT/java.wasm" "$SITE/java.wasm"; cp "$BUNDLE" "$SITE/"
+for a in "${CMD[@]}"; do [[ $a == *.so && -f $a ]] && cp "$a" "$SITE/"; done  # (the side modules it was linked against)
 (cd "$SITE" && sha256sum java.js java.wasm jdk.bundle.gz > SHA256SUMS)
 ls -la "$SITE"

@@ -919,6 +919,37 @@ FCSEL), the LSE atomics (LDADD and the like, SWP, CAS, CASP) and the reductions 
 - keeping translations between runs (IndexedDB), and the JIT inside `java.wasm` (`link.sh` with `-DECV_JIT`) for a whole
   app.
 
+### Option 3 as a mode of the runtime (2026-12-21)
+
+The JIT is now a mode of sowasm's runtime, chosen when linking and when running:
+- **Link:** `nativelib/jvm/link.sh` with `JIT=1` (a library with no module is translated while it runs) or `JIT=all` (even
+  one that has a module). Without `JIT`, nothing of it is linked.
+- **Run:** the JVM property `sowasm.jit`, else `SOWASM_JIT`: `off`, `on`, `all`, and `trace` or `profile` after a comma.
+
+**What changed since the spike:**
+- Registers X0 to X30, SP and the flags live in wasm locals: loaded at the start and after each call out, stored before each
+  call out and at return. A block that branches to its own start is a wasm `loop`.
+- Entries known before the code runs: RELATIVE and RELR relocations that point into a function, and switch tables, found
+  from their pattern (ADRP and ADD of the table, ADR of the base, a load, ADD lsl #2, BR; the bound from CMP and B.HI or
+  B.HS). A function with more than 8 entries dispatches through a map from address to block. In the sample game this took
+  the translations made again from 940 to 57, and its wasm from 105 MB to 19.8 MB.
+- A function that both has landing pads and may change the stack runs under both wrappers.
+- A JVM linked for dynamic linking (`java.wasm` a `MAIN_MODULE`, `libandroid_runtime.so` beside it): `link.sh` reads the
+  dlfcn mode of `build/wasm` and wraps Emscripten's `dlopen` and `dlclose` (sowasm `-DECV_DLFCN_WRAP`, `rt/dlfcn-wrap.js`).
+  Only arm64 ELF files are claimed; a wasm side module goes on to Emscripten.
+
+**Checked:** `test/jit.sh`, `test/run.sh jit` and `test/jit-web.sh` (the same C++ tests in Chrome) give arm64's output;
+`conform/jit.sh` on the four libraries: 25,606 words, 0 different.
+
+**The sample engine** (motu's `native-libs/test/psdk/jit.sh`; the APK's libraries as they are, no module made):
+- Node: 3,059 functions translated up to the first GL call, 2,809 instructions of them left to the interpreter, 19.8 MB of
+  wasm, 3.1 s spent translating.
+- Chrome: 814 frames right, 33 black while Ruby starts, none wrong. The window comes at about 27 s; then 17.3 ms a frame,
+  with the engine's limit of 60 a second, as with modules.
+- What had made it take minutes was the page, not the JIT: each line of output appended to its `<pre>` made the page's
+  thread lay the text out again, 60 to 90 ms late on average, and every call proxied to that thread (each file read)
+  waited as long. The page now keeps 500 lines.
+
 ### Toward a translation layer in WjASM
 
 Where the spike stands: the risky part, translating correctly and running inside `java.wasm` (snapshot
