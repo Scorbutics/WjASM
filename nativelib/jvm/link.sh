@@ -3,6 +3,9 @@
 # (sowasm's rt/jvm.inc). Relinked from build/wasm's objects (read only; its own java.wasm is not touched).
 #   nativelib/jvm/link.sh [obj...]    into build/nativelib/jvm-$NAME, then a site out/nl-$NAME (java.js, java.wasm, and
 #                                      build/wasm's jdk.bundle.gz from out/snap-q). NAME: default loader.
+# JIT=1: with sowasm's JIT (rt/jit.inc): a library with no module (lib<name>.so alone on java.library.path) is translated
+#   while it runs, a function at its first call. JIT=all: every library, its module ignored. At run time, the system property
+#   sowasm.jit (java -Dsowasm.jit=off|on|all, and ",trace" to log each function translated) or SOWASM_JIT changes that.
 # EXTENSIONS: .inc files (space-separated) that answer more imports for translated libraries (rt/ecv_rt.cpp: ECV_EXTENSION),
 #   a platform's own libraries kept out of this tree.
 # EXTRA_LINK: a file, one entry a line: objects and archives (*.o, *.a) to link in, anything else a link option.
@@ -25,7 +28,7 @@ CR="$SW/rt"; SLOTS=${SLOTS:-262144}  # functions all the modules may have
 : > "$OUT/extensions.h"
 for e in ${EXTENSIONS:-}; do printf '#include "%s"\n' "$(realpath "$e")" >> "$OUT/extensions.h"; done
 em++ -pthread -O2 -std=c++20 -mexception-handling $INC -I"$I/deps/libffi-wasm/include" -I"$CR" -I"$SB/elfconv/backend/remill/include" \
-  -DECV_GLES -DECV_MODULES -DECV_JVM -DECV_TABLE_SLOTS=$SLOTS -DECV_EXTENSIONS="\"$OUT/extensions.h\"" -Wno-deprecated-declarations \
+  -DECV_GLES -DECV_MODULES -DECV_JVM ${JIT:+-DECV_JIT -DECV_JIT_DEFAULT=$([[ $JIT == all ]] && echo 2 || echo 1)} -DECV_TABLE_SLOTS=$SLOTS -DECV_EXTENSIONS="\"$OUT/extensions.h\"" -Wno-deprecated-declarations \
   -c -o "$OUT/ecv_rt.o" "$CR/ecv_rt.cpp"
 # ecv_rt.o has the first word on dlopen, dlsym and ffi_call: the program's own get other names.
 emcc -pthread -O2 -I"$I/deps/libffi-wasm/include" -D__wrap_ffi_call=ecv_next_ffi_call -c -o "$OUT/snap_ffi.o" "$I/browser-jvm/port/shim/snap_ffi.c"
