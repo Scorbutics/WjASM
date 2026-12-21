@@ -1,6 +1,11 @@
 # Results: an Android app's arm64 `.so` inside WjASM — from source (A), in an emulated machine (B), or translated (C)
 
-The brief is `docs/native-libs-spike.md`. **Answer: A whenever there is source. C, the shipped arm64
+The brief is `docs/native-libs-spike.md`.
+
+> **Since 2026-12-21, option C is a repository of its own: [sowasm](https://github.com/Scorbutics/sowasm)**, a submodule
+> at `nativelib/sowasm`. What this file calls `nativelib/c/X` is sowasm's `X`; its build files, `build/nativelib/c/X`, are
+> sowasm's `build/X`; `nativelib/unkernel/` is its `spikes/unkernel/`; `nativelib/c/test/jni.sh` is
+> `nativelib/jvm/test-jni.sh` here. WjASM keeps `nativelib/jvm/`: its JVM, linked with sowasm's runtime. **Answer: A whenever there is source. C, the shipped arm64
 `.so` translated ahead of time into wasm, for libraries without source: it works, inside `java.wasm`,
 with the same results as the arm64 code. B is not worth keeping.**
 
@@ -1163,7 +1168,7 @@ These are in the tables above.
 
 ## Files
 
-As of the split (above). What moved to motu is in its `packages/android-browser/native-libs/`; the graphics-path spike is in
+As of the split (above), before option C moved to sowasm (see the top). What moved to motu is in its `packages/android-browser/native-libs/`; the graphics-path spike is in
 git history.
 
 - **`nativelib/unkernel/`:**

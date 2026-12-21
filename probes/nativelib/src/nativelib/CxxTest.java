@@ -1,7 +1,7 @@
 package nativelib;
 
 /**
- * nativelib/c/test's C++ library from Java: its report (compare with the arm64 one), and C++ exceptions that
+ * sowasm's test/ C++ library from Java: its report (compare with the arm64 one), and C++ exceptions that
  * native methods turn into Java ones, from several threads.
  */
 public class CxxTest {

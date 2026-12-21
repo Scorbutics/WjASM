@@ -1,6 +1,6 @@
 package nativelib;
 
-/** libjnitest.so (nativelib/c/test/jni): native methods of every kind of signature. The output is the same on any JVM. */
+/** libjnitest.so (sowasm's test/jni; nativelib/jvm/test-jni.sh): native methods of every kind of signature. The output is the same on any JVM. */
 public class JniTest {
     static native boolean not(boolean v);
     static native byte neg8(byte v);

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# The module loader in the JVM (rt/jvm.inc): test/jni's libraries with the probe JniTest, on the desktop JDK (the same C, built
-# for the host) and in the site out/nl-loader (nativelib/jvm/link.sh); the output must be the same. Both libraries are
+# sowasm's module loader in this JVM (its rt/jvm.inc): sowasm's test/jni libraries with the probe JniTest, on the desktop JDK
+# (the same C, built for the host) and in the site out/nl-loader (link.sh); the output must be the same. Both libraries are
 # translated at the same link address, as translate.py does.
-#   jni.sh [build] [run]    T: the work folder; ARGS: JniTest's arguments (a number: that many calls, timed)
+#   test-jni.sh [build] [run]    T: the work folder; ARGS: JniTest's arguments (a number: that many calls, timed);
+#   SOWASM: sowasm's checkout (default nativelib/sowasm), its lifter built
 set -euo pipefail
-N=$(cd "$(dirname "$0")/.." && pwd); S=$(cd "$N/../.." && pwd); T=${T:-$S/build/nativelib/c/jni}
+S=$(cd "$(dirname "$0")/../.." && pwd -P); N=$(cd "${SOWASM:-$S/nativelib/sowasm}" && pwd -P); T=${T:-$S/build/nativelib/jni}
 NDK=${NDK:-$HOME/Android/Sdk/ndk/28.2.13676358}/toolchains/llvm/prebuilt/linux-x86_64
-JDK=${JDK:-$S/build/host/images/jdk}
+JDK=${JDK:-$S/build/host/images/jdk}; export JNI_INC=${JNI_INC:-$JDK/include}
 steps=" ${*:-build run} "; mkdir -p "$T/host" "$T/lib"
 if [[ $steps == *" build "* ]]; then
   clang -O2 -shared -fPIC "$N/test/jni/dep.c" -o "$T/host/libjnidep.so"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# java.wasm for any app whose arm64 libraries were translated (nativelib/c/translate.py): it loads them while it runs
-# (nativelib/c/rt/jvm.inc). Relinked from build/wasm's objects (read only; its own java.wasm is not touched).
+# java.wasm for any app whose arm64 libraries were translated by sowasm (its translate.py): it loads them while it runs
+# (sowasm's rt/jvm.inc). Relinked from build/wasm's objects (read only; its own java.wasm is not touched).
 #   nativelib/jvm/link.sh [obj...]    into build/nativelib/jvm-$NAME, then a site out/nl-$NAME (java.js, java.wasm, and
 #                                      build/wasm's jdk.bundle.gz from out/snap-q). NAME: default loader.
 # EXTENSIONS: .inc files (space-separated) that answer more imports for translated libraries (rt/ecv_rt.cpp: ECV_EXTENSION),
@@ -8,6 +8,8 @@
 # EXTRA_LINK: a file, one entry a line: objects and archives (*.o, *.a) to link in, anything else a link option.
 # ASYNCIFY_REMOVE: the file of functions Asyncify leaves alone, when the original link line's is no longer there (the platform
 #   that made it keeps it).
+# SOWASM: sowasm's checkout (default nativelib/sowasm, the submodule); SOWASM_BUILD: its build folder (default its build/),
+#   where its lifter was built (remill's headers).
 # INPUTS: a copy of what is linked (build/wasm, build/jit, jit, snap, deps at the same relative paths), to leave the checkout's alone.
 set -euo pipefail
 S="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -17,10 +19,12 @@ L="$I/build/wasm/support/static-native/launcher"
 source "$HOME/emsdk/emsdk_env.sh" >/dev/null 2>&1
 mkdir -p "$OUT"
 INC="-I$I/build/wasm/images/static-jdk/include -I$I/build/wasm/images/static-jdk/include/linux"
-CR="$S/nativelib/c/rt"; SLOTS=${SLOTS:-262144}  # functions all the modules may have
+SW=$(cd "${SOWASM:-$S/nativelib/sowasm}" && pwd -P); SB=${SOWASM_BUILD:-$SW/build}
+[[ -f $SW/rt/ecv_rt.cpp ]] || { echo "link.sh: no sowasm at $SW: git submodule update --init, or set SOWASM" >&2; exit 1; }
+CR="$SW/rt"; SLOTS=${SLOTS:-262144}  # functions all the modules may have
 : > "$OUT/extensions.h"
 for e in ${EXTENSIONS:-}; do printf '#include "%s"\n' "$(realpath "$e")" >> "$OUT/extensions.h"; done
-em++ -pthread -O2 -std=c++20 -mexception-handling $INC -I"$I/deps/libffi-wasm/include" -I"$CR" -I"$S/build/nativelib/c/elfconv/backend/remill/include" \
+em++ -pthread -O2 -std=c++20 -mexception-handling $INC -I"$I/deps/libffi-wasm/include" -I"$CR" -I"$SB/elfconv/backend/remill/include" \
   -DECV_GLES -DECV_MODULES -DECV_JVM -DECV_TABLE_SLOTS=$SLOTS -DECV_EXTENSIONS="\"$OUT/extensions.h\"" -Wno-deprecated-declarations \
   -c -o "$OUT/ecv_rt.o" "$CR/ecv_rt.cpp"
 # ecv_rt.o has the first word on dlopen, dlsym and ffi_call: the program's own get other names.
