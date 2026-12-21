@@ -12,7 +12,7 @@
   const flags = (q.get("flags") || "-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=64m -XX:MaxMetaspaceSize=128m -Xmx128m -Xms16m --enable-native-access=ALL-UNNAMED").split(" ").filter(Boolean);
   const classes = (q.get("classes") || "Snap SnapProbe SnapProbe$Loaded Steps Taker ThreadList").split(" ").filter(Boolean);
   // mode=restore with &snap=<url>: a snapshot file written by snap/jvm-node.js (gzip if it ends in .gz)
-  // instead of IndexedDB; &files=<url>: host files it needs (robo/pack-reads.js); &script=<url>: NRP
+  // instead of IndexedDB; &files=<url>: host files it needs (motu wjasm/robo/pack-reads.js); &script=<url>: NRP
   // messages fed to standard input after the restore, one per answer (as JVM_SCRIPT in jvm-node.js).
   const snapUrl = q.get("snap"), filesUrl = q.get("files"), scriptUrl = q.get("script");
   // ?bridge (with mode=restore): the renderer of the page that frames this one, as motu's lagoon speaks to
@@ -63,7 +63,7 @@
   // browser's own encoder, as CheerpJ's page does, not one in the JVM.
   const rawFrames = new Map();
 
-  // Live frames drawn on the GPU (aosp/gl/SkiaWebGLPipeline.cpp): hwui's render thread, a worker, posts
+  // Live frames drawn on the GPU (motu aosp-wasm/gl/SkiaWebGLOffscreen.cpp): hwui's render thread, a worker, posts
   // each as an ImageBitmap. A restored page that answers a page in this browser asks for them (not
   // `?cpu`, and WebGL2 on an OffscreenCanvas here). One per answer naming a GL frame ("gl"), in order:
   // an answer can come before its frame (hwui lets the JVM go on once the frame is synced, and draws
@@ -255,7 +255,7 @@
   // a lookup that finds nothing below a mounted directory asks the server (/host-stat/) and creates the
   // file (no pages yet) or the directory. Answers are remembered, absent ones too (class loaders probe
   // many paths that do not exist).
-  // A static host has no server to ask: `&hoststat=<url>` names host.json (tools/stage-web.js), the mounts
+  // A static host has no server to ask: `&hoststat=<url>` names host.json (motu wjasm/stage-web.js), the mounts
   // and the answers to every stat the page may ask, prepared when the renderer was staged.
   let creating = 0, hostMounts = [], hostTable = null;
   const statCache = new Map();

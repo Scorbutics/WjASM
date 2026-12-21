@@ -1,6 +1,0 @@
-# Left out of Asyncify (build.sh, with a GL Skia and an hwui whose render thread parks only while idle):
-# Skia's GPU backend, which only the render thread runs (no hardware bitmaps here: the host
-# RenderThread's allocateHardwareBitmap gives none). See snap.c, snap_park_only_idle.
-skgpu::*
-Gr*
-sktext::gpu::*

@@ -286,7 +286,7 @@ async function main() {
         FS.mount(Module.NODEFS, { root: dir }, dir);
       }
       // JVM_READS=<file>: record what is read from the mounted host directories (each file's size and
-      // the 4 KB pages read), written at exit. robo/pack-reads.js turns it into the browser's files.
+      // the 4 KB pages read), written at exit. motu's wjasm/robo/pack-reads.js turns it into the browser's files.
       if (process.env.JVM_READS) {
         const ops = Module.NODEFS.stream_ops, read = ops.read, PG = 4096;
         Module.reads = new Map();

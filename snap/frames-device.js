@@ -1,4 +1,4 @@
-// /dev/motu-frames: where the renderer's page transport (robo/page-patches PageBridge.java, PAGE=1) writes
+// /dev/motu-frames: where the renderer's page transport (motu wjasm/robo/page-patches PageBridge.java, PAGE=1) writes
 // its frames, raw. Registered by the Node runner (snap/jvm-node.js) and by the page (snap/web/snap-web.js)
 // before the JVM runs or resumes. A write reaches this JS synchronously (Emscripten runs file system calls
 // on the main thread); the bytes are copied out of the JVM's memory at once.
@@ -46,7 +46,7 @@
   }
 
   // /dev/motu-gl: asked by the renderer (PageBridge.liveOnCanvas) just before it makes the live view's
-  // renderer. One byte, "1" when that renderer draws on the GPU (aosp/gl/SkiaWebGLPipeline.cpp), else
+  // renderer. One byte, "1" when that renderer draws on the GPU (motu aosp-wasm/gl/SkiaWebGLOffscreen.cpp), else
   // "0"; `ask` decides, and arms the pipeline when it says yes (the next renderer made takes it).
   function glDevice(FS, ask) {
     const dev = FS.makedev(64, 8);

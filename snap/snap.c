@@ -21,7 +21,7 @@ EMSCRIPTEN_KEEPALIVE snap_registry snap_reg = {.magic = SNAP_MAGIC};
 _Thread_local int snap_js_ffi_depth;
 
 // A thread that parks only while it is idle (hwui's render thread, see its host RenderThread.cpp): what
-// only that thread runs (Skia's GPU backend, snap/asyncify-remove.txt) is left out of Asyncify, so it
+// only that thread runs (Skia's GPU backend: -sASYNCIFY_REMOVE in its link, motu wjasm/link) is left out of Asyncify, so it
 // must never park with such code on its stack. Not idle: it waits as usual, and parks at its next idle wait.
 static _Thread_local int snap_only_idle, snap_idle_now;
 EMSCRIPTEN_KEEPALIVE void snap_park_only_idle(void) { snap_only_idle = 1; }

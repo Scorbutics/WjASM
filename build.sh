@@ -28,30 +28,19 @@ else
   rm -f "$SHIM/net.c" "$SHIM/snap.c" "$SHIM/snap_jni.c" "$SHIM/snap.h" "$SHIM/snap_ffi.c" "$S/browser-jvm/port/include/ffi.h" "$S/browser-jvm/port/include/ffitarget.h"
   export JVM_PORT_LDFLAGS="$BASE_LDFLAGS -sEXPORTED_RUNTIME_METHODS=$RUNTIME_METHODS"
 fi
-# AOSP_LIBS=<dir> (with SNAP=1): Robolectric's native runtime, built by aosp/build.py into <dir>/lib,
-# linked into java.wasm; snap/android_onload.c makes it the built-in library "android_runtime".
-if [[ -n "${AOSP_LIBS:-}" ]]; then
-  cp "$S/snap/android_onload.c" "$SHIM/"
-  OTHER=$(ls "$AOSP_LIBS"/lib/*.a | grep -v '/libandroid_runtime\.a$' | tr '\n' ' ')
-  # AOSP_GL=<dir>: the live surface on the GPU (aosp/gl/SkiaWebGLPipeline.cpp, WebGL2 on an OffscreenCanvas
-  # of hwui's render thread): Skia with its Ganesh GL backend, built by `aosp/build.py --gl` into <dir>,
-  # in place of the CPU-only one, and the pipeline compiled with hwui's own flags. Evidence frames stay
-  # on the CPU raster either way (only the renderer the page arms takes the pipeline).
-  if [[ -n "${AOSP_GL:-}" ]]; then
-    HWUI_FLAGS=$(awk '/^build .*\/libhwui\/.*renderthread\/CanvasContext.cpp.o: cc/{getline; sub(/^  flags = /,""); print; exit}' "$AOSP_LIBS/build.ninja")
-    eval "em++ $HWUI_FLAGS -DSK_GANESH -DSK_GL -c $S/aosp/gl/SkiaWebGLPipeline.cpp -o $AOSP_GL/motu_webgl.o"
-    OTHER="$(echo "$OTHER" | tr ' ' '\n' | grep -v '/libskia\.a$' | tr '\n' ' ') $AOSP_GL/lib/libskia.a $AOSP_GL/motu_webgl.o"
-    export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 ${AOSP_GL_LDFLAGS:-}" # AOSP_GL_LDFLAGS: more, e.g. -sFULL_ES2=1 (native-libs)
-    # Skia's GPU backend out of Asyncify (snap/asyncify-remove.txt): only the render thread runs it, and
-    # an hwui whose render thread parks only while idle (aosp/patches: host RenderThread.cpp) never
-    # parks inside it. An hwui built before that keeps it instrumented.
-    # (grep -c reads it all: with pipefail, grep -q closing the pipe early fails the test on SIGPIPE.)
-    if [[ "${SNAP:-0}" == 1 && $("$(dirname "$(command -v emcc)")/../bin/llvm-nm" "$AOSP_LIBS/lib/libhwui.a" 2>/dev/null | grep -c " snap_park_only_idle$") -gt 0 ]]; then
-      export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -sASYNCIFY_REMOVE=@$S/snap/asyncify-remove.txt"
-    fi
-  fi
-  export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -fexceptions -Wl,--whole-archive $AOSP_LIBS/lib/libandroid_runtime.a -Wl,--no-whole-archive -Wl,--start-group $OTHER -Wl,--end-group"
-else
-  rm -f "$SHIM/android_onload.c"
+# Extensions from outside this tree (a platform's own libraries; WjASM is only the JVM):
+#   SHIMS="a.c b.c"   C files built into the JVM as its own natives are (compiled, scanned for JNI names:
+#                     a JNI_OnLoad_<name> there makes <name> a library built into the program)
+#   EXTRA_LINK=FILE   one entry a line, in order: objects and archives (*.o, *.a) linked in, anything else a
+#                     link option (-Wl,--whole-archive before an archive applies to it); # starts a comment
+for f in $(cat "$SHIM/.extra-shims" 2>/dev/null); do rm -f "$SHIM/$f"; done
+: > "$SHIM/.extra-shims"
+for f in ${SHIMS:-}; do cp "$f" "$SHIM/"; basename "$f" >> "$SHIM/.extra-shims"; done
+if [[ -n "${EXTRA_LINK:-}" ]]; then
+  while IFS= read -r e || [[ -n $e ]]; do
+    e="${e%%#*}"; e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"
+    [[ -n $e ]] && JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS $e"
+  done < "$EXTRA_LINK"
+  export JVM_PORT_LDFLAGS
 fi
 exec bash "$S/browser-jvm/port/build.sh" "$@"

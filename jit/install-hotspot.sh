@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts the JIT tier (docs/jit.md) into HotSpot's cpu/zero, and hooks it where AOT code is installed: a
 # method AOT did not compile goes to Jit::entry_for. Idempotent. deps/jdksrc is shared with other builds:
-# run it only when none runs (aot/app-site.sh's check), then build (aot/install-gen.sh's two steps).
+# run it only when none runs (motu's wjasm/bench/app-site.sh check), then build (aot/install-gen.sh's two steps).
 #   jit/install-hotspot.sh
 set -euo pipefail
 S="$(cd "$(dirname "$0")/.." && pwd)"
