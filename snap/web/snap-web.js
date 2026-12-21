@@ -14,6 +14,7 @@
   // mode=restore with &snap=<url>: a snapshot file written by snap/jvm-node.js (gzip if it ends in .gz)
   // instead of IndexedDB; &files=<url>: host files it needs (motu wjasm/robo/pack-reads.js); &script=<url>: NRP
   // messages fed to standard input after the restore, one per answer (as JVM_SCRIPT in jvm-node.js).
+  // &snapsplit=<part>,<total>: that snapshot in parts (fetchSnapshot).
   const snapUrl = q.get("snap"), filesUrl = q.get("files"), scriptUrl = q.get("script");
   // ?bridge (with mode=restore): the renderer of the page that frames this one, as motu's lagoon speaks to
   // its in-browser renderer (@motujs/native-islands FrameSocket): NRP messages posted in as
@@ -171,6 +172,22 @@
     spike.info.downloaded = (spike.info.downloaded || 0) + Number(r.headers.get("content-length") || 0);
     const body = url.endsWith(".gz") ? r.body.pipeThrough(new DecompressionStream("gzip")) : r.body;
     return new Uint8Array(await new Response(body).arrayBuffer());
+  }
+  // &snapsplit=<part>,<total>: the snapshot as <snap>.0, <snap>.1, … of <part> bytes each (the last one
+  // shorter), fetched together, each written in place: a browser caches pieces of that size where it
+  // would not keep one file of hundreds of MB, and the whole is never held twice.
+  async function fetchSnapshot(url) {
+    const split = q.get("snapsplit");
+    if (!split) return fetchBytes(url);
+    const [part, total] = split.split(",").map(Number);
+    if (!(part > 0 && total > 0)) throw new Error("snapsplit: <part bytes>,<total bytes>, not " + split);
+    const whole = new Uint8Array(total);
+    await Promise.all(Array.from({ length: Math.ceil(total / part) }, async (_, i) => {
+      const b = await fetchBytes(url + "." + i), want = Math.min(part, total - i * part);
+      if (b.length !== want) throw new Error(url + "." + i + ": " + b.length + " bytes, not " + want);
+      whole.set(b, i * part);
+    }));
+    return whole;
   }
   function parseHead(bytes, magic) {
     const m = String.fromCharCode(...bytes.subarray(0, 4));
@@ -398,7 +415,7 @@
       WebAssembly.compileStreaming(fetch(site + "/java.wasm")),
       loadScript(site + "/java.js"),
     ];
-    if (mode === "restore") loads.push(snapUrl ? fetchBytes(snapUrl).then(fromNodeSnapshot) : idb("get", key));
+    if (mode === "restore") loads.push(snapUrl ? fetchSnapshot(snapUrl).then(fromNodeSnapshot) : idb("get", key));
     loads.push(filesUrl ? fetchBytes(filesUrl).then((b) => parseHead(b, "FILS")) : null);
     const hostUrl = q.get("hoststat");
     const mountsLoad = !filesUrl ? null : hostUrl
