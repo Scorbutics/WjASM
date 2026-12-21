@@ -6,6 +6,8 @@
 # EXTENSIONS: .inc files (space-separated) that answer more imports for translated libraries (rt/ecv_rt.cpp: ECV_EXTENSION),
 #   a platform's own libraries kept out of this tree.
 # EXTRA_LINK: a file, one entry a line: objects and archives (*.o, *.a) to link in, anything else a link option.
+# ASYNCIFY_REMOVE: the file of functions Asyncify leaves alone, when the original link line's is no longer there (the platform
+#   that made it keeps it).
 # INPUTS: a copy of what is linked (build/wasm, build/jit, jit, snap, deps at the same relative paths), to leave the checkout's alone.
 set -euo pipefail
 S="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -36,6 +38,11 @@ for js in fibers sockets modules; do LINK_EXTRA+=(--js-library "$CR/$js.js"); do
 # The original link line, its paths moved to this checkout.
 OLD=/mnt/dev/motu-wasm-jvm/spikes/wasm-jvm
 read -r -a CMD < <(sed "s|$OLD|$S|g; s|$S/|$I/|g" "$L/BUILD_LAUNCHER_java_run_ld.cmdline")
+for i in "${!CMD[@]}"; do
+  [[ ${CMD[$i]} == -sASYNCIFY_REMOVE=@* ]] || continue
+  [[ -n ${ASYNCIFY_REMOVE:-} ]] && CMD[$i]="-sASYNCIFY_REMOVE=@$ASYNCIFY_REMOVE"
+  [[ -f ${CMD[$i]#-sASYNCIFY_REMOVE=@} ]] || { echo "link.sh: no ${CMD[$i]#-sASYNCIFY_REMOVE=@}: set ASYNCIFY_REMOVE" >&2; exit 1; }
+done
 LIBS=(); SHIMS=()
 for a in "${CMD[@]}"; do
   [[ "$a" == */static/*.a ]] && LIBS+=("$a")
