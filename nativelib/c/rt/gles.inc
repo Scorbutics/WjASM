@@ -4,6 +4,12 @@
 // a canvas of its own in the thread that first uses it; what differs between them (bindings, blending, the viewport) is
 // saved and put back when another becomes current. A surface, a window's too, is a framebuffer object: framebuffer 0 of
 // the guest is the current surface's. eglSwapBuffers reads the window's frame back and gives it to ecv_window_post.
+//
+// Another thread may still make a context of that group current: what a program does there is free what it no longer
+// uses, as a garbage collector or a resource's destructor does on whatever thread it runs. Its deletions wait in the group
+// and are made by the owning thread at its next eglMakeCurrent or eglSwapBuffers, so the names stay taken until then. It
+// is answered glGetError, glFlush, glFinish and glGetString; any other call stops the program with a message naming it.
+// A GL call with no context current is ignored, as Android ignores it.
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <emscripten.h>
@@ -20,14 +26,20 @@ EM_JS(int, ecv_webgl_new, (), {
 });
 EM_JS(int, ecv_webgl_use, (int h), { return GL.makeContextCurrent(h) ? 1 : 0; });
 
+enum GlKind { GL_KIND_TEXTURE, GL_KIND_BUFFER, GL_KIND_FRAMEBUFFER, GL_KIND_RENDERBUFFER, GL_KIND_PROGRAM, GL_KIND_SHADER };
 struct GlGroup {
   int webgl = 0, contexts = 0;
   pthread_t owner;
+  std::string vendor, renderer, extensions;  // for another thread's glGetString
+  std::mutex lock;
+  std::vector<std::pair<GlKind, GLuint>> doomed;  // freed on another thread, for the owner to delete
+  std::atomic<bool> pending{false};
 };
 struct GlSurface {
   int w, h;
   uint64_t window;  // 0: a pbuffer
   GLuint fbo = 0, color = 0, depth = 0;
+  GlGroup *group = nullptr;  // whose WebGL context holds its framebuffer
   std::vector<uint8_t> pixels;
 };
 struct GlContext {
@@ -42,6 +54,48 @@ struct GlContext {
 static const GLenum GL_SWITCHES[5] = {GL_BLEND, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST};
 static thread_local GlContext *gl_now;
 static thread_local GlSurface *gl_surface;
+static thread_local bool gl_foreign;  // gl_now's WebGL context is another thread's
+static bool gl_here() { return gl_now && !gl_foreign; }
+
+static void gl_delete_now(GlKind kind, GLuint id) {
+  switch (kind) {
+    case GL_KIND_TEXTURE: return glDeleteTextures(1, &id);
+    case GL_KIND_BUFFER: return glDeleteBuffers(1, &id);
+    case GL_KIND_FRAMEBUFFER: return glDeleteFramebuffers(1, &id);
+    case GL_KIND_RENDERBUFFER: return glDeleteRenderbuffers(1, &id);
+    case GL_KIND_PROGRAM: return glDeleteProgram(id);
+    case GL_KIND_SHADER: return glDeleteShader(id);
+  }
+}
+static void gl_drain(GlGroup *g) {  // on the owner, its context current: what other threads freed
+  if (!g->pending.load(std::memory_order_acquire)) return;
+  std::vector<std::pair<GlKind, GLuint>> all;
+  {
+    std::lock_guard<std::mutex> l(g->lock);
+    all.swap(g->doomed), g->pending = false;
+  }
+  for (auto [kind, id] : all) gl_delete_now(kind, id);
+}
+static void gl_delete(GlKind kind, GLsizei n, const GLuint *ids) {
+  if (gl_here()) {
+    gl_drain(gl_now->group);
+    for (GLsizei i = 0; i < n; i++) gl_delete_now(kind, ids[i]);
+  } else if (gl_now) {
+    GlGroup *g = gl_now->group;
+    std::lock_guard<std::mutex> l(g->lock);
+    for (GLsizei i = 0; i < n; i++)
+      if (ids[i]) g->doomed.push_back({kind, ids[i]});
+    g->pending = true;
+  }
+}
+// A call that only the owning thread's WebGL context answers, made elsewhere.
+static void gl_elsewhere(State *st, const char *name) {
+  if (gl_now) die("egl: %s on a thread whose context shares a WebGL context that another thread owns: a WebGL context belongs to one thread, "
+                  "and here only deletions, glGetError, glFlush, glFinish and glGetString are answered", name);
+  static std::atomic<int> said{0};
+  if (said++ < 5) say("egl: %s with no current context: ignored, as on Android", name);
+  st->gpr.x0.qword = 0;
+}
 static thread_local EGLint egl_error = EGL_SUCCESS;
 static EGLBoolean egl_fail(EGLint e) { return egl_error = e, EGL_FALSE; }
 
@@ -85,18 +139,22 @@ static void gl_make(GlSurface &s) {  // its framebuffer; the bindings are the ca
 static EGLBoolean g_make_current(uint64_t, GlSurface *draw, GlSurface *read, GlContext *c) {
   if (draw != read || !c != !draw) return egl_fail(EGL_BAD_MATCH);
   if (c == gl_now && draw == gl_surface) return EGL_TRUE;
-  if (c && c->group->webgl && !pthread_equal(c->group->owner, pthread_self()))
-    die("egl: a context used from a second thread: not supported (a WebGL context belongs to one)");
-  if (gl_now) gl_save(*gl_now);
-  gl_now = c, gl_surface = draw;
+  if (gl_here()) gl_save(*gl_now);
+  gl_now = c, gl_surface = draw, gl_foreign = false;
   if (!c) return EGL_TRUE;
-  if (!c->group->webgl) {
-    c->group->webgl = ecv_webgl_new(), c->group->owner = pthread_self();
-    if (!c->group->webgl) return gl_now = nullptr, gl_surface = nullptr, egl_fail(EGL_BAD_ALLOC);
+  GlGroup *g = c->group;
+  if (g->webgl && !pthread_equal(g->owner, pthread_self())) return gl_foreign = true, EGL_TRUE;  // see the top
+  if (!g->webgl) {
+    g->webgl = ecv_webgl_new(), g->owner = pthread_self();
+    if (!g->webgl) return gl_now = nullptr, gl_surface = nullptr, egl_fail(EGL_BAD_ALLOC);
+    if (!ecv_webgl_use(g->webgl)) return egl_fail(EGL_BAD_CONTEXT);
+    for (auto [what, to] : {std::pair{GL_VENDOR, &g->vendor}, {GL_RENDERER, &g->renderer}, {GL_EXTENSIONS, &g->extensions}})
+      if (auto *t = (const char *) glGetString(what)) *to = t;
   }
-  if (!ecv_webgl_use(c->group->webgl)) return egl_fail(EGL_BAD_CONTEXT);
-  if (!draw->fbo) gl_make(*draw);
+  if (!ecv_webgl_use(g->webgl)) return egl_fail(EGL_BAD_CONTEXT);
+  if (!draw->fbo) gl_make(*draw), draw->group = g;
   gl_restore(*c);
+  gl_drain(g);
   return EGL_TRUE;
 }
 static EGLint egl_attrib(EGLint name) {
@@ -129,13 +187,27 @@ static EGLBoolean g_choose_config(uint64_t, const EGLint *want, uint64_t *out, E
 static EGLBoolean g_swap(uint64_t, GlSurface *s) {
   if (!gl_now || s != gl_surface) return egl_fail(EGL_BAD_SURFACE);
   if (!s->window) return EGL_TRUE;
+  if (gl_foreign) die("egl: eglSwapBuffers of a window on a thread whose context shares a WebGL context that another thread owns");
+  gl_drain(gl_now->group);
   GLint fbo, pack;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo), glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
   s->pixels.resize((size_t) s->w * s->h * 4);
+  double t0 = emscripten_get_now();
   glBindFramebuffer(GL_FRAMEBUFFER, s->fbo), glPixelStorei(GL_PACK_ALIGNMENT, 4);
   glReadPixels(0, 0, s->w, s->h, GL_RGBA, GL_UNSIGNED_BYTE, s->pixels.data());
   glBindFramebuffer(GL_FRAMEBUFFER, fbo), glPixelStorei(GL_PACK_ALIGNMENT, pack);
+  double t1 = emscripten_get_now();
   if (ecv_window_post) ecv_window_post(s->window, s->w, s->h, s->pixels.data());
+  // What a window's frame costs here, now and then: the reading back, and the handing over.
+  static thread_local double read, post, from;
+  static thread_local int frames;
+  read += t1 - t0, post += emscripten_get_now() - t1;
+  if (!frames++) from = t0;
+  if (frames == 1800) {
+    say("egl: %d frames of %d x %d in %.0f ms: %.2f ms a frame read back, %.2f handed to the window", frames, s->w, s->h,
+        emscripten_get_now() - from, read / frames, post / frames);
+    read = post = frames = 0;
+  }
   return EGL_TRUE;
 }
 static void g_shader_source(GLuint shader, GLsizei n, const uint64_t *text, const GLint *length) {
@@ -149,12 +221,21 @@ static void g_get_integerv(GLenum what, GLint *v) {
   if ((what == GL_FRAMEBUFFER_BINDING || what == GL_READ_FRAMEBUFFER_BINDING) && gl_surface && *v == (GLint) gl_surface->fbo) *v = 0;
 }
 static const char *g_gl_string(GLenum what) {
+  if (!gl_now) return nullptr;
   if (what == GL_VERSION) return "OpenGL ES 2.0 (WjASM, WebGL 2)";
   if (what == GL_SHADING_LANGUAGE_VERSION) return "OpenGL ES GLSL ES 1.00";
-  return (const char *) glGetString(what);
+  if (gl_here()) return (const char *) glGetString(what);
+  GlGroup *g = gl_now->group;
+  return what == GL_VENDOR ? g->vendor.c_str() : what == GL_RENDERER ? g->renderer.c_str() : what == GL_EXTENSIONS ? g->extensions.c_str() : nullptr;
 }
 
-#define GL1(name) LIBC(#name, name);
+// A GL call: made only where its WebGL context is (gl_elsewhere otherwise).
+#define GLX(name, fn) add_thunk(#name, [](State *st) { \
+    if (gl_here()) [[likely]] call_host(st, fn); \
+    else gl_elsewhere(st, #name); \
+  });
+#define GL1(name) GLX(name, name)
+#define GLDEL(name, kind) LIBC(#name, +[](GLsizei n, const GLuint *ids) { gl_delete(kind, n, ids); });
 static void init_gles() {
   LIBC("eglGetDisplay", +[](uint64_t) { return (uint64_t) 1; });
   LIBC("eglInitialize", +[](uint64_t, EGLint *major, EGLint *minor) {
@@ -190,7 +271,13 @@ static void init_gles() {
   });
   LIBC("eglDestroySurface", +[](uint64_t, GlSurface *s) {
     if (s == gl_surface) return (EGLBoolean) EGL_TRUE;
-    if (s->fbo && gl_now) glDeleteFramebuffers(1, &s->fbo), glDeleteRenderbuffers(1, &s->color), glDeleteRenderbuffers(1, &s->depth);
+    if (s->fbo && gl_now && gl_now->group == s->group) {  // here, or for the owner to delete
+      gl_delete(GL_KIND_FRAMEBUFFER, 1, &s->fbo), gl_delete(GL_KIND_RENDERBUFFER, 1, &s->color), gl_delete(GL_KIND_RENDERBUFFER, 1, &s->depth);
+    } else if (s->fbo && s->group) {
+      std::lock_guard<std::mutex> l(s->group->lock);
+      s->group->doomed.insert(s->group->doomed.end(), {{GL_KIND_FRAMEBUFFER, s->fbo}, {GL_KIND_RENDERBUFFER, s->color}, {GL_KIND_RENDERBUFFER, s->depth}});
+      s->group->pending = true;
+    }
     delete s;
     return (EGLBoolean) EGL_TRUE;
   });
@@ -205,19 +292,26 @@ static void init_gles() {
   LIBC("eglSwapInterval", +[](uint64_t, EGLint) { return (EGLBoolean) EGL_TRUE; });
   LIBC("eglGetProcAddress", +[](const char *name) { return find_symbol(name); });
 
-  LIBC("glShaderSource", g_shader_source);
-  LIBC("glBindFramebuffer", g_bind_framebuffer);
-  LIBC("glGetIntegerv", g_get_integerv);
+  GLX(glShaderSource, g_shader_source)
+  GLX(glBindFramebuffer, g_bind_framebuffer)
+  GLX(glGetIntegerv, g_get_integerv)
   LIBC("glGetString", g_gl_string);
+  GLDEL(glDeleteTextures, GL_KIND_TEXTURE) GLDEL(glDeleteBuffers, GL_KIND_BUFFER) GLDEL(glDeleteFramebuffers, GL_KIND_FRAMEBUFFER)
+  GLDEL(glDeleteRenderbuffers, GL_KIND_RENDERBUFFER)
+  LIBC("glDeleteProgram", +[](GLuint id) { gl_delete(GL_KIND_PROGRAM, 1, &id); });
+  LIBC("glDeleteShader", +[](GLuint id) { gl_delete(GL_KIND_SHADER, 1, &id); });
+  LIBC("glGetError", +[]() { return gl_here() ? glGetError() : (GLenum) GL_NO_ERROR; });
+  LIBC("glFlush", +[]() { if (gl_here()) glFlush(); });
+  LIBC("glFinish", +[]() { if (gl_here()) glFinish(); });
   GL1(glActiveTexture) GL1(glAttachShader) GL1(glBindAttribLocation) GL1(glBindBuffer) GL1(glBindRenderbuffer) GL1(glBindTexture) GL1(glBlendColor)
   GL1(glBlendEquation) GL1(glBlendEquationSeparate) GL1(glBlendFunc) GL1(glBlendFuncSeparate) GL1(glBufferData) GL1(glBufferSubData)
   GL1(glCheckFramebufferStatus) GL1(glClear) GL1(glClearColor) GL1(glClearDepthf) GL1(glClearStencil) GL1(glColorMask) GL1(glCompileShader)
-  GL1(glCopyTexImage2D) GL1(glCopyTexSubImage2D) GL1(glCreateProgram) GL1(glCreateShader) GL1(glCullFace) GL1(glDeleteBuffers)
-  GL1(glDeleteFramebuffers) GL1(glDeleteProgram) GL1(glDeleteRenderbuffers) GL1(glDeleteShader) GL1(glDeleteTextures) GL1(glDepthFunc)
+  GL1(glCopyTexImage2D) GL1(glCopyTexSubImage2D) GL1(glCreateProgram) GL1(glCreateShader) GL1(glCullFace)
+  GL1(glDepthFunc)
   GL1(glDepthMask) GL1(glDepthRangef) GL1(glDetachShader) GL1(glDisable) GL1(glDisableVertexAttribArray) GL1(glDrawArrays) GL1(glDrawElements)
-  GL1(glEnable) GL1(glEnableVertexAttribArray) GL1(glFinish) GL1(glFlush) GL1(glFramebufferRenderbuffer) GL1(glFramebufferTexture2D)
+  GL1(glEnable) GL1(glEnableVertexAttribArray) GL1(glFramebufferRenderbuffer) GL1(glFramebufferTexture2D)
   GL1(glFrontFace) GL1(glGenBuffers) GL1(glGenFramebuffers) GL1(glGenRenderbuffers) GL1(glGenTextures) GL1(glGenerateMipmap)
-  GL1(glGetAttribLocation) GL1(glGetBooleanv) GL1(glGetError) GL1(glGetFloatv) GL1(glGetProgramInfoLog) GL1(glGetProgramiv)
+  GL1(glGetAttribLocation) GL1(glGetBooleanv) GL1(glGetFloatv) GL1(glGetProgramInfoLog) GL1(glGetProgramiv)
   GL1(glGetShaderInfoLog) GL1(glGetShaderiv) GL1(glGetUniformLocation) GL1(glIsEnabled) GL1(glIsTexture) GL1(glLineWidth) GL1(glLinkProgram)
   GL1(glPixelStorei) GL1(glPolygonOffset) GL1(glReadPixels) GL1(glRenderbufferStorage) GL1(glScissor) GL1(glStencilFunc) GL1(glStencilMask)
   GL1(glStencilOp) GL1(glTexImage2D) GL1(glTexParameterf) GL1(glTexParameteri) GL1(glTexSubImage2D) GL1(glUniform1f) GL1(glUniform1fv)
@@ -226,3 +320,5 @@ static void init_gles() {
   GL1(glValidateProgram) GL1(glVertexAttrib4f) GL1(glVertexAttribPointer) GL1(glViewport)
 }
 #undef GL1
+#undef GLX
+#undef GLDEL

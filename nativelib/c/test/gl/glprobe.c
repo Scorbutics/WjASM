@@ -1,8 +1,10 @@
 // What SFML does with EGL and OpenGL ES 2 on Android, small: a shared context on a 1x1 pbuffer, a second one that shares
 // its textures on a window, sprites from client-side arrays, blending, scissor, a texture drawn into, read back.
+// A second thread frees a texture through a context of its own that shares them, as a garbage collector does.
 // Built as an arm64 library (translated, in a browser) and as a host program (-DHOST: the machine's own EGL).
 #include <dlfcn.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <EGL/egl.h>
@@ -11,17 +13,18 @@
 static EGLDisplay dpy;
 static EGLContext shared, context;
 static EGLSurface small, window;
-static GLuint program, sprite, target, fbo, shape;
+static GLuint program, sprite, target, fbo, shape, doomed;
+static EGLConfig config;
 static int W, H;
 
 #define EGLS(X) X(eglGetDisplay) X(eglInitialize) X(eglChooseConfig) X(eglCreateContext) X(eglCreatePbufferSurface) X(eglCreateWindowSurface) \
-  X(eglMakeCurrent) X(eglSwapBuffers) X(eglGetError) X(eglGetProcAddress) X(eglGetConfigAttrib)
+  X(eglMakeCurrent) X(eglSwapBuffers) X(eglGetError) X(eglGetProcAddress) X(eglGetConfigAttrib) X(eglDestroySurface) X(eglDestroyContext)
 #define GLS(X) X(glActiveTexture) X(glAttachShader) X(glBindAttribLocation) X(glBindFramebuffer) X(glBindTexture) X(glBlendFuncSeparate) \
   X(glCheckFramebufferStatus) X(glClear) X(glClearColor) X(glCompileShader) X(glCreateProgram) X(glCreateShader) X(glDisable) X(glDrawArrays) \
   X(glEnable) X(glEnableVertexAttribArray) X(glFramebufferTexture2D) X(glGenFramebuffers) X(glGenTextures) X(glGetError) X(glGetIntegerv) \
   X(glGetProgramInfoLog) X(glGetProgramiv) X(glGetShaderInfoLog) X(glGetShaderiv) X(glGetString) X(glGetUniformLocation) X(glLinkProgram) X(glReadPixels) \
   X(glScissor) X(glShaderSource) X(glTexImage2D) X(glTexParameteri) X(glTexSubImage2D) X(glUniform1i) X(glUniformMatrix4fv) X(glUseProgram) \
-  X(glVertexAttribPointer) X(glViewport) X(glCopyTexSubImage2D)
+  X(glVertexAttribPointer) X(glViewport) X(glCopyTexSubImage2D) X(glDeleteTextures) X(glIsTexture) X(glFlush)
 #define DECLARE(f) static __typeof__(&f) p_##f;
 EGLS(DECLARE) GLS(DECLARE)
 
@@ -85,7 +88,6 @@ int gl_start(EGLNativeWindowType native, int w, int h, char *log, int n) {
                    EGL_PBUFFER_BIT | EGL_WINDOW_BIT,
 #endif
                    EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
-  EGLConfig config;
   dpy = p_eglGetDisplay(EGL_DEFAULT_DISPLAY);
   if (!p_eglInitialize(dpy, &major, &minor)) return snprintf(log, n, "eglInitialize %x", p_eglGetError()), 4;
   if (!p_eglChooseConfig(dpy, want, &config, 1, &count) || !count) return snprintf(log, n, "no config"), 5;
@@ -95,7 +97,7 @@ int gl_start(EGLNativeWindowType native, int w, int h, char *log, int n) {
   unsigned char px[16][16][4];
   for (int y = 0; y < 16; y++)
     for (int x = 0; x < 16; x++) px[y][x][0] = 16 * x, px[y][x][1] = 16 * y, px[y][x][2] = (x ^ y) & 1 ? 255 : 0, px[y][x][3] = x == y ? 0 : 200;
-  sprite = texture(16, 16, px);
+  sprite = texture(16, 16, px), doomed = texture(16, 16, px);
   GLuint v = shader(GL_VERTEX_SHADER, "attribute vec2 p; attribute vec4 c; attribute vec2 u; uniform mat4 m; varying vec4 vc; varying vec2 vu;"
                                       "void main() { gl_Position = m * vec4(p, 0.0, 1.0); vc = c; vu = u; }", log, n);
   GLuint f = shader(GL_FRAGMENT_SHADER, "precision mediump float; uniform sampler2D t; varying vec4 vc; varying vec2 vu;"
@@ -130,6 +132,21 @@ int gl_start(EGLNativeWindowType native, int w, int h, char *log, int n) {
   snprintf(log, n, "%s; viewport %d %d, framebuffer %x, error %x", (const char *) p_glGetString(GL_VERSION), box[2], box[3], status, p_glGetError());
   return 0;
 }
+// Another thread: a GL call with no context (ignored, as Android does), then the texture doomed freed in a context of its own.
+static void *collector(void *arg) {
+  int *bad = arg;
+  EGLint tiny[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE}, two[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+  p_glFlush();
+  EGLContext c = p_eglCreateContext(dpy, config, shared, two);
+  EGLSurface s = p_eglCreatePbufferSurface(dpy, config, tiny);
+  if (!p_eglMakeCurrent(dpy, s, s, c)) *bad |= 0x100;
+  if (!p_glGetString(GL_VERSION)) *bad |= 0x200;
+  p_glDeleteTextures(1, &doomed), p_glFlush();
+  if (p_glGetError()) *bad |= 0x400;
+  p_eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  p_eglDestroySurface(dpy, s), p_eglDestroyContext(dpy, c);
+  return NULL;
+}
 // One frame; its pixels (bottom up) to out if given.
 int gl_frame(int k, int sprites, unsigned char *out) {
   p_glEnable(GL_BLEND);
@@ -158,9 +175,17 @@ int gl_frame(int k, int sprites, unsigned char *out) {
     p_eglMakeCurrent(dpy, small, small, shared), p_glClear(GL_COLOR_BUFFER_BIT), p_glDisable(GL_BLEND);
     p_eglMakeCurrent(dpy, window, window, context);
   }
+  int bad = 0, collect = k == 1 && doomed;
+  if (collect) {  // freed elsewhere while this thread draws; gone once this frame is shown (once)
+    pthread_t t;
+    if (!p_glIsTexture(doomed)) bad |= 0x800;
+    pthread_create(&t, NULL, collector, &bad), pthread_join(t, NULL);
+  }
   if (out) p_glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, out);
   p_eglSwapBuffers(dpy, window);
-  return (int) p_glGetError();
+  if (collect && p_glIsTexture(doomed)) bad |= 0x1000;
+  if (collect) doomed = 0;
+  return (int) p_glGetError() | bad;
 }
 
 #ifndef HOST
