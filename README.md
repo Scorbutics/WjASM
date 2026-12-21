@@ -23,8 +23,9 @@ What it does that the [related projects](#related-projects) do not, together:
   snapshot. It is the default tier, and needs no per-app list.
 - **AOT compiler** ([AOT.md](AOT.md)): Java methods compiled to C++ ahead of time, after Shark's design.
   It came first; with the JIT on it is kept off (`-Daot.off=true`).
-- **Extensions:** a platform's own natives are linked in from outside (`SHIMS`, `EXTRA_LINK`), and
-  what runs on it drives it through plugins of the Node runner and of the page (below).
+- **Extensions:** a platform's own natives are linked in from outside (`SHIMS`, `EXTRA_LINK`) or
+  loaded as wasm modules of their own (`-sMAIN_MODULE`, `dlopen`), snapshots included, and what runs
+  on it drives it through plugins of the Node runner and of the page (below).
 
 ## Where it stands (2026-12-21)
 
@@ -99,7 +100,7 @@ Running needs neither: the sites in `out/` and the host JDK image are self-conta
 WjASM is only the JVM. Everything Android lives in motu
 ([`packages/android-browser`](https://github.com/Scorbutics/motu/tree/main/packages/android-browser)):
 AOSP's graphics natives (`aosp-wasm/`, built with `--jvm` for this JVM) and, in `wjasm/`, Robolectric with
-motu's renderer (`robo/`), the link that puts those natives into `java.wasm` (`link/`), the staging of a
+motu's renderer (`robo/`), the links that make those natives a module `java.wasm` loads (`link/`), the staging of a
 lagoon's build (`stage-web.js`) and the app benches (`bench/`). Its README says how to take a lagoon's
 snapshot and publish it.
 
@@ -109,6 +110,11 @@ They reach this JVM through two extension points of `build.sh`:
   names: a `JNI_OnLoad_<name>` there makes `<name>` a library built into the program);
 - `EXTRA_LINK=FILE`: one entry a line, in order: objects and archives (`*.o`, `*.a`) linked in, anything
   else a link option; `#` starts a comment.
+
+With `-sMAIN_MODULE=2` among those options, `java.wasm` can `dlopen` a module built with
+`-sSIDE_MODULE=1` (and, built on its own, `-sASYNCIFY=1 "-sASYNCIFY_IMPORTS=env.*"`, so it can park in
+a snapshot). A snapshot keeps the modules loaded: a restore instantiates them again from memory, and the
+page compiles them before the restored program starts. `snap/test-dylink/run.sh` is the smallest case.
 
 And what runs on it drives it through two plugins:
 
@@ -124,4 +130,4 @@ And what runs on it drives it through two plugins:
 
 WjASM's own code is MIT. The parts from OpenJDK (GPL-2.0-only), AOSP and Robolectric (Apache-2.0)
 keep their licenses, and a built `java.wasm` is GPL-2.0-only as a whole. See
-[LICENSES.md](LICENSES.md), including the open point about native graphics.
+[LICENSES.md](LICENSES.md), including why native libraries under other licenses are modules of their own.

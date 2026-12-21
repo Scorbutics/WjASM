@@ -28,14 +28,18 @@ A built site (`out/<site>`) is distributed software. Each file keeps the license
   extend to the Java code that runs on it (the app, Robolectric).
 - **A snapshot:** a memory image of all of the above plus the app. Treat it as containing each of them.
 
-**Open point, to settle before publishing a site that has native graphics (motu's
-`packages/android-browser/wjasm/link`, through `EXTRA_LINK`):** such a `java.wasm` statically links
-AOSP's natives (Apache-2.0, with Skia under BSD) into HotSpot
-(GPL-2.0-only). The FSF considers Apache-2.0 incompatible with GPL-2.0-only. On a normal JVM these
-natives would be a separate shared library loaded through JNI. Two candidate fixes:
+**Native libraries under other licenses: a module of their own.** A JVM loads a JNI library as a
+separate shared library, and a program built with `-sMAIN_MODULE` does the same here: the library is
+its own wasm module (Emscripten's `SIDE_MODULE`), opened with `dlopen` at run time. Motu's Android
+natives (AOSP, Apache-2.0, with Skia under BSD) ship that way: `libandroid_runtime.so` next to
+`java.wasm` (motu's `packages/android-browser/wjasm/link`, `ANDROID_SO`), in its own files with its own
+licenses. That keeps them out of the GPL-2.0-only binary as a desktop JVM keeps a JNI library out
+of `libjvm.so`; it is the same shape, not a legal opinion.
 
-- load them as a separate wasm module (Emscripten dynamic linking), the shape the native-library
-  spike ([docs/native-libs-spike.md](docs/native-libs-spike.md)) is measuring anyway;
-- get a legal opinion that the JNI boundary keeps them separate even when linked into one binary.
+- **A snapshot** of such a program holds both in its memory image, as a core dump of a desktop JVM
+  holds `libjvm.so` and its JNI libraries. Its parts keep their own licenses.
+- **Linking them into `java.wasm` instead** is still possible (`EXTRA_LINK`, motu's link without
+  `ANDROID_SO`). It puts Apache-2.0 code inside one GPL-2.0-only binary, which the FSF considers
+  incompatible: do not publish such a site without a legal opinion that the JNI boundary is enough.
 
 A site without native graphics has no Apache-2.0 code in `java.wasm`.
