@@ -71,13 +71,15 @@ static int resolved(void* c, int bci, WjitInline* out) {
   const uint8_t* p = x->code + bci;
   const Cp& cp = *x->cp;
   auto ref = [&] { return (p[1] << 8) | p[2]; };
-  *out = WjitInline{0, 0x1000, 16, (uint32_t) (bci & 1), 0, 0};
+  *out = WjitInline{0, 0x1000, 16, (uint32_t) (bci & 1), 0, 0, bci % 3 == 0 ? 7u : 0u};
   if (bci % 11 == 10) { out->kind = WJIT_COLD; return 1; }
   switch (p[0]) {
     case 18: case 19: out->kind = bci & 1 ? WJIT_ELEMENT : WJIT_MIRROR; return 1;
     case 178: case 179: out->kind = WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
     case 187: out->kind = WJIT_NEW; out->b = bci & 1 ? 8 : 40; return 1;
     case 192: case 193: out->kind = WJIT_CLASS; return 1;
+    case 185: out->kind = WJIT_INTERFACE; return 1;
+    case 186: out->kind = WJIT_ADAPTER; out->c = bci & 1 ? 0x1000 : 0; return 1;
     case 182: case 183: case 184: {
       std::string d = cp.descriptor_of(ref());
       char r = d[d.find(')') + 1];
@@ -87,6 +89,9 @@ static int resolved(void* c, int bci, WjitInline* out) {
       else if (d == "()Ljava/lang/Class;" && p[0] == 182) out->kind = WJIT_GET_CLASS;
       else if (p[0] == 184 && (d == "(F)I" || d == "(I)F" || d == "(D)J" || d == "(J)D")) out->kind = WJIT_BITS;
       else if (d[1] == ')' && r != 'V') { out->kind = p[0] == 184 ? WJIT_STATIC : WJIT_GETTER; out->t = r; }
+      if (out->kind == WJIT_CALL && bci % 13 == 0 && d.find(";)") != std::string::npos) {
+        out->kind = WJIT_LINK; out->b = p[0] == 184 ? (bci & 1 ? WJIT_LINK_DIRECT : WJIT_LINK_VIRTUAL) : WJIT_INVOKE_BASIC;
+      }
       if (out->kind == WJIT_CALL) {
         auto it = small_of.find((p[0] == 184 ? "s" : "v") + d);
         if (it != small_of.end()) out->m = it->second[(size_t) bci % it->second.size()];
@@ -113,6 +118,30 @@ static int callee(void*, uint32_t m, WjitMethod* out) {
   out->constant = constant; out->member = member; out->field = field; out->resolved = resolved;
   out->ctx = &s.ctx;
   return 1;
+}
+
+// Direct calls (WjitCalls), unless JIT_DIRECT=0: the offsets are made up, but apart.
+static WjitCalls direct_calls(const char* desc, bool is_static) {
+  WjitCalls c{};
+  const char* off = getenv("JIT_DIRECT");
+  if (off != nullptr && strcmp(off, "0") == 0) return c;
+  int words = is_static ? 0 : 1;
+  for (const char* p = desc + 1; *p != ')'; p++) {
+    words += *p == 'J' || *p == 'D' ? 2 : 1;
+    while (*p == '[') p++;
+    if (*p == 'L') p = strchr(p, ';');
+  }
+  c.on = 1; c.method = 0x1000; c.cache = 0x1100; c.mirror = 0x1200; c.code = 0x1300; c.entry = 0x1400;
+  c.param_words = words; c.stack_words = 8; c.frame_size = 44; c.istate_size = 68; c.monitor_size = 8; c.o_obj = 4;
+  int at = 4;
+  for (int* p : {&c.f_stack, &c.f_istate, &c.f_method, &c.f_locals, &c.f_max_locals, &c.f_bailed, &c.f_code}) { *p = at; at += 4; }
+  c.f_fn = 36; at = 0;
+  for (int* p : {&c.i_locals, &c.i_method, &c.i_mirror, &c.i_self, &c.i_bcp, &c.i_constants, &c.i_oop_temp, &c.i_monitor_base, &c.i_stack_base,
+                 &c.i_stack, &c.i_stack_limit}) { *p = at; at += 4; }
+  c.t_top_frame = 400; c.t_stack = 404; c.t_sp = 412; c.m_entry = 48; c.e_fn = 4; c.e_need = 8;
+  c.a_how = 4; c.a_parked = 8; c.a_seen = 12; c.a_limit = 16; c.fn_stub = 1; c.fn_npe = 2; c.fn_interface = 3;
+  c.interfaces = 0x3000; c.interface_mask = 4095;
+  return c;
 }
 
 int main(int argc, char** argv) {
@@ -160,7 +189,7 @@ int main(int argc, char** argv) {
           std::string an = cp.utf8[r.u2()];
           uint32_t len = r.u4();
           size_t next = r.p + len;
-          if (an == "Code" && !(flags & 0x0020)) {  // not synchronized: HotSpot leaves those to the interpreter
+          if (an == "Code" && (!(flags & 0x0020) || direct_calls("()V", true).on)) {  // synchronized: with direct calls
             r.u2();
             WjitMethod m{};
             m.max_locals = r.u2();
@@ -188,6 +217,8 @@ int main(int argc, char** argv) {
             m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
             m.card_base = 0x2000; m.card_shift = 9; m.element_klass = 80; m.secondary_cache = 24; m.klass_flags = 20;
             m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208;
+            m.calls = direct_calls(desc.c_str(), m.is_static != 0);
+            m.calls.is_sync = m.calls.on && (flags & 0x0020) != 0;
             int mlen = 0, monitors = 0, nsites = 0;
             int* sites = nullptr;
             char why[300];

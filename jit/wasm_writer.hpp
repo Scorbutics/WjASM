@@ -47,6 +47,8 @@ class Module {
   void import_memory(const std::string& mod, const std::string& name, uint32_t min_pages, uint32_t max_pages, bool shared) {
     memory_ = {mod, name, min_pages, max_pages, shared, true};
   }
+  // The program's function table, the thread's own, for calls between compiled methods.
+  void import_table(const std::string& mod, const std::string& name) { table_ = {mod, name, 0, 0, false, true}; }
   uint32_t import_func(const std::string& mod, const std::string& name, const FuncType& t) {
     imports_.push_back({mod, name, type(t)});
     return (uint32_t) imports_.size() - 1;
@@ -71,12 +73,13 @@ class Module {
     section(out, 1, s);
     if (!imports_.empty() || memory_.used) {
       s = Bytes();
-      s.u32((uint32_t) imports_.size() + (memory_.used ? 1 : 0));
+      s.u32((uint32_t) imports_.size() + (memory_.used ? 1 : 0) + (table_.used ? 1 : 0));
       for (const auto& i : imports_) { s.name(i.mod); s.name(i.name); s.u8(0x00); s.u32(i.type); }
       if (memory_.used) {
         s.name(memory_.mod); s.name(memory_.name); s.u8(0x02);
         s.u8(memory_.shared ? 0x03 : 0x01); s.u32(memory_.min); s.u32(memory_.max);
       }
+      if (table_.used) { s.name(table_.mod); s.name(table_.name); s.u8(0x01); s.u8(0x70); s.u8(0x00); s.u32(0); }
       section(out, 2, s);
     }
     s = Bytes();
@@ -126,7 +129,7 @@ class Module {
  private:
   std::string debug_name_;
   struct Import { std::string mod, name; uint32_t type; };
-  struct Memory { std::string mod, name; uint32_t min = 0, max = 0; bool shared = false, used = false; } memory_;
+  struct Memory { std::string mod, name; uint32_t min = 0, max = 0; bool shared = false, used = false; } memory_, table_;
   struct Func { uint32_t type; std::vector<ValType> locals; Bytes body; std::string export_as; };
   static void section(Bytes& out, uint8_t id, const Bytes& s) { out.u8(id); out.sized(s); }
   std::vector<FuncType> types_;
@@ -137,13 +140,13 @@ class Module {
 // Opcodes used by the JIT.
 namespace op {
 constexpr uint8_t unreachable = 0x00, block = 0x02, loop = 0x03, if_ = 0x04, else_ = 0x05, end = 0x0b, br = 0x0c,
-  br_if = 0x0d, br_table = 0x0e, return_ = 0x0f, call = 0x10, drop = 0x1a, select = 0x1b,
+  br_if = 0x0d, br_table = 0x0e, return_ = 0x0f, call = 0x10, call_indirect = 0x11, drop = 0x1a, select = 0x1b,
   local_get = 0x20, local_set = 0x21, local_tee = 0x22,
   i32_load = 0x28, i64_load = 0x29, f32_load = 0x2a, f64_load = 0x2b, i32_load8_s = 0x2c, i32_load8_u = 0x2d,
   i32_load16_s = 0x2e, i32_load16_u = 0x2f, i32_store = 0x36, i64_store = 0x37, f32_store = 0x38, f64_store = 0x39,
   i32_store8 = 0x3a, i32_store16 = 0x3b,
   i32_const = 0x41, i64_const = 0x42, f32_const = 0x43, f64_const = 0x44,
-  i32_eqz = 0x45, i32_eq = 0x46, i32_ne = 0x47, i32_lt_s = 0x48, i32_lt_u = 0x49, i32_gt_s = 0x4a, i32_le_s = 0x4c, i32_ge_s = 0x4e,
+  i32_eqz = 0x45, i32_eq = 0x46, i32_ne = 0x47, i32_lt_s = 0x48, i32_lt_u = 0x49, i32_gt_s = 0x4a, i32_le_s = 0x4c, i32_le_u = 0x4d, i32_ge_s = 0x4e,
   i32_ge_u = 0x4f,
   i64_eqz = 0x50, i64_eq = 0x51, i64_ne = 0x52, i64_lt_s = 0x53, i64_gt_s = 0x55,
   f32_eq = 0x5b, f32_ne = 0x5c, f32_lt = 0x5d, f32_gt = 0x5e, f32_le = 0x5f, f32_ge = 0x60,

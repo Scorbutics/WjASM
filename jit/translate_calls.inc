@@ -1,16 +1,261 @@
 // Part of bytecode_jit.cpp's Translator (included in the class): calls, and small callees in their caller's code.
 
-  // A call whose target is known: target as WjitInline's a; the arguments are the stack's last `taken`.
-  void invoke(const Insn& i, const St& pre, const std::vector<char>& post, uint32_t target) {
+  // A call whose target is known: r.a; the arguments are the stack's last ones.
+  void invoke(const Insn& i, const St& pre, const std::vector<char>& post, const WjitInline& r) {
     if (pure_) { leave(); return; }
+    if (m_.calls.on) { direct(i, pre, post, r); return; }
     size_t base = pre.stack.size() - i.pops.size();
     spill(pre.stack, base);
-    get(P_FRAME); i32c(i.bci); i32c((int32_t) target);
+    get(P_FRAME); i32c(i.bci); i32c((int32_t) r.a);
     if (i.op == INVOKESTATIC) i32c(1); else read(pre.stack, (int) base);
     tos(pre.stack); call(m_.invoke); set(r_);
     unwound(R_INVOKE, i.bci, pre.locals, pre.stack, base, post);
     get(r_); u8(op::i32_eqz); open_if(); exc(i.bci); close();
     reload(post, base);
+  }
+
+  // ---- calls without the VM between (bytecode_jit.hpp, CALLS). thr_: the JavaThread; ist_: this frame's
+  // BytecodeInterpreter; fn_: the table index of what is called; r64_: what it answers.
+  // zero_, sp_: what the thread's top frame and stack pointer are in this method.
+  uint32_t zero_ = 0, sp_ = 0;
+  uint32_t thr_ = 0, ist_ = 0, fn_ = 0, r64_ = 0;
+  uint32_t args_at_ = 0;  // and where its first argument is
+  int slots_ = 0;        // its frame's monitors
+  bool directs_ = false;  // it calls some
+  void load(uint32_t offset) { mem(op::i32_load, 2, offset); }
+  void store(uint32_t offset) { mem(op::i32_store, 2, offset); }
+  void set_how(int how) { get(P_ASYNC); i32c(how); store((uint32_t) m_.calls.a_how); }
+
+  // The parameters as the rest of the code knows them: P_FRAME the JitFrame, P_SB the expression stack's base.
+  void enter() {
+    const WjitCalls& c = m_.calls;
+    zero_ = new_local(I32); sp_ = new_local(I32);
+    thr_ = new_local(I32); ist_ = new_local(I32); fn_ = new_local(I32); r64_ = new_local(I64); args_at_ = new_local(I32); spill_id_ = new_local(I32);
+    get(P_FRAME); set(thr_);
+    get(P_LOCALS); i32c(4 * (m_.max_locals - 1) + c.frame_size); u8(op::i32_sub); set(P_FRAME);
+    get(P_FRAME); i32c(4); u8(op::i32_sub); set(zero_);
+    get(zero_); i32c(4 + c.istate_size); u8(op::i32_sub); set(ist_);
+    get(ist_);
+    slots_ = c.is_sync;
+    for (const Insn& i : insns_) slots_ += i.op == MONITORENTER;
+    if (slots_) { i32c(slots_ * c.monitor_size); u8(op::i32_sub); }
+    u8(op::local_tee); body_.u32(P_SB); i32c(4 * c.stack_words); u8(op::i32_sub); set(sp_);
+  }
+  // Called for the first time: the frame, as jit_enter makes it, but for what only the interpreter reads
+  // (jit_complete), and in one pass; or WJIT_FULL.
+  void build_frame() {
+    const WjitCalls& c = m_.calls;
+    get(sp_); get(P_ASYNC); load((uint32_t) c.a_limit); u8(op::i32_lt_u);
+    open_if(); set_how(WJIT_FULL); i64c(0); u8(op::return_); close();
+    auto put = [&](uint32_t base, int offset, auto value) { get(base); value(); store((uint32_t) offset); };
+    auto constant = [&](uint32_t v) { return [this, v] { i32c((int32_t) v); }; };
+    auto local = [&](uint32_t l) { return [this, l] { get(l); }; };
+    for (int n = c.param_words; n < m_.max_locals; n++) {
+      if (n + 1 < m_.max_locals) { addr_local(n, 'J'); i64c(0); mem(op::i64_store, 2, 0); n++; }
+      else { addr_local(n, 'A'); i32c(0); store(0); }
+    }
+    put(P_FRAME, 0, local(thr_));
+    put(P_FRAME, c.f_stack, [&] { get(thr_); i32c(c.t_stack); u8(op::i32_add); });
+    put(P_FRAME, c.f_istate, local(ist_));
+    put(P_FRAME, c.f_method, constant(c.method));
+    put(P_FRAME, c.f_locals, local(P_LOCALS));
+    put(P_FRAME, c.f_max_locals, constant((uint32_t) m_.max_locals));
+    put(P_FRAME, c.f_bailed, constant(0));
+    put(P_FRAME, c.f_code, constant(c.code));
+    int zf = c.istate_size + 4;  // the ZeroFrame: its type below its link
+    put(ist_, zf, [&] { get(thr_); load((uint32_t) c.t_top_frame); });
+    put(ist_, zf - 4, constant(2));
+    put(ist_, c.i_locals, local(P_LOCALS));
+    put(ist_, c.i_method, constant(c.method));
+    put(ist_, c.i_mirror, [&] { oop_at(c.mirror); });
+    put(ist_, c.i_self, local(ist_));
+    put(ist_, c.i_bcp, constant(c.code));
+    put(ist_, c.i_constants, constant(c.cache));
+    put(ist_, c.i_oop_temp, constant(0));
+    put(ist_, c.i_monitor_base, local(ist_));
+    put(ist_, c.i_stack_base, local(P_SB));
+    put(ist_, c.i_stack, [&] { get(P_SB); i32c(4); u8(op::i32_sub); });
+    put(ist_, c.i_stack_limit, [&] { get(sp_); i32c(4); u8(op::i32_sub); });
+    for (int n = 0; n < slots_; n++) put(P_SB, n * c.monitor_size + c.o_obj, constant(0));
+    if (c.is_sync) put(P_SB, (slots_ - 1) * c.monitor_size + c.o_obj, [&] { if (m_.is_static) oop_at(c.mirror); else { get(P_LOCALS); load(0); } });
+    top_frame();
+  }
+  // A synchronized method's lock, once its frame is there. It parks or throws as if before the first bytecode, where
+  // the method's handlers do not reach. Only $spill is open.
+  void lock_method() {
+    int cur = cur_;
+    cur_ = blocks_;
+    get(P_FRAME); i32c(0); i32c(WJIT_LOCK_METHOD); tos({}); call(m_.op); set(r_);
+    unwound(R_LOCK, 0, {}, {}, 0, {});
+    get(r_); u8(op::i32_eqz); open_if(); set_how(WJIT_THREW); i64c(0); u8(op::return_); close();
+    cur_ = cur;
+  }
+  // Let go before a return: the result stays on the stack s, for a thread that parks there.
+  void unlock_method(int bci, const std::vector<char>& s) {
+    get(P_FRAME); i32c(bci); i32c(WJIT_UNLOCK_METHOD); tos(s); call(m_.op); set(r_);
+    unwound(R_UNLOCK, bci, {}, s, s.size(), s);
+    get(r_); u8(op::i32_eqz); open_if(); set_how(WJIT_THREW); i64c(0); u8(op::return_); close();
+  }
+  // This frame is the thread's top one: on entry, and after a call.
+  void top_frame() {
+    const WjitCalls& c = m_.calls;
+    get(thr_); get(zero_); store((uint32_t) c.t_top_frame);
+    get(thr_); get(sp_); store((uint32_t) c.t_sp);
+  }
+  // An int result as the interpreter returns a narrower one.
+  void narrow() {
+    switch (m_.descriptor[m_.descriptor.find(')') + 1]) {
+      case 'Z': i32c(1); u8(op::i32_and); break;
+      case 'B': u8(op::i32_extend8_s); break;
+      case 'C': i32c(0xffff); u8(op::i32_and); break;
+      case 'S': u8(op::i32_extend16_s); break;
+      default: break;
+    }
+  }
+  // Out, the interpreter having finished the method: its result is where the first argument was.
+  void finished() {
+    if (!m_.calls.on || ret_ == 'V') i64c(0);
+    else if (size_of(ret_) == 2) { get(P_LOCALS); i32c(4); u8(op::i32_sub); mem(op::i64_load, 2, 0); }
+    else { get(P_LOCALS); load(0); u8(ret_ == 'I' ? op::i64_extend_i32_s : op::i64_extend_i32_u); }
+    u8(op::return_);
+  }
+  // Out, with an exception pending.
+  void threw() {
+    if (m_.calls.is_sync) {
+      get(P_FRAME); get(exc_bci_); i32c(WJIT_UNLOCK_METHOD); tos({}); call(m_.op); u8(op::drop);
+      unwound(R_UNLOCK_THREW, 0, {}, {}, 0, {});
+    }
+    if (m_.calls.on) set_how(WJIT_THREW);
+    i64c(0); u8(op::return_);
+  }
+
+  // fn_: how to call the method whose Method* is in ti_: its own function when this thread has it, else the stub.
+  void function_of() {
+    const WjitCalls& c = m_.calls;
+    if (c.stats) { i32c(c.fn_stub); set(fn_); return; }
+    get(ti_); load((uint32_t) c.m_entry); set(tk_);
+    get(tk_); load((uint32_t) c.e_fn); i32c(c.fn_stub);
+    get(tk_); load((uint32_t) c.e_need); get(P_ASYNC); load((uint32_t) c.a_seen); u8(op::i32_le_u);
+    u8(op::select); set(fn_);
+  }
+  void direct(const Insn& i, const St& pre, const std::vector<char>& post, const WjitInline& r) {
+    const WjitCalls& c = m_.calls;
+    directs_ = true;
+    size_t base = pre.stack.size() - i.pops.size();
+    spill(pre.stack, base);
+    int first = 4 * (words(pre.stack, base) + 1);  // the first argument, the callee's local 0, is there below P_SB
+    auto locals = [&] { get(P_SB); i32c(first); u8(op::i32_sub); };
+    get(ist_); i32c((int32_t) c.code + i.bci); store((uint32_t) c.i_bcp);
+    if (r.kind == WJIT_ADAPTER && r.c != 0) { St s = pre; s.stack.push_back('A'); addr_stack(s.stack, (int) s.stack.size() - 1); oop_at(r.c); load(r.b); store(0); }
+    get(ist_);
+    if (r.kind == WJIT_ADAPTER && r.c != 0) { get(P_SB); i32c(4 * (words(pre.stack, pre.stack.size()) + 2)); u8(op::i32_sub); } else tos(pre.stack);
+    store((uint32_t) c.i_stack);
+    bool known = r.kind != WJIT_INTERFACE && r.kind != WJIT_LINK && (r.a & 1) == 0;
+    if (known) {
+      i32c((int32_t) r.a); set(ti_);
+      if (c.stats || (r.fn == 0 && r.a != c.method)) function_of();
+      else {
+        if (r.fn != 0) i32c((int32_t) r.fn); else { i32c((int32_t) c.entry); load((uint32_t) c.e_fn); }  // itself: not known yet
+        set(fn_);
+      }
+      if (i.op != INVOKESTATIC && r.kind != WJIT_ADAPTER) { get(fn_); i32c(c.fn_npe); locals(); load(0); u8(op::select); set(fn_); }
+    } else if (r.kind == WJIT_LINK) {
+      link(r, pre.stack, locals);
+    } else {
+      u8(op::block); u8(op::void_);
+      i32c(c.fn_npe); set(fn_);
+      locals(); load(0); set(ta_);
+      get(ta_); u8(op::i32_eqz); u8(op::br_if); body_.u32(0);
+      klass_of(ta_); set(tk_);
+      if (r.kind == WJIT_INTERFACE) {
+        i32c(c.fn_interface); set(fn_);
+        get(tk_); i32c(4); u8(op::i32_shr_u); i32c((int32_t) r.b); u8(op::i32_xor); i32c(c.interface_mask); u8(op::i32_and);
+        i32c(2); u8(op::i32_shl); load(c.interfaces); set(ta_);
+        get(ta_); load(0); get(tk_); u8(op::i32_xor); get(ta_); load(4); i32c((int32_t) r.a); u8(op::i32_xor); u8(op::i32_or);
+        u8(op::br_if); body_.u32(0);
+        get(ta_); load(8); set(ti_);
+      } else {
+        get(tk_); load(r.a - 1); set(ti_);
+      }
+      function_of();
+      u8(op::end);
+    }
+    get(thr_); locals(); u8(op::local_tee); body_.u32(args_at_); get(P_POLL); get(ti_); get(P_ASYNC); get(fn_);
+    u8(op::call_indirect); body_.u32(m_.fn_type); body_.u32(0);
+    if (i.push) set(r64_); else u8(op::drop);
+    get(P_ASYNC); mem(op::i64_load, 3, 0); u8(op::i64_eqz); u8(op::i32_eqz);  // the Asyncify state, and how
+    open_if();
+    i32c(site_of(R_DIRECT, i.bci, pre.locals, pre.stack, base, post)); set(spill_id_);
+    exc(i.bci);
+    close();
+    top_frame();
+    if (!i.push) return;
+    get(r64_);
+    switch (i.push) {
+      case 'J': break;
+      case 'D': u8(op::f64_reinterpret_i64); break;
+      case 'F': u8(op::i32_wrap_i64); u8(op::f32_reinterpret_i32); break;
+      default: u8(op::i32_wrap_i64); break;
+    }
+    write(post, (int) post.size() - 1);
+  }
+  // A method handle's intrinsic: ti_ the method it ends in, as jit_handle_target finds it. A null anywhere is
+  // left to the VM's own, through the stub. The argument they pop, the MemberName, is the last: the others stay.
+  template <typename L> void link(const WjitInline& r, const std::vector<char>& s, L locals) {
+    const WjitCalls& c = m_.calls;
+    i32c((int32_t) r.a); set(ti_);
+    i32c(c.fn_stub); set(fn_);
+    u8(op::block); u8(op::void_);
+    auto unless_null = [&](uint32_t l) { get(l); u8(op::i32_eqz); u8(op::br_if); body_.u32(0); };
+    if (r.b == WJIT_INVOKE_BASIC) {
+      locals(); load(0); set(ta_);
+      unless_null(ta_);
+      get(ta_); load((uint32_t) c.h_form); load((uint32_t) c.h_vmentry); set(ta_);
+    } else {
+      read(s, (int) s.size() - 1); set(ta_);
+      unless_null(ta_);
+    }
+    if (r.b == WJIT_LINK_VIRTUAL) {
+      locals(); load(0); set(tk_);
+      unless_null(tk_);
+      klass_of(tk_); get(ta_); load((uint32_t) c.h_vmindex); i32c(c.vtable_entry); u8(op::i32_mul); u8(op::i32_add); load((uint32_t) c.k_vtable); set(ti_);
+    } else {
+      get(ta_); load((uint32_t) c.h_method); load((uint32_t) c.h_vmtarget); set(ti_);
+    }
+    function_of();
+    u8(op::end);
+  }
+  // The exception block's start: a direct call may have ended there because the thread parks, or without room for
+  // the callee's frame, which this method then throws for.
+  void after_direct() {
+    get(P_ASYNC); load(0); open_if(); get(args_at_); set(exc_bci_); to_spill(); close();  // the callee's frame stays the top one
+    top_frame();
+    get(P_ASYNC); load((uint32_t) m_.calls.a_how); i32c(WJIT_FULL); u8(op::i32_eq);
+    open_if();
+    set_how(0);
+    i32c(0); set(fn_);
+    get(P_FRAME); get(exc_bci_); i32c(3); i32c(0); i32c(0); i32c(0); call(m_.throw_);
+    get(P_ASYNC); load(0); open_if(); to_spill(); close();
+    close();
+  }
+  // Rewinding: the function it was in, given the same locals (all a compiled one needs, and Asyncify restores the
+  // VM's own); its answer goes to jit_resume in the JitFrame.
+  template <typename When> void rewind_direct(When when) {
+    const WjitCalls& c = m_.calls;
+    if (c.is_sync) for (int kind : {R_LOCK, R_UNLOCK, R_UNLOCK_THREW}) { when(kind); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close(); }
+    when(R_DIRECT);
+    get(P_FRAME); load((uint32_t) c.f_fn); set(fn_);
+    get(fn_);
+    open_if();
+    get(thr_); get(P_FRAME); load((uint32_t) m_.layout.resume_bci); get(P_POLL); i32c(0); get(P_ASYNC); get(fn_);
+    u8(op::call_indirect); body_.u32(m_.fn_type); body_.u32(0); set(r64_);
+    get(P_ASYNC); load(0); open_if(); i64c(0); u8(op::return_); close();  // parks again, the same way
+    top_frame();
+    get(P_FRAME); get(r64_); mem(op::i64_store, 2, (uint32_t) m_.layout.resume_bci);
+    otherwise();
+    get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.throw_);
+    close();
+    close();
   }
   // ---- a callee in place of its call (bytecode_jit.hpp). Labels are known by their level: how many are open
   // inside them, from the call in the root.
@@ -45,7 +290,7 @@
     inlined_bytes_ += site_bytes_;
     u8(op::end);
     nest_ += 2;
-    invoke(i, pre, post, r.a);
+    invoke(i, pre, post, r);
     nest_ -= 2;
     u8(op::br); body_.u32(1);
     u8(op::end);

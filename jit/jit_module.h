@@ -20,10 +20,42 @@ enum {
   WJIT_GETTER,        // a call that returns a field: c: its offset, t; a: as WJIT_CALL; b: the Method* to expect there
   WJIT_BITS,          // Float.floatToRawIntBits and the like: a reinterpretation
   WJIT_GET_CLASS,     // Object.getClass
+  WJIT_INTERFACE,     // invokeinterface, looked up in the cache of WjitCalls: a: what to find there, b: its place's hash
+  WJIT_ADAPTER,       // invokedynamic, invokehandle: a: the Method* it calls, with its other arguments and, when c is not
+                      // 0, the appendix: element b of the array c points at (an oop*)
+  WJIT_LINK,          // a call of a method handle's intrinsic: a: its Method*, b: which (WJIT_INVOKE_BASIC, ...)
   WJIT_COLD           // not resolved yet: it has never run. For a callee in place, which then leaves it to the real call
 };
-typedef struct { int kind; uint32_t a, b, c; char t; uint32_t m; } WjitInline;  // t: the field descriptor's first character
+typedef struct { int kind; uint32_t a, b, c; char t; uint32_t m, fn; } WjitInline;  // t: the field descriptor's first character
 // m, for a WJIT_CALL: the Method* called, or likely called (a virtual one), that may be compiled in place; or 0
+// fn, when the method called is known and compiled already: its index in the function table; or 0
+
+enum { WJIT_INVOKE_BASIC, WJIT_LINK_DIRECT, WJIT_LINK_VIRTUAL };  // linkToStatic and linkToSpecial are alike
+enum { WJIT_LOCK_METHOD = 254, WJIT_UNLOCK_METHOD = 255 };        // jit_op's, with the Java bytecodes
+enum { WJIT_THREW = 1, WJIT_FULL = 2 };  // `how` a direct call ended, when not as usual
+
+// Calls from compiled code to compiled code without the VM between (bytecode_jit.hpp, CALLS): the method's own
+// frame, which its code builds, and where everything is. Offsets and sizes are in bytes, unless called words.
+typedef struct {
+  int on;                                       // 0: the VM builds the frame and makes the calls
+  uint32_t method, cache, mirror, code, entry;  // the frame's constants (mirror: an oop*), and the method's JitEntry
+  int param_words, stack_words;
+  int stats;                                    // every call through fn_stub, which counts them
+  int frame_size, istate_size, monitor_size;    // JitFrame, BytecodeInterpreter, BasicObjectLock
+  int o_obj;                                    // in the last: its object
+  int f_stack, f_istate, f_method, f_locals, f_max_locals, f_bailed, f_fn, f_code;  // in the JitFrame
+  int i_locals, i_method, i_mirror, i_self, i_bcp, i_constants, i_oop_temp, i_monitor_base, i_stack_base, i_stack,
+      i_stack_limit;                            // in the BytecodeInterpreter
+  int t_top_frame, t_stack, t_sp;               // in the JavaThread: its top ZeroFrame, its ZeroStack, that one's sp
+  int m_entry, e_fn, e_need;                    // a Method's entry; its table index and the modules it needs
+  int a_how, a_parked, a_seen, a_limit;         // in the JitAsync
+  int fn_stub, fn_npe, fn_interface;            // table indices: any callee, a null receiver, a miss in the cache
+  uint32_t interfaces;                          // the cache: its table of pointers to (klass, a, Method*)
+  int interface_mask;
+  int is_sync;                                  // the method is synchronized: its lock is the frame's first
+  int h_form, h_vmentry, h_method, h_vmtarget, h_vmindex;  // in a MethodHandle, a LambdaForm, a MemberName, a ResolvedMethodName, a MemberName
+  int k_vtable, vtable_entry;                   // a Klass's first vtable entry's Method*, and an entry's size
+} WjitCalls;
 
 typedef struct WjitMethod {
   const uint8_t* code;  // Java opcodes (the rewriter's fast forms mapped back)
@@ -53,9 +85,10 @@ typedef struct WjitMethod {
   int card_shift, element_klass, secondary_cache, klass_flags, klass_mirror;  // the offsets are in a Klass
   uint32_t finalizer_bit, mark;                // in klass_flags; a new object's mark word
   int thread_tlab_top, thread_tlab_end;        // offsets in the JavaThread; -1: the helper allocates
+  WjitCalls calls;
 } WjitMethod;
 
-// A module importing env.memory and env.jit_{poll,op,throw,handler,bail,fmod,resume,site_kind,invoke_k}, exporting
+// A module importing env.memory (and env.table, with calls.on) and env.jit_{poll,op,throw,handler,bail,fmod,resume,site_kind,invoke_k}, exporting
 // "f". Its bytes (malloc'd) and their length, the monitor slots its entry must add, and its sites (malloc'd
 // (kind, bci, tos_words) triples: bytecode_jit.hpp's Site); nullptr and why when it is not one.
 uint8_t* wjit_compile_module(const WjitMethod* m, int* len, int* monitors, int** sites, int* site_count, char* why,

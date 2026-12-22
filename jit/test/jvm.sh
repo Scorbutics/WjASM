@@ -25,7 +25,7 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeHot; do
+for c in JitProbe JitProbeObjects JitProbeHot JitProbeCalls; do
   java -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 names=(); pids=()
@@ -37,6 +37,10 @@ for c in JitProbe JitProbeObjects; do start "$c" "$c" "$c" -Djit.eager=true -Dji
 # The code for what is resolved (calls, casts, allocation, ...): compiled hot, once it is. Then without it.
 for how in jit.inline=true jit.callees=false jit.inline=false; do
   start JitProbeHot "JitProbeHot.$how" "JitProbeHot ($how)" -Djit.threshold=20 -Djit.only=JitProbeHot "-D$how"
+done
+# Calls between compiled methods, and with each part of them off.
+for how in jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
+  start JitProbeCalls "JitProbeCalls.$how" "JitProbeCalls ($how)" -Djit.threshold=20 -Djit.only=JitProbeCalls "-D$how"
 done
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done

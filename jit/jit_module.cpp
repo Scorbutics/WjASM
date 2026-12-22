@@ -58,6 +58,11 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   m.site_kind = mod.import_func("env", "jit_site_kind", FuncType{{I32}, {I32}});
   m.invoke = mod.import_func("env", "jit_invoke_k", FuncType{{I32, I32, I32, I32, I32}, {I32}});
   mod.import_memory("env", "memory", 1, 65536, true);
+  m.calls = w->calls;
+  if (m.calls.on) {
+    mod.import_table("env", "table");
+    m.fn_type = mod.type(FuncType{{I32, I32, I32, I32, I32}, {I64}});
+  }
   Translated t = translate(m);
   if (!t.ok) {
     if (why_size > 0) { strncpy(why, t.why.c_str(), (size_t) why_size - 1); why[why_size - 1] = 0; }
@@ -158,11 +163,10 @@ extern "C" uint8_t* wjit_merge_modules(const uint8_t* const* modules, const int*
   const uint8_t* p = first.import.p;
   const uint8_t* end = p + first.import.n;
   uint32_t imports, defined = 0;
+  bool table = false;  // they import it already
   if (!read_u32(p, end, imports)) return nullptr;
   Bytes import;
-  import.u32(imports + 1);
-  import.b.insert(import.b.end(), p, end);
-  import.name("env"); import.name("table"); import.u8(0x01); import.u8(0x70); import.u8(0x00); import.u32(0);
+  const uint8_t* first_import = p;
   for (uint32_t i = 0, n; i < imports; i++) {
     for (int k = 0; k < 2; k++) { if (!read_u32(p, end, n) || n > (size_t) (end - p)) return nullptr; p += n; }
     if (p >= end) return nullptr;
@@ -172,8 +176,16 @@ extern "C" uint8_t* wjit_merge_modules(const uint8_t* const* modules, const int*
       if (p >= end) return nullptr;
       uint8_t flags = *p++;
       if (!read_u32(p, end, n) || ((flags & 1) && !read_u32(p, end, n))) return nullptr;
+    } else if (kind == 0x01) {
+      if (end - p < 2 || p[0] != 0x70 || p[1] != 0x00) return nullptr;
+      p += 2;
+      if (!read_u32(p, end, n)) return nullptr;
+      table = true;
     } else return nullptr;
   }
+  import.u32(imports + (table ? 0 : 1));
+  import.b.insert(import.b.end(), first_import, end);
+  if (!table) { import.name("env"); import.name("table"); import.u8(0x01); import.u8(0x70); import.u8(0x00); import.u32(0); }
   // One element segment for each run of consecutive table indices.
   Bytes elems;
   uint32_t runs = 0;

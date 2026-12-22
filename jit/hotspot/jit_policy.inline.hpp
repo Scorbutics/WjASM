@@ -22,7 +22,7 @@ static void jit_count_one(Method* m, bool native) {
     if (jit_stats) c.hits++;
     if (native || c.state != 0 || ++c.n < jit_threshold) return;
     if (AtomicAccess::cmpxchg(&c.state, 0, 1) != 0) return;
-    if (m->is_native() || m->is_abstract() || m->is_synchronized()) return;
+    if (m->is_native() || m->is_abstract() || (m->is_synchronized() && !jit_sync)) return;
     address e = jit_compile(m);
     if (e != nullptr) {
       address* from = (address*) ((address) m + in_bytes(Method::from_interpreted_offset()));

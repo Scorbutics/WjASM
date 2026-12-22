@@ -140,7 +140,7 @@ class Translator {
 
  private:
   enum { P_FRAME = 0, P_LOCALS = 1, P_POLL = 2, P_SB = 3, P_ASYNC = 4 };
-  enum { R_OP = 1, R_POLL = 2, R_THROW = 3, R_HANDLER = 4, R_BAIL = 5, R_INVOKE = 6 };
+  enum { R_OP = 1, R_POLL = 2, R_THROW = 3, R_HANDLER = 4, R_BAIL = 5, R_INVOKE = 6, R_DIRECT = 7, R_LOCK = 8, R_UNLOCK = 9, R_UNLOCK_THREW = 10 };
   const MethodIn& m_;
   std::vector<Insn> insns_;
   std::map<int, size_t> at_;  // bci -> instruction index
@@ -481,7 +481,7 @@ class Translator {
     spill_locals(st.locals);
     spill(st.stack, 0);
     get(P_FRAME); i32c(bci); tos(st.stack); call(m_.bail);
-    i64c(0); u8(op::return_);  // unwinding or not: jit_bail set `bailed`, and a rewind calls it again
+    finished();  // unwinding or not: jit_bail set `bailed`, and a rewind calls it again
   }
   // After a helper call: if the thread is unwinding (a snapshot parks it), the state into the frame (the
   // locals of these kinds, the stack's first `n` entries of s) and what to resume (kind, bci, the top of
@@ -489,12 +489,19 @@ class Translator {
   const std::vector<char>* locals_now_ = nullptr;
   void unwound(int kind, int bci, const std::vector<char>& locals, const std::vector<char>& s, size_t n,
                const std::vector<char>& t, bool bci_in_local = false) {
+    get(P_ASYNC); mem(op::i32_load, 2, 0);
+    open_if();
+    i32c(site_of(kind, bci, locals, s, n, t, bci_in_local)); set(spill_id_);
+    to_spill();
+    close();
+  }
+  void to_spill() { u8(op::br); body_.u32((uint32_t) (blocks_ - cur_ + nest_)); }  // out of the loop, to the spills
+  int site_of(int kind, int bci, const std::vector<char>& locals, const std::vector<char>& s, size_t n,
+              const std::vector<char>& t, bool bci_in_local = false) {
     // The site: an index into the method's site table (its bci and top of stack: jit_resume's); the
     // spill, shared by every site with the same kinds, is emitted once after the loop.
     int site = (int) sites_.size();
     sites_.push_back({kind, bci_in_local ? -1 : bci, words(t, t.size()) + 1});
-    get(P_ASYNC); mem(op::i32_load, 2, 0);
-    open_if();
     std::string key;
     for (char k : locals) key += k == 'A' ? 'T' : k;
     key += '|';
@@ -508,9 +515,7 @@ class Translator {
       spills_.push_back({locals, std::vector<char>(s.begin(), s.begin() + (long) std::min(n, s.size()))});
     }
     site_spill_.push_back(id);
-    i32c(site); set(spill_id_);
-    u8(op::br); body_.u32((uint32_t) (blocks_ - cur_ + nest_));  // out of the loop, to the spills
-    close();
+    return site;
   }
   std::map<std::string, int> spill_of_;
   std::vector<std::pair<std::vector<char>, std::vector<char>>> spills_;  // (locals, stack) to write
@@ -538,8 +543,9 @@ class Translator {
     when(R_THROW); get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.throw_); close();
     when(R_HANDLER); get(P_FRAME); i32c(0); call(m_.handler); set(r_); close();
     when(R_BAIL); get(P_FRAME); i32c(0); i32c(0); call(m_.bail); close();
+    if (m_.calls.on) rewind_direct(when);
     get(P_FRAME); get(r_); call(m_.resume);
-    i64c(0); u8(op::return_);
+    finished();
     close();
   }
 
@@ -657,12 +663,13 @@ class Translator {
         close();
         return true;
       case WJIT_NEW: return new_object(i, pre, p, r);
-      case WJIT_CALL: if (!in_caller(i, pre, p, r)) invoke(i, pre, p, r.a); return true;
+      case WJIT_CALL: if (!in_caller(i, pre, p, r)) invoke(i, pre, p, r); return true;
+      case WJIT_INTERFACE: case WJIT_ADAPTER: case WJIT_LINK: if (!m_.calls.on) return false; invoke(i, pre, p, r); return true;
       case WJIT_OBJECT_INIT:
-        if (l.klass < 0) { invoke(i, pre, p, r.a); return true; }
+        if (l.klass < 0) { invoke(i, pre, p, r); return true; }
         read(s, d - 1); set(ta_);
         klass_of(ta_); mem(op::i32_load8_u, 0, (uint32_t) l.klass_flags); i32c((int32_t) l.finalizer_bit); u8(op::i32_and);
-        open_if(); invoke(i, pre, p, r.a); close();
+        open_if(); invoke(i, pre, p, r); close();
         return true;
       case WJIT_GETTER: {
         if (l.klass < 0) return false;
@@ -671,7 +678,7 @@ class Translator {
         bool guarded = (r.a & 1) != 0;
         if (guarded) { klass_of(ta_); mem(op::i32_load, 2, r.a - 1); i32c((int32_t) r.b); u8(op::i32_eq); open_if(); }
         get(ta_); field_access(r.t, (int) r.c, false); write(p, d - 1);
-        if (guarded) { otherwise(); invoke(i, pre, p, r.a); close(); }
+        if (guarded) { otherwise(); invoke(i, pre, p, r); close(); }
         return true;
       }
       case WJIT_BITS: case WJIT_GET_CLASS: return intrinsic(i, pre, p, r);
@@ -723,7 +730,9 @@ class Translator {
     blocks_ = exc_block_ + 1;
     pc_ = new_local(I32); exc_bci_ = new_local(I32); r_ = new_local(I32);
     ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32); tk_ = new_local(I32);
+    if (m_.calls.on) enter();
     rewind_prologue();
+    if (m_.calls.on) build_frame();
     // The primitive arguments into wasm locals; references stay in the frame.
     int n = 0;
     for (char k : args_) {
@@ -731,8 +740,9 @@ class Translator {
       n += size_of(k);
     }
     // block $spill { loop { block_{n-1} { ... block_0 { br_table pc } code_0 } ... code_{n-1} } } spills
-    spill_id_ = new_local(I32);
+    if (spill_id_ == 0) spill_id_ = new_local(I32);
     u8(op::block); u8(op::void_);
+    if (m_.calls.is_sync) lock_method();
     u8(op::loop); u8(op::void_);
     for (int k = 0; k < blocks_; k++) { u8(op::block); u8(op::void_); }
     get(pc_);
@@ -759,9 +769,10 @@ class Translator {
     int m = (int) spills_.size();
     for (int k = 0; k < m; k++) { u8(op::block); u8(op::void_); }
     if (m > 0) {
-      get(P_ASYNC); i32c(1); mem(op::i32_store, 2, 4);  // this thread parks with compiled frames
+      get(P_ASYNC); i32c(1); mem(op::i32_store, 2, m_.calls.on ? (uint32_t) m_.calls.a_parked : 4);  // this thread parks with compiled frames
       get(P_FRAME); get(spill_id_); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_kind);
       get(P_FRAME); get(exc_bci_); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_bci);
+      if (m_.calls.on) { get(P_FRAME); get(fn_); mem(op::i32_store, 2, (uint32_t) m_.calls.f_fn); }
       get(spill_id_);
       u8(op::br_table);
       body_.u32((uint32_t) site_spill_.size());
@@ -784,10 +795,12 @@ class Translator {
   void exceptions() {
     std::set<int> hs;
     for (const Handler& h : m_.handlers) if (block_of_.count(h.handler)) hs.insert(h.handler);
-    if (hs.empty()) { i64c(0); u8(op::return_); return; }
+    if (directs_) after_direct();
+    if (hs.empty()) { threw(); return; }
+    if (m_.calls.on) set_how(0);
     get(P_FRAME); get(exc_bci_); call(m_.handler); set(r_);
     unwound(R_HANDLER, 0, {}, {}, 0, {}, true);  // the locals are in the frame already (exc)
-    get(r_); i32c(0); u8(op::i32_lt_s); open_if(); i64c(0); u8(op::return_); close();
+    get(r_); i32c(0); u8(op::i32_lt_s); open_if(); threw(); close();
     for (int h : hs) { get(r_); i32c(h); u8(op::i32_eq); open_if(); to_block(block_of_.at(h)); close(); }
     u8(op::unreachable);
   }
@@ -804,6 +817,7 @@ class Translator {
     auto un = [&](uint8_t w) { read(s, d - 1); u8(w); write(p, d - 1); };
     auto bin = [&](uint8_t w) { read(s, d - 2); read(s, d - 1); u8(w); write(p, d - 2); };
     auto shift64 = [&](uint8_t w) { read(s, d - 2); read(s, d - 1); u8(op::i64_extend_i32_u); u8(w); write(p, d - 2); };
+    if (m_.calls.is_sync && o >= IRETURN && o <= RETURN) unlock_method(i.bci, s);
     auto branch = [&](int target) { open_if(); jump(target, i.bci, p); close(); };
     switch (o) {
       case NOP: return true;
@@ -932,7 +946,7 @@ class Translator {
         for (auto& c : i.cases) { get(ti_); i32c(c.first); u8(op::i32_eq); branch(c.second); }
         jump(i.a, i.bci, p);
         return true;
-      case IRETURN: read(s, d - 1); u8(op::i64_extend_i32_s); u8(op::return_); return true;
+      case IRETURN: read(s, d - 1); if (m_.calls.on) narrow(); u8(op::i64_extend_i32_s); u8(op::return_); return true;
       case LRETURN: read(s, d - 1); u8(op::return_); return true;
       case FRETURN: read(s, d - 1); u8(op::i32_reinterpret_f32); u8(op::i64_extend_i32_u); u8(op::return_); return true;
       case DRETURN: read(s, d - 1); u8(op::i64_reinterpret_f64); u8(op::return_); return true;

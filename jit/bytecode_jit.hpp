@@ -43,6 +43,18 @@
 // returns; jit_entry, instrumented, unwinds on. Rewinding: jit_entry calls the function again, which
 // sees `async` and calls the same helper, which Asyncify restores; then `resume` has the interpreter
 // finish the method from there.
+//
+// CALLS. With `calls.on`, compiled code calls compiled code directly, through the thread's function table, and
+// the function builds its own frame, so its parameters are others: (thread, locals, polling_word, method, async).
+// The caller leaves the arguments on its stack, which are the callee's first locals. Below the locals the
+// function lays out what the VM's C++ would have: a JitFrame, then an ordinary interpreter frame. Its caller
+// takes the frame down, by setting its own as the thread's top one. A callee that is not compiled, or not in this
+// thread's table yet, is called the same way, through a function of the VM's with those parameters (fn_stub).
+// What is out of the ordinary, the caller sees in the word after the Asyncify state, `how` (WJIT_THREW: an
+// exception is pending; WJIT_FULL: no room for the callee's frame, nothing was done), so one load tells
+// both. A callee that the interpreter finished answers as if it had itself. When a thread parks, each function
+// writes its state and returns, whoever called it; when it is rewound, each calls again the one it had called
+// (its index is in the JitFrame, its locals are where the arguments were).
 #pragma once
 #include "jit_module.h"
 #include "wasm_writer.hpp"
@@ -71,7 +83,8 @@ struct Layout {
 
 struct Handler { int start, end, handler; };
 
-// A call that may unwind: which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail, 6 invoke), the bci the interpreter
+// A call that may unwind: which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail, 6 invoke, 7 a direct call, 8 a synchronized
+// method's lock, 9 its unlock, 10 that after a throw), the bci the interpreter
 // resumes at (-1: the exception's, in the frame), and its top of stack, in words below stack_base.
 struct Site { int kind, bci, tos_words; };
 
@@ -104,6 +117,8 @@ struct MethodIn {
   uint32_t fmod = 0;     // (f64, f64) -> f64
   uint32_t resume = 0;   // (frame, the helper's result) -> (): the interpreter finishes the method (rewound)
   uint32_t invoke = 0;   // (frame, bci, WjitInline's a, the receiver (1: a static method), tos) -> i32: as op
+  WjitCalls calls = {};
+  uint32_t fn_type = 0;  // with calls.on: a compiled function's type
   uint32_t site_kind = 0;  // (frame) -> i32: the kind of the site that unwound (from the method's table)
 };
 

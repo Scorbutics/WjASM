@@ -74,6 +74,47 @@ for v in ('<true, true>', '<true, false>', '<false, false>'):
 open(p, 'w').write(s)
 print('jit: main_loop has one interpreter')
 EOF3
+# Direct calls (docs/jit.md): every entry says how compiled code calls it (ZeroEntry: a function of the table and the
+# modules a thread must have for it; any callee through jit_stub); the frame's layout is the JIT's to know; a
+# finished method's result goes where its first argument was, whatever lies between its locals and its frame; and
+# the interface cache forgets unloaded classes.
+python3 - "$S/deps/jdksrc/src/hotspot" <<'EOF4'
+import sys
+def patch(p, mark, reps):
+    p = sys.argv[1] + '/' + p; s = open(p).read()
+    if mark in s: print('jit: %s already patched' % p.rsplit('/', 1)[1]); return
+    for a, b in reps:
+        assert s.count(a) == 1, (p, a)
+        s = s.replace(a, b)
+    open(p, 'w').write(s)
+    print('jit: %s patched' % p.rsplit('/', 1)[1])
+patch('cpu/zero/entry_zero.hpp', 'jit_stub', [
+('class ZeroEntry {\n', 'extern "C" jlong jit_stub(JavaThread*, intptr_t*, volatile uintptr_t*, Method*, int*);  // jit_zero.cpp\n\nclass ZeroEntry {\n'),
+('  address _entry_point;\n', '  address _entry_point;\n  int _function;  // what compiled code calls: an index in the function table,\n  int _modules;   // once the thread has this many of the JIT\'s modules\n'),
+('    _entry_point = entry_point;\n', '    _entry_point = entry_point;\n    _function = (int) (intptr_t) &jit_stub;\n    _modules = 0;\n'),
+('  static ByteSize entry_point_offset() {', '  void set_compiled(int function, int modules) { _function = function; _modules = modules; }\n  static ByteSize function_offset() { return byte_offset_of(ZeroEntry, _function); }\n  static ByteSize modules_offset() { return byte_offset_of(ZeroEntry, _modules); }\n  static ByteSize entry_point_offset() {'),
+])
+patch('cpu/zero/bytecodeInterpreter_zero.hpp', 'JitLayout', [
+(' private:\n  interpreterState _self_link;\n', ' friend struct JitLayout;  // jit_zero.cpp\n private:\n  interpreterState _self_link;\n'),
+])
+patch('cpu/zero/zeroInterpreter_zero.cpp', 'whatever lies between', [
+('''  // Unwind the current frame
+  thread->pop_zero_frame();
+
+  // Pop our local variables
+  stack->set_sp(stack->sp() + method->max_locals());
+''', '''  // Unwind the current frame
+  thread->pop_zero_frame();
+
+  // Pop our local variables, whatever lies between them and the frame (a compiled method's JitFrame)
+  stack->set_sp(istate->locals() + 1);
+'''),
+])
+patch('share/classfile/systemDictionary.cpp', 'jit_classes_unloaded', [
+('bool SystemDictionary::do_unloading(GCTimer* gc_timer) {\n', '#ifdef __EMSCRIPTEN__\nvoid jit_classes_unloaded();  // cpu/zero/jit_zero.cpp\n#endif\nbool SystemDictionary::do_unloading(GCTimer* gc_timer) {\n'),
+('  if (unloading_occurred) {\n    SymbolTable::trigger_cleanup();\n', '  if (unloading_occurred) {\n#ifdef __EMSCRIPTEN__\n    jit_classes_unloaded();\n#endif\n    SymbolTable::trigger_cleanup();\n'),
+])
+EOF4
 # The link: a table that can grow, and the JS that instantiates compiled code on each thread.
 python3 - "$S/build.sh" <<'EOF'
 import sys
