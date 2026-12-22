@@ -274,14 +274,31 @@
   bool dirty_ = false, dirty_end_ = false;  // dirty_end_: some return's
   std::set<int> dirty_at_;                  // branch targets reached so
   bool receiver_ = false;                   // the object of the instruction being compiled is `this`: not null
-  // Whether the stack's word idx at i is `this`: pushed by an aload_0 since which no path joined, never stored to.
+  // How many of the stack's last entries the instruction takes, or writes below what it adds; many: not looked into.
+  static size_t takes(const Insn& q) {
+    const int o = q.op;
+    if (o >= INVOKEVIRTUAL && o <= INVOKEDYNAMIC) return q.pops.size();
+    if (o <= ALOAD || (o >= 26 && o <= 45) || o == DUP || o == IINC || o == GETSTATIC || o == NEW) return 0;  // constants, loads
+    if (o >= 46 && o <= 53) return 2;                                              // from an array
+    if ((o >= 54 && o <= 78) || o == POP || o == PUTSTATIC || o == GETFIELD) return 1;  // stores to locals
+    if ((o >= 96 && o <= 115) || (o >= 120 && o <= 131) || (o >= 148 && o <= 152)) return 2;  // of two operands
+    if ((o >= 116 && o <= 119) || (o >= 133 && o <= 147)) return 1;                // negations, conversions
+    if (o == NEWARRAY || o == ANEWARRAY || o == ARRAYLENGTH || o == CHECKCAST || o == INSTANCEOF) return 1;
+    if (o >= 79 && o <= 86) return 3;                                              // to an array
+    if (o == PUTFIELD) return 2;
+    return 1000;
+  }
+  // Whether the stack's entry idx at i is `this`: pushed by an aload_0 since which no path joined and nothing took
+  // or wrote that entry (as `this.next` does, whose value may be null), in a method that never stores to local 0.
   bool is_this(const Insn& i, int idx) const {
     if (!pure_ || m_.is_static || idx < 0) return false;
     for (const Insn& x : insns_) if (x.op == ASTORE && x.a == 0) return false;
     for (size_t x = at_.at(i.bci); x-- > 0;) {
       const Insn& q = insns_[x];
       if (!pre_.count(q.bci) || level_of_.count(insns_[x + 1].bci) || ends_flow(q.op)) return false;
-      if ((int) pre_.at(q.bci).stack.size() <= idx) return q.op == ALOAD && q.a == 0;
+      size_t deep = pre_.at(q.bci).stack.size();
+      if (deep == (size_t) idx) return q.op == ALOAD && q.a == 0;
+      if (deep < (size_t) idx + 1 + takes(q)) return false;
     }
     return false;
   }
@@ -440,7 +457,8 @@
         set(result_);
       }
       [[fallthrough]];
-      case RETURN: dirty_end_ = dirty_end_ || dirty_; br_level(done_level_); live_ = false; returned_ = true; return true;
+      case RETURN: if (o == RETURN && m_.fence_on_return) publish();
+        dirty_end_ = dirty_end_ || dirty_; br_level(done_level_); live_ = false; returned_ = true; return true;
       case IASTORE: case LASTORE: case FASTORE: case DASTORE: case AASTORE: case BASTORE: case CASTORE: case SASTORE: return store();
       case PUTFIELD: case PUTSTATIC: {
         int k = o == PUTFIELD && i.foff >= 0 ? WJIT_STATIC : resolved();

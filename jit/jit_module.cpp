@@ -13,6 +13,7 @@ static void method_in(MethodIn& m, const WjitMethod& w) {
   m.max_locals = w.max_locals;
   m.descriptor = w.descriptor;
   m.is_static = w.is_static != 0;
+  m.fence_on_return = w.fence_on_return != 0;
   m.constant = [w](int bci, char& kind, int64_t& value) { return w.constant(w.ctx, bci, &kind, &value) != 0; };
   if (w.field) m.field = [w](int bci, int& offset) { return w.field(w.ctx, bci, &offset) != 0; };
   if (w.resolved) m.resolved = [w](int bci, WjitInline& out) { return w.resolved(w.ctx, bci, &out) != 0; };

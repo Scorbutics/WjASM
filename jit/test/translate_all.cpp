@@ -287,7 +287,7 @@ int main(int argc, char** argv) {
       for (int i = 0; i < nm; i++) {
         int flags = r.u2();
         std::string desc;
-        r.u2();
+        bool init = cp.utf8[r.u2()] == "<init>";
         desc = cp.utf8[r.u2()];
         int na = r.u2();
         for (int a = 0; a < na; a++) {
@@ -306,6 +306,7 @@ int main(int argc, char** argv) {
             for (int h = 0; h < nh; h++) { hs.push_back(r.u2()); hs.push_back(r.u2()); hs.push_back(r.u2()); r.u2(); }
             m.descriptor = desc.c_str();
             m.is_static = (flags & 0x0008) != 0;
+            m.fence_on_return = init;
             Ctx ctx{&cp, m.code};
             m.constant = constant;
             m.member = member;

@@ -2,7 +2,7 @@
 // running activation to its compiled code (on-stack replacement).
 //
 // A method's count is a word of its own Method (jit_counter, aot_zero.hpp): its entries and back-edges while it
-// is interpreted. Racy: a count lost costs nothing, and a method compiled twice wastes one compilation. At
+// is interpreted. Racy: a count lost costs nothing, and of a method compiled twice one code stays. At
 // jit_threshold it is compiled, and its next calls are compiled code. The activation that reached it moves
 // there at once: at the method's start, or at the start of the loop it is in (JitEntry's osr_bci). With direct
 // calls the method's code builds a frame of its own, so a loop gets code apart from it, always from the list
@@ -66,10 +66,13 @@ NOINLINE bool jit_hot(Method* m, address pc) {
   JitEntry* now = jit_installed(m);
   bool apart = now != nullptr || jit_direct;  // the loop's code is not the method's
   if (now == nullptr) {
+    address* from = (address*) ((address) m + in_bytes(Method::from_interpreted_offset()));
+    address before = m->from_interpreted_entry();
     now = (JitEntry*) jit_compile(m, jit_osr_on && !jit_direct ? bci : 0);
     if (now == nullptr) return false;
-    address* from = (address*) ((address) m + in_bytes(Method::from_interpreted_offset()));
-    AtomicAccess::release_store(from, (address) now);
+    // One code a method, for good: a parked frame finds its sites through the entry. Another thread may have been first.
+    if (AtomicAccess::cmpxchg(from, before, (address) now) != before) { now = jit_installed(m); apart = true; }
+    if (now == nullptr) return false;
   }
   if (!jit_osr_on) return false;
   if (pc != nullptr && apart) {  // this activation is still in the interpreter
@@ -96,7 +99,7 @@ void jit_osr(interpreterState istate, JavaThread* thread) {
   JitFrame jf;
   jf.bailed = JIT_OSR;
   jf.resume_site = 0;
-  jf.osr = e;
+  jf.running = e;
   jf.code = e->code;
   AotFrame& f = jf.f;
   f.thread = thread; f.stack = thread->zero_stack(); f.istate = istate; f.method = m;

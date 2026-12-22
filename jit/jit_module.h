@@ -143,6 +143,7 @@ typedef struct WjitMethod {
   int callee_writes;  // whether a callee compiled in place may write what others see (translate_calls.inc)
   int osr_bci;                                 // a loop's start where the code may also be entered (bytecode_jit.hpp, OSR); 0: none
   WjitCalls calls;
+  int fence_on_return;  // a constructor of a class with final fields
 } WjitMethod;
 
 // A module importing env.memory, env.table (the program's functions: the leaves are called through it) and

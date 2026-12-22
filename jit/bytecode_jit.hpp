@@ -121,6 +121,7 @@ struct MethodIn {
   int osr_bci = 0;
   Layout layout;
   uint32_t poll_bit = 1;
+  bool fence_on_return = false;  // a constructor of final fields: they are there before the object can be seen elsewhere
   // Imports (their function indices in the module).
   uint32_t poll = 0;     // (frame, bci, tos) -> i32: 0 when an exception is now pending
   uint32_t op = 0;       // (frame, bci, opcode, tos) -> i32: 1 done, 0 exception pending, 2 bail out

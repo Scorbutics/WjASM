@@ -20,6 +20,7 @@
 #include "memory/resourceArea.hpp"
 #include "memory/universe.hpp"
 #include "oops/constantPool.hpp"
+#include "oops/fieldStreams.inline.hpp"
 #include "oops/klassVtable.hpp"
 #include "oops/objArrayKlass.hpp"
 #include "oops/objArrayOop.inline.hpp"
@@ -56,7 +57,7 @@ static void jit_hit(Method* m);
 // The frame the compiled code gets: the AOT tier's, whether the interpreter finished the method, and
 // what to resume with when Asyncify unwound the code (bytecode_jit.hpp, SNAPSHOTS).
 // code: the method's first bytecode, for the bcp a call leaves in the frame. bailed: 0, 1 once the interpreter
-// has the method, or JIT_OSR while its frame is the interpreter's (jit_osr) and its code osr, not the entry's.
+// has the method, or JIT_OSR while its frame is the interpreter's (jit_osr). running: the code.
 // A direct call (jit_calls.inline.hpp) that unwound: `called`, the table index of what it had called; its result
 // comes back in resume_exc_bci and it.
 // In the frame compiled code builds (jit_direct), it lies over the BytecodeInterpreter's last fields and the ZeroFrame, and adds
@@ -64,7 +65,7 @@ static void jit_hit(Method* m);
 struct JitFrame {
   AotFrame f; int resume_site; int bcp_advance; intptr_t zero_frame[2];
   int resume_exc_bci; int called;
-  int bailed; struct JitEntry* osr; address code;
+  int bailed; struct JitEntry* running; address code;
 };
 enum { JIT_OSR = 2 };
 static inline bool jit_built_frame(AotFrame* f);  // compiled code's own, of a direct call
@@ -155,13 +156,21 @@ extern "C" EMSCRIPTEN_KEEPALIVE void jit_bail(AotFrame* f, int bci, intptr_t* to
   if (jit_built_frame(f) && f->thread->has_pending_exception()) jit_async.how = WJIT_THREW;
 }
 
+// An exception leaves a rewound frame: with its monitors, as `threw` in compiled code. Those of a frame the VM made
+// are jit_run's or the interpreter's to let go of.
+static void jit_leave(AotFrame* f, int bci) {
+  if (!jit_built_frame(f)) return;
+  f->istate->set_stack(f->istate->stack_base() - 1);
+  jit_method_lock(*f, bci, false);
+}
+
 // The interpreter finishes the method from bci: deopt_resume2 runs the bytecode there, deopt_resume the
 // one after it (the one at bci is done). An exception pending is this method's handler's, or the caller's.
 static void jit_interpret(JitFrame* jf, int bci, intptr_t* tos, bool after) {
   AotFrame& f = jf->f;
   if (f.thread->has_pending_exception()) {
     int h = jit_handler(&f, bci);
-    if (h < 0) return;  // fn returns, jit_entry finds the exception pending
+    if (h < 0) { jit_leave(&f, bci); return; }  // fn returns, jit_entry finds the exception pending
     bci = h;
     tos = f.istate->stack();
     after = false;
@@ -211,6 +220,7 @@ static void jit_resume_at(AotFrame* f, int r) {
     case 3: jit_interpret(jf, bci, tos, false); break;  // throw: pending
     case 4:  // handler: found (r, the exception on the stack) or not (pending, the caller's)
       if (r >= 0) jit_interpret(jf, r, f->istate->stack(), false);
+      else jit_leave(f, bci);
       break;
     default: break;  // bail: the interpreter has finished
   }
@@ -440,7 +450,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void jit_restore_thread() {
 
 static const int* jit_sites_of(AotFrame* f) {
   JitFrame* jf = (JitFrame*) f;
-  return (!jit_built_frame(f) && jf->osr != nullptr ? jf->osr : (JitEntry*) f->method->from_interpreted_entry())->sites;
+  return (jit_built_frame(f) ? (JitEntry*) f->method->from_interpreted_entry() : jf->running)->sites;
 }
 
 #include "jit_frame.inline.hpp"
@@ -776,6 +786,14 @@ static uint8_t* jit_java_code(Method* m) {
   return code;
 }
 
+// Whether its return publishes final fields: another thread that sees the object sees them set. C1 has the same fence.
+static int jit_makes_finals(Method* m) {
+  if (!m->is_object_initializer()) return 0;
+  for (JavaFieldStream fs(m->method_holder()); !fs.done(); fs.next())
+    if (fs.access_flags().is_final() && !fs.access_flags().is_static()) return 1;
+  return 0;
+}
+
 // A small method, for its code in place of a call (bytecode_jit.hpp says which end up there). It is
 // reachable from the caller's constant pool, as jit_resolved's.
 static const int jit_small = 48;
@@ -791,6 +809,7 @@ static int jit_callee(void* ctx, uint32_t id, WjitMethod* out) {
   out->code_length = m->code_size();
   out->max_locals = m->max_locals();
   out->is_static = m->is_static() ? 1 : 0;
+  out->fence_on_return = jit_makes_finals(m);
   out->descriptor = m->signature()->as_C_string();
   out->constant = jit_constant;
   out->member = jit_member;
@@ -825,6 +844,7 @@ static address jit_compile(Method* m, int osr_bci, bool osr_only) {
   w.code_length = len;
   w.max_locals = m->max_locals();
   w.is_static = m->is_static() ? 1 : 0;
+  w.fence_on_return = jit_makes_finals(m);
   w.descriptor = sig;
   char debug_name[512];
   if (jit_names) snprintf(debug_name, sizeof debug_name, "J %s.%s", holder, m->name()->as_C_string());

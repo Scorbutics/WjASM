@@ -427,14 +427,6 @@ the tier compile.
 Known differences, reported only with `FUZZ_STRICT=1` (a small program for each in `jit/test/known/`):
 - Zero's interpreter says "/ by long zero" where HotSpot says "/ by zero", and gives no message to an
   `ArrayStoreException` from `aastore`.
-- A loop without a call, interpreted, never polls (`DO_BACKEDGE_CHECKS` in bytecodeInterpreter.cpp): a
-  collection in another thread waits until it ends, for ever if that thread is the one to end it. Compiled code polls.
-- A compiled method that returns with a monitor held (javac never writes one) returns, and the object stays
-  locked; HotSpot and Zero's interpreter unlock it and throw `IllegalMonitorStateException`.
-- A method handle called on a null receiver while another thread allocates crashes the VM in a collection, JIT or
-  not: `linkToVirtual` pops an argument before it throws, and the collector counts from the top of the stack.
-- The same handles, to a final or private method: a null receiver is not noticed, the method runs with a null `this`
-  (`JitProbeHandleGc` and `JitProbeHandleNull`, with the fix for both, on `jit/handle-null`).
 - What a random program cannot see: a fault that only costs time. An interface call cache read at the wrong address
   answers every call rightly, by the lookup it should have saved; that needs a count (`JitProbeFirst`).
 

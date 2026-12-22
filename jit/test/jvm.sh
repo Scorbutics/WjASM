@@ -13,7 +13,7 @@ export LC_ALL=C.UTF-8  # the answers hold more than ASCII, which the host JVM pr
 N=$(nproc); JOBS="${JOBS:-$((N < 4 ? N : 4))}"
 mkdir -p "$B"
 EXPORTS="--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED"  # JitProbeIntrinsics' Unsafe
-javac -nowarn $EXPORTS -d "$B" "$S/probes/Snap.java" "$S"/jit/test/JitProbe*.java "$S/jit/test/known/HeldMonitor.java" || exit 2
+javac -nowarn $EXPORTS -d "$B" "$S/probes/Snap.java" "$S"/jit/test/JitProbe*.java "$S/jit/test/HeldMonitor.java" "$S/jit/test/SpinGc.java" || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
 probe() {
   local c="$1" n="$2" label="$3"; shift 3
@@ -26,10 +26,10 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeOsr JitProbeAlloc JitProbeIntrinsics; do
+for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics; do
   java $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
-for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor; do
+for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor SpinGc; do
   java -cp "$B" "$c" > "$B/$c.host.txt" 2> /dev/null
 done
 names=(); pids=()
@@ -47,9 +47,14 @@ start JitProbeHandleNull JitProbeHandleNull JitProbeHandleNull -Djit.threshold=2
 start JitProbeHandleNull JitProbeHandleNull.eager "JitProbeHandleNull (all compiled)" -Djit.eager=true -Daot.off=true
 start JitProbeHandleNull JitProbeHandleNull.direct "JitProbeHandleNull (jit.direct=false)" -Djit.threshold=20 -Djit.direct=false
 start JitProbeHandleGc JitProbeHandleGc.hot "JitProbeHandleGc (compiled)" -Xmn2m -Djit.threshold=20 -Daot.off=true
+for how in true false; do start SpinGc "SpinGc.$how" "SpinGc (jit=$how)" "-Djit=$how"; done
 # Bytecode that returns with a monitor held.
 for how in true false; do start HeldMonitor "HeldMonitor.$how" "HeldMonitor (jit.direct=$how)" -Djit.threshold=20 "-Djit.direct=$how"; done
 start JitProbeHandleGc JitProbeHandleGc JitProbeHandleGc -XX:+UseSerialGC -Xmn2m
+# A null in a small callee compiled in its caller's code, wherever it came from.
+for how in jit.writes=true jit.writes=false jit.callees=false; do
+  start JitProbeNull "JitProbeNull.$how" "JitProbeNull ($how)" -Djit.threshold=20 -Djit.only=JitProbeNull "-D$how"
+done
 # Allocation, stores and monitors in place, and each through the helpers.
 start JitProbeAlloc JitProbeAlloc "JitProbeAlloc" -Djit.threshold=20 -Djit.only=JitProbeAlloc
 start JitProbeAlloc JitProbeAlloc.off "JitProbeAlloc (stores, arrays, locks off)" -Djit.threshold=20 -Djit.only=JitProbeAlloc -Djit.stores=false -Djit.arrays=false -Djit.locks=false

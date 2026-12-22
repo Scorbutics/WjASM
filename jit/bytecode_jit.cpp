@@ -489,7 +489,8 @@ class Translator {
     spill_locals(st.locals);
     spill(st.stack, 0);
     get(P_FRAME); i32c(bci); tos(st.stack); call(m_.bail);
-    finished();  // unwinding or not: jit_bail set `bailed`, and a rewind calls it again
+    unwound(R_BAIL, bci, {}, {}, 0, st.stack);  // the frame is the interpreter's now
+    finished();
   }
   // After a helper call: if the thread is unwinding (a snapshot parks it), the state into the frame (the
   // locals of these kinds, the stack's first `n` entries of s) and what to resume (kind, bci, the top of
@@ -1002,7 +1003,7 @@ class Translator {
       case FRETURN: read(s, d - 1); u8(op::i32_reinterpret_f32); u8(op::i64_extend_i32_u); u8(op::return_); return true;
       case DRETURN: read(s, d - 1); u8(op::i64_reinterpret_f64); u8(op::return_); return true;
       case ARETURN: read(s, d - 1); u8(op::i64_extend_i32_u); u8(op::return_); return true;
-      case RETURN: i64c(0); u8(op::return_); return true;
+      case RETURN: if (m_.fence_on_return) publish(); i64c(0); u8(op::return_); return true;
       case ARRAYLENGTH:
         read(s, d - 1); set(ta_);
         null_check(i.bci, ta_, s);

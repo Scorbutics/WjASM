@@ -3,12 +3,8 @@ import java.lang.constant.*;
 import java.lang.invoke.*;
 
 /**
- * Known: a method that returns, or throws, with a monitor still held (javac never writes one). HotSpot and
- * Zero's interpreter unlock the object and throw IllegalMonitorStateException; compiled by the JIT it returns
- * 1 and the object stays locked: jit_run (jit_frame.inline.hpp) leaves the frame without a look at its monitor
- * slots, which the interpreter's return path does (bytecodeInterpreter.cpp, handle_return).
- *   ... run <site> <dir> -Djit=true -Djit.threshold=20 -cp /work/host HeldMonitor
- * HotSpot: 100 rounds of "IllegalMonitorStateException held false". The JIT, from round 20: "returned 1 held true".
+ * A method that returns with a monitor still held (javac never writes one): HotSpot and Zero's interpreter unlock
+ * the object and throw IllegalMonitorStateException, and compiled code has to do the same.
  */
 public class HeldMonitor {
   public static void main(String[] a) throws Throwable {

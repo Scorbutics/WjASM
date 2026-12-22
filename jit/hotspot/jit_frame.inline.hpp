@@ -105,7 +105,7 @@ static inline int jit_run(Method* m, JitEntry* e, JavaThread* thread) {
   if (jit_direct) return jit_run_direct(e, m, thread);
   JitFrame jf;
   jf.bailed = 0;
-  jf.osr = nullptr;
+  jf.running = e;
   jf.resume_site = 0;
   AotFrame& f = jf.f;
   if (!jit_enter(jf, m, e, thread)) return 0;

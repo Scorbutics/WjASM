@@ -64,18 +64,22 @@ looped() {
 looped 3 -Djit=true -Djit.threshold=1000
 looped 0 -Djit=false
 # Calls between compiled methods (JitSnapCalls), all compiled, then compiled when hot, then made by the VM.
-"$S/deps/jdk-27.0.1.1+4/bin/javac" -d "$B" "$S/probes/Snap.java" "$S/jit/test/JitSnapCalls.java" || exit 2
-for how in "${FLAGS[*]}" "-Djit.threshold=20 -Daot.off=true" "-Djit.eager=true -Daot.off=true -Djit.direct=false"; do
-  jvm run "$SITE" "$B" -cp /work/host JitSnapCalls > "$B/calls.txt" 2>&1
-  # shellcheck disable=SC2086
-  jvm snapshot "$SITE" "$B" "$B/calls.snap" -Djit=true -XX:+UseSerialGC $how -cp /work/host JitSnapCalls snap > "$B/calls-taken.txt" 2>&1
-  jvm restore "$SITE" "$B" "$B/calls.snap" > "$B/calls-restored.txt" 2>&1
-  rm -f "$B/calls.snap"
-  calls() { grep -aE '^(thread|after) ' "$1"; }
-  if [ "$(calls "$B/calls.txt" | wc -l)" = 14 ] && diff <(calls "$B/calls.txt") <(calls "$B/calls-restored.txt") > "$B/calls.diff"; then
-    echo "JitSnapCalls ($how): the same answers as a plain run"
-  else
-    echo "JitSnapCalls ($how): DIFFERENT (build/jit-test/snap/calls*.txt)"; tail -15 "$B/calls-restored.txt"; exit 1
-  fi
+"$S/deps/jdk-27.0.1.1+4/bin/javac" -d "$B" "$S/probes/Snap.java" "$S/jit/test/JitSnapCalls.java" "$S/jit/test/JitSnapThrow.java" || exit 2
+# Then exceptions that leave synchronized methods parked in a call: their locks are free afterwards (JitSnapThrow).
+for c in JitSnapCalls JitSnapThrow; do
+  jvm run "$SITE" "$B" -cp /work/host "$c" > "$B/$c.plain.txt" 2>&1
+  for how in "${FLAGS[*]}" "-Djit.threshold=20 -Daot.off=true" "-Djit.eager=true -Daot.off=true -Djit.direct=false"; do
+    # shellcheck disable=SC2086
+    jvm snapshot "$SITE" "$B" "$B/calls.snap" -Djit=true -XX:+UseSerialGC $how -cp /work/host "$c" snap > "$B/$c.taken.txt" 2>&1
+    jvm restore "$SITE" "$B" "$B/calls.snap" > "$B/$c.restored.txt" 2>&1
+    rm -f "$B/calls.snap"
+    calls() { grep -aE '^(thread|after) ' "$1"; }
+    want=14; [ "$c" = JitSnapThrow ] && want=9
+    if [ "$(calls "$B/$c.plain.txt" | wc -l)" = $want ] && diff <(calls "$B/$c.plain.txt") <(calls "$B/$c.restored.txt") > "$B/$c.diff"; then
+      echo "$c ($how): the same answers as a plain run"
+    else
+      echo "$c ($how): DIFFERENT (build/jit-test/snap/$c.*.txt)"; tail -15 "$B/$c.restored.txt"; fail=1
+    fi
+  done
 done
 exit $fail
