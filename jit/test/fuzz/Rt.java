@@ -80,6 +80,7 @@ public class Rt {
     public H h = new H();
     public int fuel, fuse, salt; static int gcs;
     int parkIn = -1; Parking parking;
+    boolean old;
     public Object gate = new Object();
     public final Thread me = Thread.currentThread();
     abstract void fold(H h);
@@ -144,10 +145,15 @@ public class Rt {
     if (i % 3 != 2 || i < 30) s.fuse = 0;  // counts down from 0: never
     s.h.v(i);
     try { s.h.o(p.call(m, s, i), 2); } catch (Throwable t) { s.h.ex(t); }
+    if (s.old) young();  // what an old object was given in compiled code is all that keeps it
     s.fold(s.h); s.held(s.h);
     if (statics) p.statics(s.h);
     if (s.h.text != null) { System.out.println(p.getClass().getName() + "." + p.cases()[m] + " round " + i + ":" + s.h.text); s.h.text.setLength(0); }
   }
+
+  /** Fills the nursery (-Xmn): one young collection at least. */
+  static void young() { for (int i = 0; i < 48; i++) eden = new long[8000]; eden = null; }
+  static long[] eden;
 
   static void line(String s) { System.out.println(s); System.out.flush(); }
 
@@ -161,7 +167,7 @@ public class Rt {
       H h = new H(); if (id.equals(VERBOSE)) h.text = new StringBuilder();
       SB s = null;
       for (int i = 0; i < n; i++) {
-        if (i % 6 == 0) { s = p.fresh(i); s.h = h; }
+        if (i % 6 == 0) { s = p.fresh(i); s.h = h; if (i == 60) { System.gc(); s.old = true; } }
         round(p, m, s, i, true);
       }
       line(id + " " + n + " " + Long.toHexString(h.h));

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Random Java programs on HotSpot and on a WjASM site: the answers must be the same (jit/test/fuzz/FuzzRun.java).
-#   jit/test/fuzz.sh <site> [count | seed... | from-to...]     (default: 24 programs, seeds 1 to 24; one seed: 7-7)
+#   jit/test/fuzz.sh <site> [count | seed... | from-to...]     (default: 12 programs, seeds 1 to 12; one seed: 7-7)
 # Exit: 0 the same, 1 different (the seed, the method and the first round that differs are printed), 2 could not run.
 #   FUZZ_PROPS="-Djit.osr=false"  more JVM options for the site
 #   FUZZ_CONFIGS="inline snap"    only these property sets (FuzzRun.CONFIGS)

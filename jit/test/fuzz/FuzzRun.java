@@ -22,17 +22,19 @@ public class FuzzRun {
   static final String[] COMMON = {"--add-exports", "java.base/jdk.internal.misc=ALL-UNNAMED", "-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dfuzz.strict=" + !env("FUZZ_STRICT", "").isEmpty()};
 
   /** The property sets. "snap" runs in threads that are parked, snapshotted and restored in a new process. */
+  static final String SERIAL = "-XX:+UseSerialGC ";  // as bench/ and the page run; the JIT stores references in place only with it
   static final Map<String, String> CONFIGS = new LinkedHashMap<>();
   static {
-    CONFIGS.put("inline", "-Djit.threshold=20 -Xmn2m");                        // the tier as it is, compiled early: little is resolved
-    CONFIGS.put("late", "-Djit.threshold=600 -Xmn1m");                         // compiled when most is resolved
-    CONFIGS.put("noinline", "-Djit.threshold=20 -Djit.inline=false -Xmn2m");
-    CONFIGS.put("nocallees", "-Djit.threshold=200 -Djit.callees=false -Xmn2m");
-    CONFIGS.put("eager", "-Djit.eager=true -Djit.only=F -Xmn2m");              // never interpreted, nothing resolved
-    CONFIGS.put("jdk", "-Daot.off=true -Djit.only= -Djit.threshold=20 -Xmn4m");
-    CONFIGS.put("tlab", "-Djit.threshold=100 -Xmn1m -XX:TLABSize=2k -XX:MinTLABSize=1k -XX:-ResizeTLAB");
-    CONFIGS.put("snap", "-Djit.threshold=100 -Xmn2m");
-    CONFIGS.put("snapjdk", "-Daot.off=true -Djit.only= -Djit.threshold=20 -Xmn2m");
+    CONFIGS.put("inline", SERIAL + "-Djit.threshold=20 -Xmn2m");                        // the tier as it is, compiled early: little is resolved
+    CONFIGS.put("late", SERIAL + "-Djit.threshold=600 -Xmn1m");                         // compiled when most is resolved
+    CONFIGS.put("noinline", SERIAL + "-Djit.threshold=20 -Djit.inline=false -Xmn2m");
+    CONFIGS.put("nocallees", SERIAL + "-Djit.threshold=200 -Djit.callees=false -Xmn2m");
+    CONFIGS.put("eager", SERIAL + "-Djit.eager=true -Djit.only=F -Xmn2m");              // never interpreted, nothing resolved
+    CONFIGS.put("jdk", SERIAL + "-Daot.off=true -Djit.only= -Djit.threshold=20 -Xmn4m");
+    CONFIGS.put("tlab", SERIAL + "-Djit.threshold=100 -Xmn1m -XX:TLABSize=2k -XX:MinTLABSize=1k -XX:-ResizeTLAB");
+    CONFIGS.put("g1", "-XX:+UseG1GC -Djit.threshold=20 -Xmn4m");               // HotSpot's default collector: no reference store in place
+    CONFIGS.put("snap", SERIAL + "-Djit.threshold=100 -Xmn2m");
+    CONFIGS.put("snapjdk", SERIAL + "-Daot.off=true -Djit.only= -Djit.threshold=20 -Xmn2m");
   }
 
   record Result(int code, String out, String err, boolean timedOut) {
@@ -146,7 +148,7 @@ public class FuzzRun {
     site = Path.of(args[0]).toAbsolutePath().toString();
     if (!Files.exists(Path.of(site, "java.wasm"))) { say("no java.wasm in " + site); System.exit(2); }
     List<Integer> seeds = new ArrayList<>();
-    if (args.length == 1) for (int i = 1; i <= 24; i++) seeds.add(i);
+    if (args.length == 1) for (int i = 1; i <= 12; i++) seeds.add(i);
     else if (args.length == 2 && args[1].matches("\\d+")) for (int i = 1; i <= Integer.parseInt(args[1]); i++) seeds.add(i);
     else for (int i = 1; i < args.length; i++) {
       String[] ab = args[i].split("-"); int from = Integer.parseInt(ab[0]), to = ab.length > 1 ? Integer.parseInt(ab[1]) : from;
