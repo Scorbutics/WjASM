@@ -20,8 +20,9 @@ B="${FUZZ_BUILD:-$S/build/jit-fuzz}"
 export LC_ALL=C.UTF-8
 unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS
 mkdir -p "$B/rt" "$B/tool" && B="$(cd "$B" && pwd)" || exit 2
+exec 9> "$B/lock"; flock 9  # one run at a time in a build directory
 rm -rf "${B:?}"/cand* "${B:?}"/run*.out* "${B:?}"/*.snap "${B:?}"/rt/*
 "$JDK/bin/javac" -encoding UTF-8 -d "$B/tool" "$S/jit/test/fuzz/FuzzGen.java" "$S/jit/test/fuzz/FuzzRun.java" || exit 2
 "$JDK/bin/javac" -encoding UTF-8 -g -nowarn -XDsuppressNotes -Xlint:none -d "$B/rt" "$S/jit/test/fuzz/Rt.java" "$S/jit/test/fuzz/F0.java" "$S/jit/test/fuzz/F0First.java" "$S/probes/Snap.java" || exit 2
 SITE="$1"; shift
-exec "$JDK/bin/java" -Dfuzz.root="$S" -Dfuzz.build="$B" -cp "$B/tool" FuzzRun "$SITE" "$@"
+exec "$JDK/bin/java" ${TMPDIR:+-Djava.io.tmpdir="$TMPDIR"} -XX:ErrorFile="${TMPDIR:-/tmp}/jit-fuzz-hs_err_%p.log" -Dfuzz.root="$S" -Dfuzz.build="$B" -cp "$B/tool" FuzzRun "$SITE" "$@"

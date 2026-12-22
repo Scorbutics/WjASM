@@ -374,3 +374,7 @@ Known differences, reported only with `FUZZ_STRICT=1` (a small program for each 
   locked; HotSpot and Zero's interpreter unlock it and throw `IllegalMonitorStateException`.
 - A method handle called on a null receiver while another thread allocates crashes the VM in a collection, JIT or
   not: `linkToVirtual` pops an argument before it throws, and the collector counts from the top of the stack.
+- The same handles, to a final or private method: a null receiver is not noticed, the method runs with a null `this`
+  (`known/HandleNull.java`). `jit/handle-null` has the fix for both.
+- What a random program cannot see: a fault that only costs time. An interface call cache read at the wrong address
+  answers every call rightly, by the lookup it should have saved; that needs a count (`JitProbeFirst`).

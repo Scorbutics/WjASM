@@ -6,7 +6,7 @@ import java.lang.invoke.*;
  * MethodHandles::method_handle_entry_linkToVirtual (and linkToInterface; cpu/zero/methodHandles_zero.cpp) pops the
  * MemberName off the caller's stack, and only then finds the null and throws: the collection that may come with
  * the exception finds the call's arguments from the top of the stack (ArgumentOopFinder, frame.cpp), one word off,
- * and takes an int for a reference. The MemberName should be back on the stack before throw_NPE.
+ * and takes an int for a reference. Branch jit/handle-null puts the MemberName back before throw_NPE.
  *   ... run <site> <dir> -XX:+UseSerialGC -Xmn2m -cp /work/host HandleGc      HotSpot, and a fixed engine: "end"
  */
 public class HandleGc {

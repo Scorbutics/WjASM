@@ -48,6 +48,8 @@ public class FuzzRun {
     }
     boolean ended() { return out.endsWith("end\n"); }
   }
+  /** A crash of HotSpot is written down outside the repository. */
+  static final String CRASH = "-XX:ErrorFile=" + System.getProperty("java.io.tmpdir") + "/jit-fuzz-hs_err_%p.log";
   static final int FIRST = 24;
   static final Set<Process> LIVE = ConcurrentHashMap.newKeySet();
   static final java.util.concurrent.atomic.AtomicInteger TEMP = new java.util.concurrent.atomic.AtomicInteger();
@@ -73,7 +75,7 @@ public class FuzzRun {
   static String[] words(String s) { return s.isBlank() ? new String[0] : s.trim().split("\\s+"); }
 
   static Result host(Path classes, String how, String[] extra, String mode, List<String> progs) throws Exception {
-    return exec(TIMEOUT, list(JAVA, words(how), "-Xmx256m", "-XX:+UseSerialGC", "-Xmn2m", "-XX:-OmitStackTraceInFastThrow",
+    return exec(TIMEOUT, list(JAVA, CRASH, words(how), "-Xmx256m", "-XX:+UseSerialGC", "-Xmn2m", "-XX:-OmitStackTraceInFastThrow",
       "-XX:+UnlockDiagnosticVMOptions", "-XX:-UseLibmIntrinsic", "-XX:DisableIntrinsic=_dsinh,_dtanh,_dcbrt,_arraycopy",  // Math.sin and the like: fdlibm's bits, as in WjASM; C2 leaves System.arraycopy out of some traces
       COMMON, extra, "-cp", classes.toString(), "Rt", mode, progs));
   }
@@ -200,7 +202,7 @@ public class FuzzRun {
     for (String c : configs) for (int i = 0; i < batches.size(); i++) {
       if (c.startsWith("first")) {
         if (i == 0 && fixed) for (int k = 0; k < FIRST; k++) { String shape = "" + k; tests.add(pool.submit(() -> {
-          Map<String, String> w = exec(TIMEOUT, list(JAVA, "-Xint", COMMON, "-cp", classes.toString(), "FirstRun", shape)).lines(); if (w.isEmpty()) throw new IOException("HotSpot did not run FirstRun " + shape);
+          Map<String, String> w = exec(TIMEOUT, list(JAVA, CRASH, "-Xint", COMMON, "-cp", classes.toString(), "FirstRun", shape)).lines(); if (w.isEmpty()) throw new IOException("HotSpot did not run FirstRun " + shape);
           Result r = exec(TIMEOUT, list("node", ROOT.resolve("snap/jvm-node.js").toString(), "run", site, classes.toString(), "-Djit=true", words(CONFIGS.get(c)), PROPS, COMMON, "-cp", "/work/host", "FirstRun", shape));
           List<Failure> l = compare(w, c, List.of("F0"), r); if (l.isEmpty()) count.merge(c, 1, Integer::sum); return l;
         })); }
