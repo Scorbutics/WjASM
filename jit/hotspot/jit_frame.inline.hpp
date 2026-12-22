@@ -43,10 +43,69 @@ static inline bool jit_enter(JitFrame& jf, Method* m, JitEntry* e, JavaThread* t
   return true;
 }
 
+// The result where the arguments were (aot_return_*, the type known).
+static inline void jit_push_result(ZeroStack* stack, JitEntry* e, jlong r) {
+  switch (e->ret) {
+    case 'V': return;
+    case 'Z': stack->push((intptr_t) ((jint) r & 1)); return;
+    case 'B': stack->push((intptr_t) (jbyte) r); return;
+    case 'C': stack->push((intptr_t) (jchar) r); return;
+    case 'S': stack->push((intptr_t) (jshort) r); return;
+    case 'J': case 'D': stack->alloc(2 * wordSize); memcpy(stack->sp(), &r, 8); return;
+    default: stack->push((intptr_t) (jint) r); return;  // I, F (its bits), a reference
+  }
+}
+
+static inline void jit_set_top(JavaThread* thread, ZeroFrame* frame) {
+  *(ZeroFrame**) ((address) thread + in_bytes(JavaThread::top_zero_frame_offset())) = frame;
+}
+
+// A compiled method's own frame is the thread's top one again, after a direct call that did not return as usual.
+static inline void jit_top_again(AotFrame* f) {
+  jit_set_top(f->thread, (ZeroFrame*) ((intptr_t*) f->istate + jit_header_words - 1));
+  f->stack->set_sp(f->istate->stack_limit() + 1);
+}
+
+// The word past the end of the frames compiled code may build, as jit_enter's check: jit_async.limit.
+static inline void jit_set_limit(JavaThread* thread) { jit_async.limit = thread->zero_stack()->sp() - thread->zero_stack()->available_words(); }
+
+static NOINLINE int jit_run_ended(JavaThread* thread, intptr_t* locals) {  // threw, or did not start: no room for its frame
+  int how = jit_async.how;
+  jit_async.how = 0;  // first: an exception's constructor is Java, compiled perhaps, and must not find it
+  if (how == WJIT_FULL) ZeroStack::handle_overflow(thread);
+  else if (how == WJIT_NULL) {  // a method handle's target, given no receiver
+    thread->zero_stack()->set_sp(locals + 1);
+    bool anchor = !thread->has_last_Java_frame();
+    if (anchor) thread->set_last_Java_frame();
+    InterpreterRuntime::throw_NullPointerException(thread);
+    if (anchor) thread->reset_last_Java_frame();
+  }
+  else thread->zero_stack()->set_sp(locals + 1);
+  return 0;
+}
+
+typedef jlong (*JitDirectFn)(JavaThread* thread, intptr_t* locals, volatile uintptr_t* polling_word, Method* method, int* async);
+// Compiled code that builds its frame (bytecode_jit.hpp, CALLS), its caller being the VM.
+static inline int jit_run_direct(JitEntry* e, Method* m, JavaThread* thread) {
+  ZeroStack* stack = thread->zero_stack();
+  if (stack->abi_stack_available(thread) < 0) { ZeroStack::handle_overflow(thread); return 0; }
+  jit_set_limit(thread);
+  ZeroFrame* caller = thread->top_zero_frame();
+  intptr_t* locals = stack->sp() + e->params - 1;
+  jlong r = ((JitDirectFn) e->fn)(thread, locals, &thread->poll_data()->_polling_word, m, &jit_async.state);
+  jit_set_top(thread, caller);
+  if (jit_async.how != 0) { stack->set_sp(locals + 1 - e->params); return jit_run_ended(thread, locals); }
+  stack->set_sp(locals + 1);
+  jit_push_result(stack, e, r);
+  return 0;
+}
+
 static inline int jit_run(Method* m, JitEntry* e, JavaThread* thread) {
   jit_catch_up();
+  if (jit_direct) return jit_run_direct(e, m, thread);
   JitFrame jf;
   jf.bailed = 0;
+  jf.osr = nullptr;
   jf.resume_site = 0;
   AotFrame& f = jf.f;
   if (!jit_enter(jf, m, e, thread)) return 0;
@@ -56,15 +115,6 @@ static inline int jit_run(Method* m, JitEntry* e, JavaThread* thread) {
   if (e->monitors > 0) jit_release_left(f);
   aot_leave(f);
   if (thread->has_pending_exception()) return 0;
-  // The result where the arguments were (aot_return_*, the type known).
-  ZeroStack* stack = f.stack;
-  switch (e->ret) {
-    case 'V': return 0;
-    case 'Z': stack->push((intptr_t) ((jint) r & 1)); return 0;
-    case 'B': stack->push((intptr_t) (jbyte) r); return 0;
-    case 'C': stack->push((intptr_t) (jchar) r); return 0;
-    case 'S': stack->push((intptr_t) (jshort) r); return 0;
-    case 'J': case 'D': stack->alloc(2 * wordSize); memcpy(stack->sp(), &r, 8); return 0;
-    default: stack->push((intptr_t) (jint) r); return 0;  // I, F (its bits), a reference
-  }
+  jit_push_result(f.stack, e, r);
+  return 0;
 }

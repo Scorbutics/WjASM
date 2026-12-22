@@ -69,7 +69,7 @@
       read(s, at); set(ta_); null_check(i.bci, ta_, s);
       read(s, at + 1); read(s, at + 2); u8(op::i32_wrap_i64); u8(op::i32_add); set(ta_);
     };
-    auto otherwise_call = [&] { otherwise(); invoke(i, pre, p, r.a); close(); };
+    auto otherwise_call = [&] { otherwise(); invoke(i, pre, p, r); close(); };
     bool ref = is_ref(r.t), wide = r.t == 'J' || r.t == 'D';
     bool stores = r.b == WJIT_I_STORE || (r.b >= WJIT_I_CAS && r.b <= WJIT_I_GET_SET);
     if (ref && stores && l.card_shift == 0) return false;
@@ -255,7 +255,7 @@
     if ((r.d & WJIT_LEAF_RESULT) == WJIT_LEAF_VALUE) {
       if (checks) open_if();
       run(); write(p, at);
-      if (checks) { otherwise(); invoke(i, pre, p, r.a); close(); }
+      if (checks) { otherwise(); invoke(i, pre, p, r); close(); }
       return true;
     }
     // It answers whether it did it: the real call, unless it is run and says so.
@@ -273,6 +273,6 @@
     }
     get(ti_); open_if();
     if ((r.d & WJIT_LEAF_RESULT) == WJIT_LEAF_REF) { get(ti_); write(p, at); }
-    otherwise(); invoke(i, pre, p, r.a); close();
+    otherwise(); invoke(i, pre, p, r); close();
     return true;
   }

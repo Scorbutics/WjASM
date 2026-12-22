@@ -13,7 +13,7 @@ export LC_ALL=C.UTF-8  # the answers hold more than ASCII, which the host JVM pr
 N=$(nproc); JOBS="${JOBS:-$((N < 4 ? N : 4))}"
 mkdir -p "$B"
 EXPORTS="--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED"  # JitProbeIntrinsics' Unsafe
-javac -nowarn $EXPORTS -d "$B" "$S/probes/Snap.java" "$S"/jit/test/JitProbe*.java || exit 2
+javac -nowarn $EXPORTS -d "$B" "$S/probes/Snap.java" "$S"/jit/test/JitProbe*.java "$S/jit/test/known/HeldMonitor.java" || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
 probe() {
   local c="$1" n="$2" label="$3"; shift 3
@@ -26,10 +26,10 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeHot JitProbeOsr JitProbeAlloc JitProbeIntrinsics; do
+for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeOsr JitProbeAlloc JitProbeIntrinsics; do
   java $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
-for c in JitProbeHandleNull JitProbeHandleGc; do
+for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor; do
   java -cp "$B" "$c" > "$B/$c.host.txt" 2> /dev/null
 done
 names=(); pids=()
@@ -37,13 +37,18 @@ start() {
   while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n; done
   probe "$@" > "$B/$2.report" & pids+=($!); names+=("$2")
 }
-for c in JitProbe JitProbeObjects; do start "$c" "$c" "$c" -Djit.eager=true -Djit.only=JitProbe; done
+for c in JitProbe JitProbeObjects JitProbeUnresolved; do start "$c" "$c" "$c" -Djit.eager=true -Djit.only=JitProbe; done
 # The code for what is resolved (calls, casts, allocation, ...): compiled hot, once it is. Then without it.
 for how in jit.inline=true jit.callees=false jit.inline=false; do
   start JitProbeHot "JitProbeHot.$how" "JitProbeHot ($how)" -Djit.threshold=20 -Djit.only=JitProbeHot "-D$how"
 done
 # Method handles on a null receiver: the exception from every kind, and a collection that meets it.
 start JitProbeHandleNull JitProbeHandleNull JitProbeHandleNull -Djit.threshold=20
+start JitProbeHandleNull JitProbeHandleNull.eager "JitProbeHandleNull (all compiled)" -Djit.eager=true -Daot.off=true
+start JitProbeHandleNull JitProbeHandleNull.direct "JitProbeHandleNull (jit.direct=false)" -Djit.threshold=20 -Djit.direct=false
+start JitProbeHandleGc JitProbeHandleGc.hot "JitProbeHandleGc (compiled)" -Xmn2m -Djit.threshold=20 -Daot.off=true
+# Bytecode that returns with a monitor held.
+for how in true false; do start HeldMonitor "HeldMonitor.$how" "HeldMonitor (jit.direct=$how)" -Djit.threshold=20 "-Djit.direct=$how"; done
 start JitProbeHandleGc JitProbeHandleGc JitProbeHandleGc -XX:+UseSerialGC -Xmn2m
 # Allocation, stores and monitors in place, and each through the helpers.
 start JitProbeAlloc JitProbeAlloc "JitProbeAlloc" -Djit.threshold=20 -Djit.only=JitProbeAlloc
@@ -59,9 +64,22 @@ for how in jit.intrinsics=true jit.loops=false jit.arraycopy=false jit.volatile=
 done
 start JitProbeIntrinsics "JitProbeIntrinsics.g1" "JitProbeIntrinsics (G1)" $EXPORTS -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeIntrinsics
 # A running loop taken into compiled code, soon and at the usual count; and left in the interpreter.
-for how in jit.threshold=130 jit.threshold=4000 jit.osr=false; do
-  start JitProbeOsr "JitProbeOsr.$how" "JitProbeOsr ($how)" -XX:+UseSerialGC -Djit.only=JitProbeOsr "-D$how"
+for how in jit.threshold=130 jit.threshold=4000 jit.osr=false "jit.threshold=130 -Djit.direct=false"; do
+  # shellcheck disable=SC2086
+  start JitProbeOsr "JitProbeOsr.${how// /}" "JitProbeOsr ($how)" -Djit.only=JitProbeOsr -D$how
 done
+# Calls between compiled methods, and with each part of them off.
+for how in jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
+  start JitProbeCalls "JitProbeCalls.$how" "JitProbeCalls ($how)" -Djit.threshold=20 -Djit.only=JitProbeCalls "-D$how"
+done
+# Overflows in compiled code, the wasm engine having optimised it or not yet (warm: compiled before the first one. A deep
+# recursion that is still interpreted can end the wasm engine's stack first, whatever the JIT does).
+for t in 20 4000; do start JitProbeOverflow "JitProbeOverflow.$t" "JitProbeOverflow (jit.threshold=$t)" "-Djit.threshold=$t" -Dwarm=6000; done
+start JitProbeFirst JitProbeFirst JitProbeFirst -Djit.threshold=20 -Djit.only=JitProbeFirst -Djit.log=true
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
+# Two sites, one class: looked up once or twice, then the cache answers (10,000 calls).
+looked=$(grep -ac 'interface call looked up in first' "$B/JitProbeFirst.jit.err")
+if (( looked >= 1 && looked <= 20 )); then echo "JitProbeFirst: $looked calls looked up, the cache answered the others"
+else echo "JitProbeFirst: $looked interface calls looked up, 1 to 20 expected"; fail=1; fi
 exit $fail

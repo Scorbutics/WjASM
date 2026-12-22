@@ -60,10 +60,13 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   m.fmod = mod.import_func("env", "jit_fmod", FuncType{{F64, F64}, {F64}});
   m.resume = mod.import_func("env", "jit_resume", FuncType{{I32, I32}, {}});
   m.site_kind = mod.import_func("env", "jit_site_kind", FuncType{{I32}, {I32}});
+  // The same imports and types for every module of a process, so that wjit_merge_modules can join them.
   m.invoke = mod.import_func("env", "jit_invoke_k", FuncType{{I32, I32, I32, I32, I32}, {I32}});
   m.vm_leaf = mod.import_func("env", "jit_leaf", FuncType{{I32, I32, I32, I32}, {I32}});
   mod.import_memory("env", "memory", 1, 65536, true);
   mod.import_table("env", "table");
+  m.calls = w->calls;
+  m.fn_type = mod.type(FuncType{{I32, I32, I32, I32, I32}, {I64}});
   m.leaf = mod.type(FuncType{{I32, I32, I32, I32, I32, I32}, {I32}});
   m.math1 = mod.type(FuncType{{F64}, {F64}});
   m.math2 = mod.type(FuncType{{F64, F64}, {F64}});
@@ -168,11 +171,11 @@ extern "C" uint8_t* wjit_merge_modules(const uint8_t* const* modules, const int*
   const uint8_t* p = first.import.p;
   const uint8_t* end = p + first.import.n;
   uint32_t imports, defined = 0;
+  bool table = false;
   if (!read_u32(p, end, imports)) return nullptr;
   Bytes import;
   import.u32(imports);
   import.b.insert(import.b.end(), p, end);
-  bool table = false;
   for (uint32_t i = 0, n; i < imports; i++) {
     for (int k = 0; k < 2; k++) { if (!read_u32(p, end, n) || n > (size_t) (end - p)) return nullptr; p += n; }
     if (p >= end) return nullptr;

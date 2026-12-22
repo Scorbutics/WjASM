@@ -4,7 +4,9 @@
 // A method's count is a word of its own Method (jit_counter, aot_zero.hpp): its entries and back-edges while it
 // is interpreted. Racy: a count lost costs nothing, and a method compiled twice wastes one compilation. At
 // jit_threshold it is compiled, and its next calls are compiled code. The activation that reached it moves
-// there at once: at the method's start, or at the start of the loop it is in (JitEntry's osr_bci). The frame
+// there at once: at the method's start, or at the start of the loop it is in (JitEntry's osr_bci). With direct
+// calls the method's code builds a frame of its own, so a loop gets code apart from it, always from the list
+// osr_next, and an activation at the method's start stays interpreted until its loops ask. The frame
 // stays the interpreter's own. One that is still in another loop, because the method was compiled meanwhile,
 // counts again from 0, and gets code of its own for that loop at the threshold (JitEntry's osr_next).
 static const int jit_never = INT_MIN / 2;   // the count of a method that is left interpreted
@@ -39,10 +41,12 @@ static inline JitEntry* jit_installed(Method* m) {
   return ((ZeroEntry*) e)->entry_point() == (address) jit_entry ? (JitEntry*) e : nullptr;
 }
 
-// The code that may be entered at bci, or null. Any code may at 0: that is its normal entry.
+// The code that may be entered at bci on the interpreter's frame, or null. Without direct calls any code may at 0:
+// that is its normal entry.
 static JitEntry* jit_enterable(Method* m, int bci) {
   JitEntry* e = jit_installed(m);
-  if (bci == 0) return e;
+  if (jit_direct) { if (e != nullptr) e = AtomicAccess::load_acquire(&e->osr_next); }
+  else if (bci == 0) return e;
   while (e != nullptr && e->osr_bci != bci) e = AtomicAccess::load_acquire(&e->osr_next);
   return e;
 }
@@ -60,26 +64,24 @@ NOINLINE bool jit_hot(Method* m, address pc) {
   if (jit_osr_on && pc != nullptr && jit_enterable(m, bci) != nullptr) return true;
   if (n < jit_threshold || AtomicAccess::cmpxchg(count, n, jit_never) != n) return false;
   JitEntry* now = jit_installed(m);
-  if (now != nullptr) {  // compiled, and this activation still in the interpreter
-    if (!jit_osr_on) return false;
-    if (pc != nullptr) {
-      int loops = 1;
-      JitEntry* last = now;
-      for (JitEntry* next; (next = AtomicAccess::load_acquire(&last->osr_next)) != nullptr; last = next) loops++;
-      JitEntry* e = loops < jit_max_loops ? (JitEntry*) jit_compile(m, bci) : nullptr;
-      if (e == nullptr) return false;
-      while (AtomicAccess::cmpxchg(&last->osr_next, (JitEntry*) nullptr, e) != nullptr) last = last->osr_next;
-    }
-    *count = 0;
-    return true;
+  bool apart = now != nullptr || jit_direct;  // the loop's code is not the method's
+  if (now == nullptr) {
+    now = (JitEntry*) jit_compile(m, jit_osr_on && !jit_direct ? bci : 0);
+    if (now == nullptr) return false;
+    address* from = (address*) ((address) m + in_bytes(Method::from_interpreted_offset()));
+    AtomicAccess::release_store(from, (address) now);
   }
-  address e = jit_compile(m, jit_osr_on ? bci : 0);
-  if (e == nullptr) return false;
-  address* from = (address*) ((address) m + in_bytes(Method::from_interpreted_offset()));
-  AtomicAccess::release_store(from, e);
   if (!jit_osr_on) return false;
+  if (pc != nullptr && apart) {  // this activation is still in the interpreter
+    int loops = 1;
+    JitEntry* last = now;
+    for (JitEntry* next; (next = AtomicAccess::load_acquire(&last->osr_next)) != nullptr; last = next) loops++;
+    JitEntry* e = loops < jit_max_loops ? (JitEntry*) jit_compile(m, bci, jit_direct) : nullptr;
+    if (e == nullptr) return false;
+    while (AtomicAccess::cmpxchg(&last->osr_next, (JitEntry*) nullptr, e) != nullptr) last = last->osr_next;
+  }
   *count = 0;
-  return true;
+  return pc != nullptr || !jit_direct;
 }
 
 // main_loop, asked by the interpreter (do_osr): the activation goes on in compiled code from its bcp. Afterwards

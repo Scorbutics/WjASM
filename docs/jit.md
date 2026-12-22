@@ -4,8 +4,7 @@ Status (2026-12-21): the default tier. motu's lagoons run on it with AOT off (pu
 `snap-gl22` adds the fix for pointers above 2 GB, below). Against CheerpJ, frames take 35–55% less time
 and a first visit's first frame comes 1.9 to 8.6 times sooner
 (README, "Where it stands"). The sections below are dated: the later ones change what the earlier say.
-- **Coverage**: every bytecode but `jsr`/`ret`; every method but native, abstract and synchronized
-  ones. References live in the interpreter frame (bytecode_jit.hpp), so a GC needs no spill code.
+- **Coverage**: every bytecode but `jsr`/`ret`; every method but native and abstract ones. References live in the interpreter frame (bytecode_jit.hpp), so a GC needs no spill code.
   What touches the VM goes through `jit_op`; arrays, arithmetic, floats and branches are inline.
 - **Checks**: `jit/test/check.sh <jars>` translates every method of Compose runtime, Compose UI and
   the Kotlin stdlib (29,103), and V8 compiles them all. `jit/test/jvm.sh`: JitProbe (593 answers) and
@@ -33,10 +32,18 @@ and a first visit's first frame comes 1.9 to 8.6 times sooner
   method's table). After a restore, only the threads that parked inside compiled code instantiate
   the modules before they rewind; the others do so when they next enter compiled code.
 
-## Next (not started)
+## Known not to work
 
-- **Calls from compiled code without a helper**: a resolved call goes to `jit_invoke_k` (below), which
-  builds the callee's frame; emitting that in the caller's own code would save the helper.
+- **A deep recursion that is still interpreted** can end the process with `RangeError: Maximum call stack size
+  exceeded` where Java has a StackOverflowError. The VM checks its Zero stack and its C++ stack in memory; neither tells
+  how much of the wasm engine's own stack is used, and the interpreter uses a lot of it per Java call. It is so without
+  the JIT too: `jit/test/known/ColdOverflow.java` (recursion through a method handle) ended so in each of 3 runs, with
+  `-Djit=false` and with a threshold of 4,000, in Node with its 4 MB of stack for a Worker. Where it happens
+  changes from one run to the next.
+- Once compiled, the 23 kinds of recursion of `jit/test/JitProbeOverflow.java` all give their StackOverflowError with
+  4 MB, on the main thread and on a new one, at thresholds of 20 and 4,000. At 20 they do with 3 MB, and not with 2; the build
+  before calls between compiled methods did not with 3. With 1 MB both builds ended at the first overflow. **No browser was tested**: one whose
+  Workers have about 1 MB can be expected to fail on any stack overflow.
 
 ## Fields inline (2026-12-20)
 
@@ -60,6 +67,56 @@ What the cold start is, measured on the laptop (Chromium, android-hello's lagoon
   per method): 0.3-0.8 s of CPU per thread on the laptop. All modules have the same imports and one
   function, and their code is position-independent: they can be merged into one module per thread
   (tried in Node: 2,000 modules, 84 ms one by one, 6 ms merged).
+
+## Calls between compiled methods (2026-12-22)
+
+Compiled code calls compiled code itself, through the thread's function table (`bytecode_jit.hpp`, CALLS;
+`translate_calls.inc`; `jit_direct.inline.hpp`). A callee that is not compiled is called the same way, through a function
+of the VM's (`jit_stub`), so a caller never has to be compiled again when its callee is.
+
+- **The frame**: the callee makes it, on the arguments its caller left on its stack. It is an ordinary interpreter frame and two words;
+  what a snapshot needs lies over fields that are the interpreter's only. How a call ended (an exception, no room, no
+  receiver) is in the word after the Asyncify state, so a caller loads both at once.
+- **Interface calls**: a table of 4,096 (class, call) to method, emptied when classes are unloaded, in place of the
+  search through the class's interfaces.
+- **`invokedynamic`, `invokehandle`, `invokeBasic`, `linkTo*`**: to their adapter or target directly.
+- **Synchronized methods** are compiled; their lock is taken once the frame is there, and let go on every way out. A method that
+  returns with a monitor of a `monitorenter` still locked throws IllegalMonitorStateException.
+- **One base**: locals, monitors, expression stack and header are of one piece, so compiled code reaches all of its frame from
+  the lowest address and a constant. With an address for each part, these stayed live across the method's loops: an empty loop took twice
+  the time, and java.base 7 MB more.
+- **No bcp and no stack pointer** in a new frame: each call and each helper sets them before anything looks at the frame.
+
+| java.base, 61,977 methods | wasm |
+|---|---|
+| before | 111.8 MB |
+| calls direct, an address for each part of the frame | 142.3 MB |
+| calls direct, one base | 135.0 MB |
+| the same, the frame built by a function of the VM's | 125.8 MB |
+
+The last was tried and left out (commit d05db85 has both): on programs, once warm, code that builds its frame itself took 13% (collections) to 43% (regex) less
+time. Finding a virtual or interface method through a function of the VM's saved 1.9 MB, and was left out too.
+
+Against main's build (`bench/run.js --vs`, five rounds, every answer HotSpot's), geometric means:
+
+| | once warm | first run |
+|---|---|---|
+| 16 programs | 34% less time (n-queens 63%, garbage 51%, regex and streams 48%; threads and gzip the same) | 5% less, within the noise of each |
+| 43 operations (the machine's speed was not steady: three tries) | 28 to 30% less (calls 45 to 76%) | -5 to +7%: noise |
+| 16 programs, `-Djit.direct=false` (not steady: three tries) | 3 to 6% **more** (garbage 9 to 16%) | 0 to 4% more |
+
+So the switch gives the old way of calling and its answers, not quite its speed; the cause was not looked for. An empty loop is
+slower with the calls on: 2.9 ns a round against 2.4 (medians of eight processes).
+
+A compiled method's frame is two words longer, and has room for each `monitorenter` of its method: a method that calls itself goes
+7,814 deep where it went 8,596 (with many locals 3,183, was 3,305). HotSpot's C1 gets to 23,610 and 4,216 with its default stack.
+
+Switches: `-Djit.direct=false` (all of it), `-Djit.interfaces=false`, `-Djit.handles=false`, `-Djit.sync=false`.
+Tests: JitProbeCalls, JitProbeFirst (the interface table answers), JitProbeUnresolved (a collection and a stack trace under a
+call not resolved yet), JitProbeOverflow, and JitSnapCalls in jit/test/snap.sh.
+
+Tried and left out: two thirds of a thread's stack for the Zero stack, not half. Interpreted recursion then ended the process
+(above).
 
 ## Why
 
@@ -460,10 +517,11 @@ left out before any timing in the engine: C1 has none.
 **On-stack replacement** (`-Djit.osr=false`: off). At a back-edge the interpreter's count finds a method hot. It is
 compiled with a second entry at that loop, and the activation goes on there, in the interpreter's own frame:
 references are in it already, the prologue loads the live primitive locals and stack. `jit_async.state` = 3 asks for
-that entry, so a normal call pays nothing. A method whose code has no entry for the loop it is in gets another one
+that entry. With direct calls (above) a method builds its own frame, so the loop's code is a module apart, on the interpreter's
+frame, whose own calls go through the VM; the method's next call is its normal code. A method whose code has no entry for the loop it is in gets another one
 when that loop reaches the threshold (8 at most). Handlers, held monitors, bail-outs and snapshots
 work as in any compiled frame; when the code is done, the interpreter leaves the method, and its monitors, as it
-always does. A synchronized method is still not compiled at all.
+always does (a synchronized method's lock too).
 
 **Counting.** The count is a word of the Method (the entry for compiled callers, which Zero has no use for),
 where it was a hash lookup at each interpreted entry and back-edge. The policy is the same: 4,000.

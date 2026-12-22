@@ -47,7 +47,7 @@ class Module {
   void import_memory(const std::string& mod, const std::string& name, uint32_t min_pages, uint32_t max_pages, bool shared) {
     memory_ = {mod, name, min_pages, max_pages, shared, true};
   }
-  // The program's function table, for call_indirect.
+  // The program's function table, the thread's own, for calls between compiled methods.
   void import_table(const std::string& mod, const std::string& name) { table_ = {mod, name, 0, 0, false, true}; }
   uint32_t import_func(const std::string& mod, const std::string& name, const FuncType& t) {
     imports_.push_back({mod, name, type(t)});
@@ -146,7 +146,7 @@ constexpr uint8_t unreachable = 0x00, block = 0x02, loop = 0x03, if_ = 0x04, els
   i32_load16_s = 0x2e, i32_load16_u = 0x2f, i32_store = 0x36, i64_store = 0x37, f32_store = 0x38, f64_store = 0x39,
   i32_store8 = 0x3a, i32_store16 = 0x3b,
   i32_const = 0x41, i64_const = 0x42, f32_const = 0x43, f64_const = 0x44,
-  i32_eqz = 0x45, i32_eq = 0x46, i32_ne = 0x47, i32_lt_s = 0x48, i32_lt_u = 0x49, i32_gt_s = 0x4a, i32_gt_u = 0x4b, i32_le_s = 0x4c, i32_ge_s = 0x4e,
+  i32_eqz = 0x45, i32_eq = 0x46, i32_ne = 0x47, i32_lt_s = 0x48, i32_lt_u = 0x49, i32_gt_s = 0x4a, i32_gt_u = 0x4b, i32_le_s = 0x4c, i32_le_u = 0x4d, i32_ge_s = 0x4e,
   i32_ge_u = 0x4f,
   i64_eqz = 0x50, i64_eq = 0x51, i64_ne = 0x52, i64_lt_s = 0x53, i64_gt_s = 0x55, i64_ge_s = 0x59,
   f32_eq = 0x5b, f32_ne = 0x5c, f32_lt = 0x5d, f32_gt = 0x5e, f32_le = 0x5f, f32_ge = 0x60,

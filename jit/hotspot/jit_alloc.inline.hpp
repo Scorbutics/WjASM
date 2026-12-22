@@ -169,6 +169,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE uint32_t jit_leaf(AotFrame* f, uint32_t what, ui
       slot->set_obj(o);
       return 1;
     }
+    case WJIT_LEAF_LOCK_METHOD: return jit_lock_fast(f->thread, (f->istate->monitor_base() - 1)->obj()) ? 1 : 0;
+    case WJIT_LEAF_UNLOCK_METHOD: {
+      BasicObjectLock* own = f->istate->monitor_base() - 1;
+      for (BasicObjectLock* slot = (BasicObjectLock*) f->istate->stack_base(); slot != own; slot++) if (slot->obj() != nullptr) return 0;
+      if (own->obj() == nullptr || !jit_unlock_fast(f->thread, own->obj())) return 0;
+      own->set_obj(nullptr);
+      return 1;
+    }
     default: {
       oop o = cast_to_oop((void*) (uintptr_t) a);
       BasicObjectLock* slot = o == nullptr ? nullptr : jit_held_slot(*f, o);

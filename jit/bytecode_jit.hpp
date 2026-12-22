@@ -49,6 +49,19 @@
 // everything the code needs is in it. The function, compiled with that loop's bci (osr_bci), is called with
 // `async` 3 (a value Asyncify never has): it sets it to 0, loads the primitive locals and stack entries live
 // there and begins at that bci. The normal entry pays nothing for it: the prologue looks at `async` anyway.
+//
+// CALLS. With `calls.on`, compiled code calls compiled code directly, through the thread's function table, and
+// the function builds its own frame, so its parameters are others: (thread, locals, polling_word, method, async).
+// The caller leaves the arguments on its stack, which are the callee's first locals. Below the locals the
+// function lays out an ordinary interpreter frame, two words larger; the JitFrame lies over it (jit_zero.cpp). Its caller
+// takes the frame down, by setting its own as the thread's top one. A callee that is not compiled, or not in this
+// thread's table yet, is called the same way, through a function of the VM's with those parameters (fn_stub).
+// What is out of the ordinary, the caller sees in the word after the Asyncify state, `how` (WJIT_THREW: an
+// exception is pending; WJIT_FULL, WJIT_NULL: no room for the callee's frame, or no receiver, nothing was done and
+// the caller throws), so one load tells both. What each method and each call of a virtual or interface method would repeat
+// is out of line. A callee that the interpreter finished answers as if it had itself. When a thread parks, each function
+// writes its state and returns, whoever called it; when it is rewound, each calls again the one it had called
+// (its index is in the JitFrame, its locals are where the arguments were).
 #pragma once
 #include "jit_module.h"
 #include "wasm_writer.hpp"
@@ -80,7 +93,8 @@ struct Layout {
 
 struct Handler { int start, end, handler; };
 
-// A call that may unwind: which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail, 6 invoke), the bci the interpreter
+// A call that may unwind: which helper (1 op, 2 poll, 3 throw, 4 handler, 5 bail, 6 invoke, 7 a direct call, 8 a synchronized
+// method's lock, 9 its unlock, 10 that after a throw), the bci the interpreter
 // resumes at (-1: the exception's, in the frame), and its top of stack, in words below stack_base.
 struct Site { int kind, bci, tos_words; };
 
@@ -120,6 +134,8 @@ struct MethodIn {
   // The types of the functions called through the table: 6 ints to an int (the leaves), and those of one, two and
   // three doubles. As few as will do: every module has them, used or not (wjit_merge_modules).
   uint32_t leaf = 0, math1 = 0, math2 = 0, math3 = 0;
+  WjitCalls calls = {};
+  uint32_t fn_type = 0;  // with calls.on: a compiled function's type
   uint32_t site_kind = 0;  // (frame) -> i32: the kind of the site that unwound (from the method's table)
 };
 

@@ -64,7 +64,7 @@ static NOINLINE bool jit_call_other(AotFrame& f, Method* callee, intptr_t* new_t
 // aot_invoke, but a callee the JIT compiled is run from here: no way through the interpreter's
 // invoke_method and an indirect call of its entry.
 static inline bool jit_call(AotFrame& f, Method* callee, int bci, intptr_t* new_tos) {
-  f.istate->set_bcp(((JitFrame&) f).code + bci);
+  f.istate->set_bcp((jit_built_frame(&f) ? f.method->code_base() : ((JitFrame&) f).code) + bci);  // no `code` in a frame compiled code built
   address entry = callee->from_interpreted_entry();
   if (((ZeroEntry*) entry)->entry_point() != (address) jit_entry) return jit_call_other(f, callee, new_tos);
   f.istate->set_stack(new_tos);
