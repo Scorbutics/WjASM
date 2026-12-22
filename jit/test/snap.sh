@@ -16,7 +16,7 @@ answers() { grep -E '^(state sum|class stamp|waiter saw|string hash|lock:)' "$1"
 fail=0
 for c in SnapProbe SnapLocks; do
   node "$S/snap/jvm-node.js" run "$SITE" "$B" -cp /work/host "$c" > "$B/$c.plain.txt" 2>&1
-  node "$S/snap/jvm-node.js" snapshot "$SITE" "$B" "$B/jit.snap" -Djit=true "${FLAGS[@]}" -cp /work/host "$c" snap > "$B/$c.taken.txt" 2>&1
+  node "$S/snap/jvm-node.js" snapshot "$SITE" "$B" "$B/jit.snap" -Djit=true -XX:+UseSerialGC "${FLAGS[@]}" -cp /work/host "$c" snap > "$B/$c.taken.txt" 2>&1
   echo "snapshot: $(ls -la "$B/jit.snap" 2>/dev/null | awk '{print $5}') bytes"
   # The second restore as on a machine with a weaker memory order than the one that took the snapshot: whatever the
   # snapshot holds, fences from the start, and every thread asks before it resumes (jit_order.inline.hpp).
