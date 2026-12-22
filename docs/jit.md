@@ -365,7 +365,7 @@ gives the same program. Exit 0: the same; 1: different; 2: could not run.
 It uses `-XX:+UseSerialGC`, as `bench/` and the page do. JDK 27 picks G1 by default, and with G1 the JIT puts
 no reference store in place: `jvm.sh` and `snap.sh` had never run that code; they use Serial now too.
 
-Known differences, reported only with `FUZZ_STRICT=1`:
+Known differences, reported only with `FUZZ_STRICT=1` (a small program for each in `jit/test/known/`):
 - Zero's interpreter says "/ by long zero" where HotSpot says "/ by zero", and gives no message to an
   `ArrayStoreException` from `aastore`.
 - A loop without a call, interpreted, never polls (`DO_BACKEDGE_CHECKS` in bytecodeInterpreter.cpp): a
