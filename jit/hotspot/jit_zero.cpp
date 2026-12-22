@@ -595,7 +595,7 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
         out->kind = WJIT_CLASS;
         out->b = k->super_check_offset();
         out->c = k->can_be_primary_super() ? 1 : 0;
-        if (out->c == 0 && jit_stores) out->m = (uint32_t) k->hash_slot() + 1;
+        if (out->c == 0 && jit_stores) out->m = 1;
         return 1;
       }
       InstanceKlass* ik = InstanceKlass::cast(k);

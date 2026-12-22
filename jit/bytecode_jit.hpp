@@ -68,8 +68,8 @@ struct Layout {
   int card_shift = 0, element_klass = 0, secondary_cache = 0, klass_flags = 0, klass_mirror = 0;
   uint32_t finalizer_bit = 0, mark = 0;
   int tlab_top = -1, tlab_end = -1;
-  int super_check_offset = 0, secondary_supers = 0, secondary_bitmap = 0, lock_stack_top = 0;
-  uint32_t lock_stack_end = 0, weak_memory = 0;
+  int super_check_offset = 0, locks = 0;
+  uint32_t weak_memory = 0;
 };
 
 struct Handler { int start, end, handler; };
@@ -96,7 +96,6 @@ struct MethodIn {
   // a method that may be compiled in place of a call to it (WjitInline's m); null: not that one
   std::function<std::shared_ptr<MethodIn>(uint32_t m)> callee;
   std::vector<Handler> handlers;
-  int locks_at_entry = 0;
   Layout layout;
   uint32_t poll_bit = 1;
   // Imports (their function indices in the module).
@@ -108,6 +107,7 @@ struct MethodIn {
   uint32_t fmod = 0;     // (f64, f64) -> f64
   uint32_t resume = 0;   // (frame, the helper's result) -> (): the interpreter finishes the method (rewound)
   uint32_t invoke = 0;   // (frame, bci, WjitInline's a, the receiver (1: a static method), tos) -> i32: as op
+  uint32_t leaf = 0;     // (frame, WJIT_LEAF_..., a, b) -> i32: jit_module.h; it neither parks nor throws
   uint32_t site_kind = 0;  // (frame) -> i32: the kind of the site that unwound (from the method's table)
 };
 

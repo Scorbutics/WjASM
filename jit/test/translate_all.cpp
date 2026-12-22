@@ -86,7 +86,7 @@ static int resolved(void* c, int bci, WjitInline* out) {
       out->kind = WJIT_NEW_ARRAY; out->c = p[0] == 188 ? log2[p[1] - 4] : 2; out->b = out->c == 3 ? 16 : 12;
       return 1;
     }
-    case 192: case 193: out->kind = WJIT_CLASS; out->m = !out->c && (bci & 2) && !off("stores") ? (uint32_t) (bci & 31) + 1 : 0; return 1;
+    case 192: case 193: out->kind = WJIT_CLASS; out->m = !out->c && (bci & 2) && !off("stores") ? 1 : 0; return 1;
     case 182: case 183: case 184: {
       std::string d = cp.descriptor_of(ref());
       char r = d[d.find(')') + 1];
@@ -199,8 +199,7 @@ int main(int argc, char** argv) {
             m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208;
 // Without one of them, for its size and the code it replaces: CHECK_OFF=stores,arrays,locks,order.
             if (!off("stores")) m.super_check_offset = 16;
-            m.secondary_supers = 28; m.secondary_bitmap = 84;
-            if (!off("locks")) { m.lock_stack_top = 300; m.lock_stack_end = 340; }
+            m.locks = !off("locks");
             if (!off("order")) m.weak_memory = 0x3000;
             int mlen = 0, monitors = 0, nsites = 0;
             int* sites = nullptr;

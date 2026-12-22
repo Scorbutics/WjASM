@@ -39,7 +39,8 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
     in->callee = m.callee;
     in->layout = m.layout;
     in->poll_bit = m.poll_bit;
-    in->fmod = m.fmod;  // the only import its code may call
+    in->fmod = m.fmod;  // the only imports its code may call
+    in->leaf = m.leaf;
     return in;
   };
   for (int i = 0; i < w->handler_count; i++) m.handlers.push_back({w->handlers[3 * i], w->handlers[3 * i + 1], w->handlers[3 * i + 2]});
@@ -47,9 +48,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
               w->klass, w->bool_array_klass, w->resume_kind, w->resume_bci, w->resume_tos,
               w->card_base, w->card_shift, w->element_klass, w->secondary_cache, w->klass_flags, w->klass_mirror,
               w->finalizer_bit, w->mark, w->thread_tlab_top, w->thread_tlab_end,
-              w->super_check_offset, w->secondary_supers, w->secondary_bitmap, w->lock_stack_top, w->lock_stack_end,
-              w->weak_memory};
-  m.locks_at_entry = w->locks_at_entry;
+              w->super_check_offset, w->locks, w->weak_memory};
   m.poll_bit = w->poll_bit;
   m.poll = mod.import_func("env", "jit_poll", FuncType{{I32, I32, I32}, {I32}});
   m.op = mod.import_func("env", "jit_op", FuncType{{I32, I32, I32, I32}, {I32}});
@@ -60,6 +59,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   m.resume = mod.import_func("env", "jit_resume", FuncType{{I32, I32}, {}});
   m.site_kind = mod.import_func("env", "jit_site_kind", FuncType{{I32}, {I32}});
   m.invoke = mod.import_func("env", "jit_invoke_k", FuncType{{I32, I32, I32, I32, I32}, {I32}});
+  m.leaf = mod.import_func("env", "jit_leaf", FuncType{{I32, I32, I32, I32}, {I32}});
   mod.import_memory("env", "memory", 1, 65536, true);
   Translated t = translate(m);
   if (!t.ok) {

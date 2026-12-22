@@ -72,7 +72,6 @@ struct Insn {
 
 struct St {
   std::vector<char> stack, locals;
-  int locks = 0;  // monitors held, as far as the code is structured: the first way in decides (a guess: monitor)
 };
 
 int32_t s16(const uint8_t* p) { return (int16_t) ((p[0] << 8) | p[1]); }
@@ -150,7 +149,7 @@ class Translator {
   FuncType type_;
   std::map<int, St> pre_;     // bci -> the state before it
   std::vector<ValType> locals_;
-  std::map<std::pair<int, char>, uint32_t> local_of_, stack_of_, tmp_of_, scratch_of_;
+  std::map<std::pair<int, char>, uint32_t> local_of_, stack_of_, tmp_of_;
   uint32_t pc_ = 0, exc_bci_ = 0, r_ = 0, ta_ = 0, ti_ = 0, tw_ = 0, tk_ = 0;
   int monitors_ = 0;
   Bytes body_;
@@ -286,8 +285,6 @@ class Translator {
       return true;
     };
     uint8_t op = i.op;
-    if (op == MONITORENTER) st.locks++;
-    if (op == MONITOREXIT && st.locks > 0) st.locks--;
     if (const char* e = effect_of(op)) {
       const char* gt = strchr(e, '>');
       for (const char* p = gt - 1; p >= e; p--) if (!pop(*p)) return false;
@@ -349,7 +346,6 @@ class Translator {
   bool infer(std::string& why) {
     St start;
     start.locals.assign(m_.max_locals, 'T');
-    start.locks = m_.locks_at_entry;
     int n = 0;
     for (char k : args_) {
       if (n + size_of(k) > m_.max_locals) { why = "arguments beyond max_locals"; return false; }
@@ -364,7 +360,7 @@ class Translator {
       St s = pre_.at(bci);
       const Insn& i = insns_[at_.at(bci)];
       for (const Handler& h : m_.handlers)
-        if (bci >= h.start && bci < h.end && !merge(h.handler, St{{'A'}, s.locals, s.locks}, why)) return false;
+        if (bci >= h.start && bci < h.end && !merge(h.handler, St{{'A'}, s.locals}, why)) return false;
       if (!effect(i, s, why)) return false;
       for (int t : targets(i)) if (!merge(t, s, why)) return false;
       if (!ends_flow(i.op)) {
@@ -406,7 +402,6 @@ class Translator {
   }
   uint32_t local(int n, char k) { return pure_ ? pooled(0, n, k) : keyed(local_of_, n, k); }
   uint32_t slot(int idx, char k) { return pure_ ? pooled(1, idx, k) : keyed(stack_of_, idx, k); }
-  uint32_t scratch(int j) { return pure_ ? pooled(4, j, 'I') : keyed(scratch_of_, j, 'I'); }  // beyond ta_, ti_, tw_, tk_
   uint32_t tmp(int j, char k) { return pure_ ? pooled(2, j, k) : keyed(tmp_of_, j, k); }
 
   void u8(uint8_t b) { body_.u8(b); }
@@ -649,7 +644,7 @@ class Translator {
           klass_of(ta_); set(tk_);
           class_check(r); u8(op::i32_eqz);
           open_if();
-          if (r.m != 0) { secondary_check(r); i32c(1); u8(op::i32_ne); open_if(); helper(i, pre, p, 1); close(); }
+          if (r.m != 0) { secondary_check(r); u8(op::i32_eqz); open_if(); helper(i, pre, p, 1); close(); }
           else helper(i, pre, p, 1);
           close();
           close();
@@ -665,9 +660,8 @@ class Translator {
         else {
           open_if(); i32c(1); write(p, d - 1);
           otherwise();
-          if (r.m != 0) { secondary_check(r); set(tk_); get(tk_); i32c(2); u8(op::i32_lt_u); open_if(); get(tk_); write(p, d - 1); otherwise(); }
-          helper(i, pre, p, 1);
-          if (r.m != 0) close();
+          if (r.m != 0) { secondary_check(r); write(p, d - 1); }
+          else helper(i, pre, p, 1);
           close();
         }
         close();
@@ -740,7 +734,6 @@ class Translator {
     blocks_ = exc_block_ + 1;
     pc_ = new_local(I32); exc_bci_ = new_local(I32); r_ = new_local(I32);
     ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32); tk_ = new_local(I32);
-    for (const Insn& i : insns_) if (i.op == MONITORENTER && pre_.count(i.bci)) monitors_++;
     rewind_prologue();
     // The primitive arguments into wasm locals; references stay in the frame.
     int n = 0;
@@ -984,7 +977,8 @@ class Translator {
         u8(op::select); u8(op::i32_and);
         mem(op::i32_store8, 0, m_.layout.base_b);
         return true;
-      case MONITORENTER: case MONITOREXIT: monitor(i, pre, p); return true;
+      case MONITORENTER: monitors_++; monitor(i, pre, p); return true;
+      case MONITOREXIT: monitor(i, pre, p); return true;
       case ATHROW: helper(i, pre, p, 1); exc(i.bci); return true;
       case AASTORE: if (!in_place(i, pre, p)) helper(i, pre, p, 3); return true;
       case NEW: if (!in_place(i, pre, p)) helper(i, pre, p, 0); return true;
