@@ -28,6 +28,9 @@ probe() {
 for c in JitProbe JitProbeObjects JitProbeHot; do
   java -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
+for c in JitProbeHandleNull JitProbeHandleGc; do
+  java -cp "$B" "$c" > "$B/$c.host.txt" 2> /dev/null
+done
 names=(); pids=()
 start() {
   while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n; done
@@ -40,6 +43,9 @@ for how in jit.inline=true jit.callees=false jit.inline=false; do
 done
 # The default collector is G1, with which a reference's store always goes through the VM; bench/ and the page use Serial.
 start JitProbeHot "JitProbeHot.g1" "JitProbeHot (G1)" -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeHot
+# Method handles on a null receiver: the exception from every kind, and a collection that meets it.
+start JitProbeHandleNull JitProbeHandleNull JitProbeHandleNull -Djit.threshold=20
+start JitProbeHandleGc JitProbeHandleGc JitProbeHandleGc -XX:+UseSerialGC -Xmn2m
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
 exit $fail
