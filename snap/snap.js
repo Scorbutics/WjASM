@@ -41,6 +41,17 @@ addToLibrary({
     return ok;
   },
 
+  // A function by its C name, of the program or of a library this thread has loaded, or null. Emscripten
+  // puts the program's exports on Module and never a library's: a page that calls into native code asks
+  // here, and does not depend on which module that code was linked into.
+  $snapSymbol__deps: ['$LDSO'],
+  $snapSymbol: (name) => {
+    for (var e of [wasmExports, ...Object.values(LDSO.loadedLibsByName).map((dso) => dso.exports)]) {
+      if (e && typeof e[name] == 'function') return e[name];
+    }
+    return null;
+  },
+
   // Before a restored instance starts (snap-web.js, in instantiateWasm): the libraries its program had
   // loaded, compiled from the bytes Emscripten keeps in memory for its threads (struct dso: file_data at
   // 28, its size at 32, the name at 36), into sharedModules, where every load looks first: the main

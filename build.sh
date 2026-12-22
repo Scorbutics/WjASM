@@ -50,7 +50,7 @@ if [[ " ${JVM_PORT_LDFLAGS:-} " == *" -sMAIN_MODULE"* ]]; then
   DLFCN_MODE=dylink
   export WJASM_PYTHON="$EMSDK_PYTHON" EMSDK_PYTHON="$S/snap/dlfcn-python.sh"
   # Its modules compiled before a restored page starts (snap.js snapPrecompileDsos).
-  export JVM_PORT_LDFLAGS="${JVM_PORT_LDFLAGS/snapRestoreRuntime,/snapRestoreRuntime,snapPrecompileDsos,snapDlsyncAsync,}"
+  export JVM_PORT_LDFLAGS="${JVM_PORT_LDFLAGS/snapRestoreRuntime,/snapRestoreRuntime,snapPrecompileDsos,snapDlsyncAsync,snapSymbol,}"
 fi
 DLFCN="$BUILDDIR/support/static-native/launcher/emscripten/static_dlfcn"
 if [[ "$(cat "$DLFCN.mode" 2>/dev/null || echo static)" != "$DLFCN_MODE" ]]; then rm -f "$DLFCN.c" "$DLFCN.o"; fi

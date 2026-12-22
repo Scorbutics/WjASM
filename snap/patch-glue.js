@@ -53,6 +53,13 @@ const patches = [
     to: 'jitInstance(ptr,len);JitInstance.seen+=count;if(ENVIRONMENT_IS_PTHREAD&&typeof process=="object"&&process.env.SNAP_JIT_GROUPS)postMessage({cmd:CMD_CALL_HANDLER,handler:"snapJitGroup",args:[ptr>>>0,len]})}',
     optional: true,
   },
+  {
+    // snap.js's snapSymbol, a library's functions for the page. (A java.js linked since exports it itself.)
+    name: "snapSymbol (glue linked before)",
+    from: 'Module["snapDlsyncAsync"]=snapDlsyncAsync;',
+    to: 'Module["snapSymbol"]??=name=>{for(var e of [wasmExports,...Object.values(LDSO.loadedLibsByName).map(dso=>dso.exports)])if(e&&typeof e[name]=="function")return e[name];return null};Module["snapDlsyncAsync"]=(snapDlsyncAsync);',
+    optional: true,
+  },
 ];
 
 const file = process.argv[2];
