@@ -365,6 +365,9 @@ gives the same program. Exit 0: the same; 1: different; 2: could not run.
 It uses `-XX:+UseSerialGC`, as `bench/` and the page do. JDK 27 picks G1 by default, and with G1 the JIT puts
 no reference store in place: `jvm.sh` and `snap.sh` had never run that code; they use Serial now too.
 
+`jit/test/fuzz-merge.sh <site>` is the set for a merge: five runs, 60 programs, each mixing what different parts of
+the tier compile.
+
 Known differences, reported only with `FUZZ_STRICT=1` (a small program for each in `jit/test/known/`):
 - Zero's interpreter says "/ by long zero" where HotSpot says "/ by zero", and gives no message to an
   `ArrayStoreException` from `aastore`.
@@ -375,6 +378,6 @@ Known differences, reported only with `FUZZ_STRICT=1` (a small program for each 
 - A method handle called on a null receiver while another thread allocates crashes the VM in a collection, JIT or
   not: `linkToVirtual` pops an argument before it throws, and the collector counts from the top of the stack.
 - The same handles, to a final or private method: a null receiver is not noticed, the method runs with a null `this`
-  (`known/HandleNull.java`). `jit/handle-null` has the fix for both.
+  (`JitProbeHandleGc` and `JitProbeHandleNull`, with the fix for both, on `jit/handle-null`).
 - What a random program cannot see: a fault that only costs time. An interface call cache read at the wrong address
   answers every call rightly, by the lookup it should have saved; that needs a count (`JitProbeFirst`).

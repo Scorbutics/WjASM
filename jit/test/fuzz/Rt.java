@@ -223,7 +223,7 @@ public class Rt {
   /** Threads that never stop by themselves: a snapshot finds them anywhere in this. */
   static final class Runner extends Thread {
     static volatile boolean stop; final int k; long first, rounds; String bad = "steady"; final Object lk = new Object(); int count;
-    Runner(int k) { this.k = k; setDaemon(true); first = work(k); }
+    Runner(int k) { this.k = k; setDaemon(true); if (k > 0) first = work(k); }
     long work(int k) {
       long x = k; double d = 1; Object[] keep = new Object[8]; count = 0;
       for (int n = 0; n < 3000; n++) {
@@ -235,13 +235,23 @@ public class Rt {
       return x + count + (long) d;
     }
     static synchronized long deep(int n, Object[] keep) { return n == 0 ? keep.length : deep(n - 1, new Object[] {keep, n}) * 3 + n; }
-    public void run() { while (!stop) { rounds++; if (work(k) != first) bad = "changed in round " + rounds; } }
+    /** One loop, entered once, before the snapshot, and left after it: every local follows from the round. */
+    static String once() {
+      long i = 0, x = 3; int j = 1; double d = 1; float f = 0; boolean odd = false; int[] mine = {7}; String s = "s"; Object[] keep = new Object[4]; Object lk = new Object();
+      while (!stop) {
+        i++; x += 7; j = j * 31 + 1; j = (j - 1) * 0xbdef7bdf; d += .5; f = f == 1023 ? 0 : f + 1; odd = !odd; keep[(int) i & 3] = new long[] {i};
+        synchronized (lk) { for (int n = 0; n < 5; n++) mine[0] += n; mine = new int[] {mine[0] - 10}; if ((i & 15) == 0) deep(3, keep); }
+        if (x != 3 + 7 * i || j != 1 || d != 1 + .5 * i || f != (i & 1023) || odd != ((i & 1) == 1) || mine[0] != 7 || s.length() != 1 || ((long[]) keep[(int) i & 3])[0] != i) return "round " + i + ": " + x + " " + j + " " + d + " " + f + " " + odd + " " + mine[0] + " " + s;
+      }
+      return Thread.holdsLock(lk) ? "still locked" : "steady";
+    }
+    public void run() { if (k == 0) { bad = once(); return; } while (!stop) { rounds++; if (work(k) != first) bad = "changed in round " + rounds; } }
   }
 
   static final Object GATE = new Object();
   static void snap(Prog[] ps, boolean take) throws Exception {
     Worker[] all = new Worker[ps.length * THREADS]; Parking[] ks = new Parking[ps.length];
-    Runner[] run = {new Runner(1), new Runner(2)}; for (Runner r : run) r.start();
+    Runner[] run = {new Runner(1), new Runner(2), new Runner(0)}; for (Runner r : run) r.start();
     synchronized (GATE) {
       for (int i = 0; i < all.length; i++) {
         int p = i / THREADS;
