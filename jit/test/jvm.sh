@@ -3,37 +3,41 @@
 # site with every JitProbe* method compiled (-Djit=true -Djit.eager=true -Djit.only=JitProbe); the answers must be the same.
 #   jit/test/jvm.sh [site]        (default out/snap-jit)
 # JIT_PROPS: more JVM options, e.g. "-Daot.off=true -Djit.only=" (no AOT code; the JDK's methods compiled too).
+# The runs are independent and go JOBS at a time (default: the processors, 4 at most).
 set -uo pipefail
 S="$(cd "$(dirname "$0")/../.." && pwd)"
 SITE="${1:-$S/out/snap-jit}"
 B="$S/build/jit-test"
 JDK="${JDK:-$S/deps/jdk-27.0.1.1+4}"; export PATH="$JDK/bin:$PATH"
+export LC_ALL=C.UTF-8  # the answers hold more than ASCII, which the host JVM prints as its locale says
+N=$(nproc); JOBS="${JOBS:-$((N < 4 ? N : 4))}"
 mkdir -p "$B"
 javac -d "$B" "$S"/jit/test/JitProbe*.java || exit 2
-fail=0
-for c in JitProbe JitProbeObjects; do
+# probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
+probe() {
+  local c="$1" n="$2" label="$3"; shift 3
+  node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true "$@" \
+    ${JIT_LOG:+-Djit.log=true} ${JIT_PROPS:-} -cp /work/host "$c" > "$B/$n.jit.txt" 2> "$B/$n.jit.err"
+  if [[ -s "$B/$c.host.txt" ]] && diff -a "$B/$c.host.txt" "$B/$n.jit.txt" > "$B/$n.diff"; then
+    echo "$label: $(wc -l < "$B/$c.host.txt") answers, all the host JVM's"
+  else
+    echo "$label: $(grep -ac '^<' "$B/$n.diff") answers differ (build/jit-test/$n.diff); stderr:"
+    head -20 "$B/$n.jit.err"; return 1
+  fi
+}
+for c in JitProbe JitProbeObjects JitProbeHot; do
   java -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
-  node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true -Djit.eager=true -Djit.only=JitProbe \
-    ${JIT_LOG:+-Djit.log=true} ${JIT_PROPS:-} -cp /work/host "$c" > "$B/$c.jit.txt" 2> "$B/$c.jit.err"
-  if diff "$B/$c.host.txt" "$B/$c.jit.txt" > "$B/$c.diff"; then
-    echo "$c: $(wc -l < "$B/$c.host.txt") answers, all the host JVM's"
-  else
-    fail=1
-    echo "$c: $(grep -c '^<' "$B/$c.diff") answers differ (build/jit-test/$c.diff); stderr:"
-    head -20 "$B/$c.jit.err"
-  fi
 done
+names=(); pids=()
+start() {
+  while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n; done
+  probe "$@" > "$B/$2.report" & pids+=($!); names+=("$2")
+}
+for c in JitProbe JitProbeObjects; do start "$c" "$c" "$c" -Djit.eager=true -Djit.only=JitProbe; done
 # The code for what is resolved (calls, casts, allocation, ...): compiled hot, once it is. Then without it.
-java -Duser.language=en -Duser.country=US -cp "$B" JitProbeHot > "$B/JitProbeHot.host.txt" 2>&1
-for how in "jit.inline=true" "jit.callees=false" "jit.inline=false"; do
-  node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true -Djit.threshold=20 -Djit.only=JitProbeHot \
-    -D$how ${JIT_LOG:+-Djit.log=true} ${JIT_PROPS:-} -cp /work/host JitProbeHot > "$B/JitProbeHot.jit.txt" 2> "$B/JitProbeHot.jit.err"
-  if diff "$B/JitProbeHot.host.txt" "$B/JitProbeHot.jit.txt" > "$B/JitProbeHot.$how.diff"; then
-    echo "JitProbeHot ($how): $(wc -l < "$B/JitProbeHot.host.txt") answers, all the host JVM's"
-  else
-    fail=1
-    echo "JitProbeHot ($how): $(grep -c '^<' "$B/JitProbeHot.$how.diff") answers differ (build/jit-test/JitProbeHot.$how.diff); stderr:"
-    head -20 "$B/JitProbeHot.jit.err"
-  fi
+for how in jit.inline=true jit.callees=false jit.inline=false; do
+  start JitProbeHot "JitProbeHot.$how" "JitProbeHot ($how)" -Djit.threshold=20 -Djit.only=JitProbeHot "-D$how"
 done
+fail=0
+for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
 exit $fail
