@@ -57,7 +57,7 @@ static NOINLINE bool jit_call_other(AotFrame& f, Method* callee, intptr_t* new_t
   if (jit_stats) jit_count_call(callee, compiled);
   if (compiled) jit_run(callee, (JitEntry*) entry, f.thread);
   else {
-    if (jit_called != 0 && !callee->is_native()) jit_warm(callee, jit_called);
+    if (jit_call_weight != 0 && !callee->is_native()) jit_warm(callee, jit_call_weight);
     Interpreter::invoke_method(callee, entry, f.thread);
   }
   return jit_called(f);

@@ -20,7 +20,7 @@ addToLibrary({
     }
     return JitInstance.raw.get(f) || f;
   },
-  $jitInstance__deps: ['$wasmTable', '$wasmMemory', '$jitRawExport'],
+  $jitInstance__deps: ['$JitInstance', '$wasmTable', '$wasmMemory', '$jitRawExport'],
   $jitInstance: (ptr, len) => {
     // A pointer reaches JS as a signed int: above 2 GB (MAXIMUM_MEMORY=4GB) it is negative, and slice()
     // would count it from the end. Unsigned, as every pointer this file and snap.js read.
@@ -33,21 +33,25 @@ addToLibrary({
     if (module) delete sharedModules[key];
     // A copy: compiling from shared memory is not allowed.
     else module = new WebAssembly.Module(HEAPU8.slice(ptr, ptr + len));
-    const imports = {};
-    for (const imp of WebAssembly.Module.imports(module)) {
-      // The program's memory (shared), for code that reads the interpreter's frames.
-      if (imp.kind === 'memory') { (imports[imp.module] ??= {})[imp.name] = wasmMemory; continue; }
-      // A merged module (wjit_merge_modules) puts its functions in the table itself.
-      if (imp.kind === 'table') { (imports[imp.module] ??= {})[imp.name] = wasmTable; continue; }
-      // Functions name this program's exports: the runtime helpers the compiled code calls.
-      // Asyncify wraps every export in a JS function (its snapshot bookkeeping); compiled code calls the
-      // export itself, as java.wasm's own code does. Through the wrapper, a call cost 40x more Java time
-      // on a phone's Chrome. An unwind still stops at the outer export's wrapper, which is on the stack.
-      const f = jitRawExport(wasmExports[imp.name]);
-      if (imp.kind !== 'function' || typeof f !== 'function') throw new Error(`jit: no export ${imp.name} for ${imp.module}.${imp.name}`);
-      (imports[imp.module] ??= {})[imp.name] = f;
+    // Every module imports the same (wjit_merge_modules relies on it), but a merged one the table too: the
+    // imports are looked up for the first and kept, a third of what a module takes here.
+    let imports = JitInstance.imports;
+    if (!imports) {
+      imports = JitInstance.imports = { env: { table: wasmTable } };  // a merged module puts its functions there itself
+      for (const imp of WebAssembly.Module.imports(module)) {
+        // The program's memory (shared), for code that reads the interpreter's frames.
+        if (imp.kind === 'memory') { (imports[imp.module] ??= {})[imp.name] = wasmMemory; continue; }
+        if (imp.kind === 'table') continue;
+        // Functions name this program's exports: the runtime helpers the compiled code calls.
+        // Asyncify wraps every export in a JS function (its snapshot bookkeeping); compiled code calls the
+        // export itself, as java.wasm's own code does. Through the wrapper, a call cost 40x more Java time
+        // on a phone's Chrome. An unwind still stops at the outer export's wrapper, which is on the stack.
+        const f = jitRawExport(wasmExports[imp.name]);
+        if (imp.kind !== 'function' || typeof f !== 'function') throw new Error(`jit: no export ${imp.name} for ${imp.module}.${imp.name}`);
+        (imports[imp.module] ??= {})[imp.name] = f;
+      }
     }
-    return { module, instance: new WebAssembly.Instance(module, imports) };
+    return new WebAssembly.Instance(module, imports);
   },
   // A merged module of `count` functions, the highest going to `top - 1` of this thread's table.
   jit_instantiate_merged__deps: ['$wasmTable', '$JitInstance', '$jitInstance', '$CMD_CALL_HANDLER'],
@@ -60,8 +64,7 @@ addToLibrary({
   },
   jit_instantiate__deps: ['$wasmTable', '$JitInstance', '$jitInstance'],
   jit_instantiate: (ptr, len, index) => {
-    const { module, instance } = jitInstance(ptr, len);
-    const funcs = WebAssembly.Module.exports(module).filter((e) => e.kind === 'function').map((e) => instance.exports[e.name]);
+    const funcs = Object.values(jitInstance(ptr, len).exports);
     const at = index < 0 ? wasmTable.length : index;
     if (wasmTable.length < at + funcs.length) wasmTable.grow(at + funcs.length - wasmTable.length);
     funcs.forEach((f, i) => wasmTable.set(at + i, f));

@@ -53,6 +53,7 @@ s = s.replace(a, """// The JIT's counts (jit_zero.cpp): the interpreter's entrie
 // Racy, and enough. At jit_trigger an entry asks jit_hot, which compiles; so does one back-edge in jit_backedges,
 // once it has looked for a safepoint. jit_osr: the activation goes on in the method's compiled code.
 extern volatile int jit_trigger;
+extern bool jit_frames;  // the interpreter's frame in one pass (InterpreterFrame::build)
 static const int jit_backedges = 64;
 bool jit_hot(Method* m, address pc);
 int jit_start(Method* m);
@@ -146,6 +147,60 @@ edit(zero + '/zeroInterpreter_zero.cpp', 'jit_osr', [
 """),
 ])
 EOF2
+# The interpreter's frame in one pass, as jit_enter's: a store for each word, no stack pointer in memory between.
+# Without room, and for a synchronized or native method, as before. (No barrier: aot_enter_k.)
+python3 - "$Z/zeroInterpreter_zero.cpp" <<'EOF3'
+import sys
+p = sys.argv[1]; s = open(p).read()
+if 'jit_frames' in s:
+    print('jit: the interpreter builds its frame in one pass already'); sys.exit(0)
+a = """  ZeroStack *stack = thread->zero_stack();
+
+  // Calculate the size of the frame we'll build, including
+"""
+assert s.count(a) == 1
+s = s.replace(a, """  ZeroStack *stack = thread->zero_stack();
+
+  if (jit_frames && !method->is_native() && !method->is_synchronized()) {  // -Djit.frames=false: as below
+    ConstMethod* cm = method->constMethod();
+    ConstantPool* constants = cm->constants();
+    int words = cm->max_stack() + Method::extra_stack_entries(), max_locals = cm->max_locals();
+    int extra = max_locals - cm->size_of_parameters();
+    if (stack->available_words() >= extra + header_words + words && stack->abi_stack_available(thread) >= 0) {
+      intptr_t* sp = stack->sp();
+      for (int i = extra; i > 0; i--) *--sp = 0;
+      intptr_t* locals = sp + (max_locals - 1);
+      *--sp = 0;  // next_frame, filled in later
+      intptr_t* fp = sp;
+      *--sp = INTERPRETER_FRAME;
+      sp -= header_words - 2;
+      interpreterState istate = (interpreterState) sp;
+      istate->set_locals(locals);
+      istate->set_method(method);
+      istate->set_mirror(*constants->pool_holder()->java_mirror_handle().ptr_raw());
+      istate->set_self_link(istate);
+      istate->set_prev_link(nullptr);
+      istate->set_thread(thread);
+      istate->set_bcp(cm->code_base());
+      istate->set_constants(constants->cache());
+      istate->set_msg(BytecodeInterpreter::method_entry);
+      istate->set_oop_temp(nullptr);
+      istate->set_callee(nullptr);
+      istate->set_monitor_base((BasicObjectLock*) sp);
+      istate->set_stack_base(sp);
+      istate->set_stack(sp - 1);
+      sp -= words;
+      istate->set_stack_limit(sp - 1);
+      stack->set_sp(sp);
+      return (InterpreterFrame *) fp;
+    }
+  }
+
+  // Calculate the size of the frame we'll build, including
+""")
+open(p, 'w').write(s)
+print('jit: the interpreter builds its frame in one pass')
+EOF3
 # The interpreter's variants apart: main_loop held all four (JVMTI events or not, bytecodes rewritten or not),
 # 338 KB of wasm for the one that runs, which V8 spent 4-5 s optimising while the app launched. It is wasm-opt
 # that merges them, at the link, as functions with one caller, whatever clang's noinline says: the three that
