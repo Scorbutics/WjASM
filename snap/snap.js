@@ -332,6 +332,13 @@ addToLibrary({
     HEAP32[(reg + 4) >>> 2] = 0;            // requested
     HEAP32[(reg + 8) >>> 2] = 0;            // parked
     HEAP32[(reg + 12) >>> 2] += 1;          // generation
+    // What the machine that took the snapshot answered is not this one's (jit_order.inline.hpp): fences in every
+    // barrier, until a thread has asked. No thread runs yet.
+    if (wasmExports['jit_order_addr']) {
+      var order = wasmExports['jit_order_addr']() >>> 2;
+      if (typeof process == 'object' && process.env.WJASM_WEAK_MEMORY) process._rawDebug(`[jit] restored: weak memory was ${HEAP32[order]}, now 1`);
+      HEAP32[order] = 1;
+    }
     var resumed = 0;
     for (var i = 0; i < 64; i++) {
       var e = reg + 16 + i * 36;

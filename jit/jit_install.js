@@ -70,6 +70,13 @@ addToLibrary({
   },
   jit_table_size__deps: ['$wasmTable'],
   jit_table_size: () => wasmTable.length,
+  // WJASM_WEAK_MEMORY=1 in Node's environment: this machine is said to be weakly ordered, for the tests
+  // (jit_order.inline.hpp). `was`: what memory says now.
+  jit_weak_forced: (was) => {
+    if (typeof process != 'object' || !process.env || !process.env.WJASM_WEAK_MEMORY) return 0;
+    process._rawDebug(`[jit] a thread asks its memory order: was ${was}, forced to 1`);
+    return 1;
+  },
   // Whether this thread's table holds a function at `index` (the tests show tables are per thread).
   jit_table_has__deps: ['$wasmTable'],
   jit_table_has: (index) => index < wasmTable.length && wasmTable.get(index) !== null,

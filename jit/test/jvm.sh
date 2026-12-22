@@ -25,7 +25,7 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeHot; do
+for c in JitProbe JitProbeObjects JitProbeHot JitProbeAlloc; do
   java -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 for c in JitProbeHandleNull JitProbeHandleGc; do
@@ -41,11 +41,17 @@ for c in JitProbe JitProbeObjects; do start "$c" "$c" "$c" -Djit.eager=true -Dji
 for how in jit.inline=true jit.callees=false jit.inline=false; do
   start JitProbeHot "JitProbeHot.$how" "JitProbeHot ($how)" -Djit.threshold=20 -Djit.only=JitProbeHot "-D$how"
 done
-# The default collector is G1, with which a reference's store always goes through the VM; bench/ and the page use Serial.
-start JitProbeHot "JitProbeHot.g1" "JitProbeHot (G1)" -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeHot
 # Method handles on a null receiver: the exception from every kind, and a collection that meets it.
 start JitProbeHandleNull JitProbeHandleNull JitProbeHandleNull -Djit.threshold=20
 start JitProbeHandleGc JitProbeHandleGc JitProbeHandleGc -XX:+UseSerialGC -Xmn2m
+# Allocation, stores and monitors in place, and each through the helpers.
+start JitProbeAlloc JitProbeAlloc "JitProbeAlloc" -Djit.threshold=20 -Djit.only=JitProbeAlloc
+start JitProbeAlloc JitProbeAlloc.off "JitProbeAlloc (stores, arrays, locks off)" -Djit.threshold=20 -Djit.only=JitProbeAlloc -Djit.stores=false -Djit.arrays=false -Djit.locks=false
+# As on a machine with a weaker memory order than x86's (jit_order.inline.hpp): every barrier a fence.
+WJASM_WEAK_MEMORY=1 start JitProbeAlloc JitProbeAlloc.weak "JitProbeAlloc (weak memory)" -Djit.threshold=20 -Djit.only=JitProbeAlloc
+# The default collector is G1, with which a reference's store always goes through the VM; bench/ and the page use Serial.
+start JitProbeHot "JitProbeHot.g1" "JitProbeHot (G1)" -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeHot
+start JitProbeAlloc "JitProbeAlloc.g1" "JitProbeAlloc (G1)" -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeAlloc
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
 exit $fail

@@ -586,7 +586,7 @@ class Translator {
       card_mark(ta_);
       return true;
     }
-    if (i.op == AASTORE) {  // null, or exactly the array's element class
+    if (i.op == AASTORE) {  // null, or an instance of the array's element class, by its supers
       if (l.klass < 0 || l.card_shift == 0) return false;
       read(s, d - 3); set(ta_); read(s, d - 2); set(ti_); read(s, d - 1); set(tw_);
       i32c(0); set(tk_);
@@ -598,7 +598,8 @@ class Translator {
       u8(op::if_); u8(I32);
       i32c(1);
       u8(op::else_);
-      klass_of(tw_); klass_of(ta_); mem(op::i32_load, 2, (uint32_t) l.element_klass); u8(op::i32_eq);
+      if (l.super_check_offset != 0) store_check();
+      else { klass_of(tw_); klass_of(ta_); mem(op::i32_load, 2, (uint32_t) l.element_klass); u8(op::i32_eq); }
       u8(op::end);
       set(tk_);
       close();
@@ -642,7 +643,10 @@ class Translator {
           open_if();
           klass_of(ta_); set(tk_);
           class_check(r); u8(op::i32_eqz);
-          open_if(); helper(i, pre, p, 1); close();
+          open_if();
+          if (r.m != 0) { secondary_check(r); u8(op::i32_eqz); open_if(); helper(i, pre, p, 1); close(); }
+          else helper(i, pre, p, 1);
+          close();
           close();
           return true;
         }
@@ -653,10 +657,17 @@ class Translator {
         klass_of(ta_); set(tk_);
         class_check(r);
         if (r.c) write(p, d - 1);
-        else { open_if(); i32c(1); write(p, d - 1); otherwise(); helper(i, pre, p, 1); close(); }
+        else {
+          open_if(); i32c(1); write(p, d - 1);
+          otherwise();
+          if (r.m != 0) { secondary_check(r); write(p, d - 1); }
+          else helper(i, pre, p, 1);
+          close();
+        }
         close();
         return true;
       case WJIT_NEW: return new_object(i, pre, p, r);
+      case WJIT_NEW_ARRAY: return new_array(i, pre, p, r);
       case WJIT_CALL: if (!in_caller(i, pre, p, r)) invoke(i, pre, p, r.a); return true;
       case WJIT_OBJECT_INIT:
         if (l.klass < 0) { invoke(i, pre, p, r.a); return true; }
@@ -966,12 +977,13 @@ class Translator {
         u8(op::select); u8(op::i32_and);
         mem(op::i32_store8, 0, m_.layout.base_b);
         return true;
-      case MONITORENTER: monitors_++; helper(i, pre, p, 1); return true;
+      case MONITORENTER: monitors_++; monitor(i, pre, p); return true;
+      case MONITOREXIT: monitor(i, pre, p); return true;
       case ATHROW: helper(i, pre, p, 1); exc(i.bci); return true;
       case AASTORE: if (!in_place(i, pre, p)) helper(i, pre, p, 3); return true;
       case NEW: if (!in_place(i, pre, p)) helper(i, pre, p, 0); return true;
       case CHECKCAST: case INSTANCEOF: if (!in_place(i, pre, p)) helper(i, pre, p, 1); return true;
-      case NEWARRAY: case ANEWARRAY: case MONITOREXIT: helper(i, pre, p, 1); return true;
+      case NEWARRAY: case ANEWARRAY: if (!in_place(i, pre, p)) helper(i, pre, p, 1); return true;
       default: break;
     }
     // An instance field, resolved: loaded or stored in place (a reference's store, with its card mark: in_place).

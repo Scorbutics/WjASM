@@ -381,3 +381,29 @@ Known differences, reported only with `FUZZ_STRICT=1` (a small program for each 
   (`JitProbeHandleGc` and `JitProbeHandleNull`, with the fix for both, on `jit/handle-null`).
 - What a random program cannot see: a fault that only costs time. An interface call cache read at the wrong address
   answers every call rightly, by the lookup it should have saved; that needs a count (`JitProbeFirst`).
+
+## Allocation, reference stores, monitors and fences (2026-12-22)
+
+What C1 does without its slow path, for four bytecodes, and the fence under all of them. Each has a switch;
+`jit/hotspot/jit_alloc.inline.hpp`, `jit_order.inline.hpp` and `jit/translate_alloc.inc`.
+
+- **A reference's store** (`-Djit.stores=false`): the value's class is looked for where the array's element class
+  says to look, `super_check_offset`, for any class and not only for the array's own. The same switch covers
+  `checkcast` and `instanceof` of an interface or an array of one, that the display does not decide: the hashed
+  secondary supers, as HotSpot's own search. What is found is written to the class's cache, which the compiled
+  check reads first; HotSpot's C++ never writes it.
+- **`newarray`, `anewarray`** (`-Djit.arrays=false`): in the thread's buffer.
+- **`monitorenter`, `monitorexit`** (`-Djit.locks=false`): C1's `fast_lock` and `fast_unlock`, recursion included, with the
+  frame's `BasicObjectLock` set as the interpreter sets it. An inflated monitor that is free, or the thread's own, takes
+  HotSpot's `ObjectSynchronizer::quick_enter`; the rest is the interpreter's.
+- **Fences** (`-Djit.order=false`): wasm's `atomic.fence` is `mfence` on x86, 19 ns here (a plain store 0.8, a locked exchange
+  8), and it was in every `new`, every return to the interpreter and every change of thread state. x86 needs none
+  for storestore, loadload, loadstore. The VM asks the machine (the sign of 0/0, which x86 sets and ARM does not) when
+  it starts, and again in each thread of a restored snapshot before it resumes. In doubt, it fences.
+
+New arrays, monitors and the interface search are one function, `jit_leaf`, called by the compiled code: it neither parks
+nor throws, and Asyncify leaves it alone, so a call costs 3 to 4 ns. In each method instead, they added 1.8 MB to
+java.base's 111.8 MB of modules for no program's gain. The other two stay in the code.
+
+`WJASM_WEAK_MEMORY=1` in Node's environment makes the VM answer that the machine is weakly ordered (`jvm.sh` and `snap.sh`
+do it); no ARM machine has run this yet.

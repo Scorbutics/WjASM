@@ -161,7 +161,7 @@
       case CHECKCAST: case INSTANCEOF: {  // an instanceof the two loads do not settle would often end in the real call
         int k = resolved();
         if (k == WJIT_COLD) return cold();
-        return k == WJIT_CLASS && (o == CHECKCAST || r.c) ? insn(i, why) : stop();
+        return k == WJIT_CLASS && (o == CHECKCAST || r.c || r.m) ? insn(i, why) : stop();
       }
       case INVOKEVIRTUAL: case INVOKESPECIAL: case INVOKESTATIC: {
         int k = resolved();

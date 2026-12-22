@@ -53,6 +53,7 @@ static inline int jit_run(Method* m, JitEntry* e, JavaThread* thread) {
   if (e->monitors > 0 && !jit_add_monitors(f, e->monitors)) return aot_return_exception(f);
   jlong r = e->fn(&f, f.locals, &thread->poll_data()->_polling_word, f.istate->stack_base(), &jit_async.state);
   if (jf.bailed) return 0;  // the interpreter finished the method
+  if (e->monitors > 0) jit_release_left(f);
   aot_leave(f);
   if (thread->has_pending_exception()) return 0;
   // The result where the arguments were (aot_return_*, the type known).

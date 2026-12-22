@@ -5,6 +5,7 @@
 // Built natively (clang++): it checks the translator's output, not HotSpot's side.
 #include "../jit_module.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -65,6 +66,8 @@ static int field(void* c, int bci, int* offset) {
   return 1;
 }
 
+static bool off(const char* what) { static const char* v = getenv("CHECK_OFF"); return v && strstr(v, what); }
+
 // Every kind of resolved bytecode, made up, its variants by bci: that code is validated too.
 static int resolved(void* c, int bci, WjitInline* out) {
   Ctx* x = (Ctx*) c;
@@ -77,7 +80,13 @@ static int resolved(void* c, int bci, WjitInline* out) {
     case 18: case 19: out->kind = bci & 1 ? WJIT_ELEMENT : WJIT_MIRROR; return 1;
     case 178: case 179: out->kind = WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
     case 187: out->kind = WJIT_NEW; out->b = bci & 1 ? 8 : 40; return 1;
-    case 192: case 193: out->kind = WJIT_CLASS; return 1;
+    case 188: case 189: {
+      if (off("arrays")) return 0;
+      static const uint32_t log2[] = {0, 1, 2, 3, 0, 1, 2, 3};  // newarray's types, from 4 (boolean)
+      out->kind = WJIT_NEW_ARRAY; out->c = p[0] == 188 ? log2[p[1] - 4] : 2; out->b = out->c == 3 ? 16 : 12;
+      return 1;
+    }
+    case 192: case 193: out->kind = WJIT_CLASS; out->m = !out->c && (bci & 2) && !off("stores") ? 1 : 0; return 1;
     case 182: case 183: case 184: {
       std::string d = cp.descriptor_of(ref());
       char r = d[d.find(')') + 1];
@@ -188,6 +197,10 @@ int main(int argc, char** argv) {
             m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
             m.card_base = 0x2000; m.card_shift = 9; m.element_klass = 80; m.secondary_cache = 24; m.klass_flags = 20;
             m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208;
+// Without one of them, for its size and the code it replaces: CHECK_OFF=stores,arrays,locks,order.
+            if (!off("stores")) m.super_check_offset = 16;
+            m.locks = !off("locks");
+            if (!off("order")) m.weak_memory = 0x3000;
             int mlen = 0, monitors = 0, nsites = 0;
             int* sites = nullptr;
             char why[300];
