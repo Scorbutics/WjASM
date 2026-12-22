@@ -98,7 +98,8 @@ SITE="$S/out/nl-$V"; mkdir -p "$SITE"
 # The JDK's files: BUNDLE, or those of a site the same build/wasm made.
 BUNDLE=${BUNDLE:-$(ls -t "$S"/out/snap-*/jdk.bundle.gz 2>/dev/null | head -n 1)}
 [[ -f $BUNDLE ]] || { echo "link.sh: no jdk.bundle.gz in out/snap-*: set BUNDLE" >&2; exit 1; }
-cp "$OUT/java" "$SITE/java.js"; cp "$OUT/java.wasm" "$SITE/java.wasm"; cp "$BUNDLE" "$SITE/"; cp "$OUT/sowasm.provided" "$SITE/"
+cp "$OUT/java" "$SITE/java.js"; node "$S/snap/patch-glue.js" "$SITE/java.js"  # (package.sh's fixes to the generated glue)
+cp "$OUT/java.wasm" "$SITE/java.wasm"; cp "$BUNDLE" "$SITE/"; cp "$OUT/sowasm.provided" "$SITE/"
 for a in "${CMD[@]}"; do [[ $a == *.so && -f $a ]] && cp "$a" "$SITE/"; done  # (the side modules it was linked against)
 (cd "$SITE" && sha256sum java.js java.wasm jdk.bundle.gz sowasm.provided $(ls *.so 2>/dev/null) > SHA256SUMS)
 ls -la "$SITE"

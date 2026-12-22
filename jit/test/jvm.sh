@@ -12,6 +12,7 @@ JDK="${JDK:-$S/deps/jdk-27.0.1.1+4}"; export PATH="$JDK/bin:$PATH"
 export LC_ALL=C.UTF-8  # the answers hold more than ASCII, which the host JVM prints as its locale says
 N=$(nproc); JOBS="${JOBS:-$((N < 4 ? N : 4))}"
 mkdir -p "$B"
+HOST=-XX:-OmitStackTraceInFastThrow  # else C2 may throw a hot exception without its stack trace, which WjASM never does
 EXPORTS="--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED"  # JitProbeIntrinsics' Unsafe
 javac -nowarn $EXPORTS -d "$B" "$S/probes/Snap.java" "$S"/jit/test/JitProbe*.java "$S/jit/test/HeldMonitor.java" "$S/jit/test/SpinGc.java" || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
@@ -27,10 +28,10 @@ probe() {
   fi
 }
 for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics; do
-  java $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
+  java $HOST $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor SpinGc; do
-  java -cp "$B" "$c" > "$B/$c.host.txt" 2> /dev/null
+  java $HOST -cp "$B" "$c" > "$B/$c.host.txt" 2> /dev/null
 done
 names=(); pids=()
 start() {

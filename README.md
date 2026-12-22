@@ -80,6 +80,7 @@ browser-jvm.
 | `snap/` | The snapshot runtime (C, JS); `jvm-node.js` (Node) and `web/` (the page and its server); `integrity.js` |
 | `aot/` | The compiler (`compiler/AotCompiler.java`), the HotSpot patch (`hotspot-aot.patch`), `install-gen.sh`, `compress-site.js`, `tools/` |
 | `jit/` | The JIT tier (`docs/jit.md`): bytecode to wasm at run time, its HotSpot side (`hotspot/`, put in by `install-hotspot.sh`, which `build.sh`'s link then needs), tests (`test/`) |
+| `nativelib/` | arm64 `.so` libraries, translated to wasm by [sowasm](https://github.com/Scorbutics/sowasm) (`sowasm/`, a submodule: private for now, needed only here): `jvm/link.sh` links a JVM that loads them, `jvm/test-jni.sh` tests it (`docs/native-libs-results.md`) |
 | `probes/` | Small Java programs used by the phases |
 
 `deps/`, `build/`, `browser-jvm/` and `out/` are fetched or generated, and not committed.
