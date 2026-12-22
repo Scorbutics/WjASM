@@ -527,7 +527,9 @@ class Translator {
   // Called again while rewinding: the helper it was in (Asyncify restores it, arguments included), then
   // the interpreter from there.
   void rewind_prologue() {
-    get(P_ASYNC); mem(op::i32_load, 2, 0); i32c(2); u8(op::i32_eq);
+    get(P_ASYNC); mem(op::i32_load, 2, 0);
+    if (m_.osr_bci > 0) { set(r_); get(r_); open_if(); get(r_); }
+    i32c(2); u8(op::i32_eq);
     open_if();
     i32c(0); set(r_);
     get(P_FRAME); call(m_.site_kind); set(ti_);
@@ -740,12 +742,26 @@ class Translator {
     pc_ = new_local(I32); exc_bci_ = new_local(I32); r_ = new_local(I32);
     ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32); tk_ = new_local(I32);
     rewind_prologue();
+    if (m_.osr_bci > 0) {  // inside `async is not 0`: the loop's state from the interpreter's frame
+      auto header = block_of_.find(m_.osr_bci);
+      if (header == block_of_.end()) { why = "no loop to enter" + at(m_.osr_bci); return false; }
+      const St& st = pre_.at(m_.osr_bci);
+      get(P_ASYNC); i32c(0); mem(op::i32_store, 2, 0);
+      for (size_t x = 0; x < st.locals.size(); x++) {
+        char k = st.locals[x];
+        if (k != 'A' && k != 'T') { addr_local((int) x, k); mem(load_op(k), 2, 0); set(local((int) x, k)); }
+      }
+      reload(st.stack, 0);
+      i32c(header->second); set(pc_);
+      u8(op::else_);
+    }
     // The primitive arguments into wasm locals; references stay in the frame.
     int n = 0;
     for (char k : args_) {
       if (k != 'A') { addr_local(n, k); mem(load_op(k), 2, 0); set(local(n, k)); }
       n += size_of(k);
     }
+    if (m_.osr_bci > 0) close();
     // block $spill { loop { block_{n-1} { ... block_0 { br_table pc } code_0 } ... code_{n-1} } } spills
     spill_id_ = new_local(I32);
     u8(op::block); u8(op::void_);

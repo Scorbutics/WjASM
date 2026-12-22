@@ -193,6 +193,11 @@ int __wrap_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms) {
   return r;
 }
 
+// A Java thread in a loop that never waits: the JVM (jit/install-hotspot.sh) arms every thread's safepoint poll,
+// and where a poll is answered it asks snap_asked and waits, for nothing: it parks there. Null without the JVM.
+void jvm_snapshot_asked(void) __attribute__((weak));
+int snap_asked(void) { return atomic_load(&snap_reg.requested); }
+
 int snap_take(void) {
   snap_thread* self = snap_entry_self();
   if (!self) abort();  // only a registered pthread may take a snapshot
@@ -200,6 +205,11 @@ int snap_take(void) {
   self->taker = 1;
   atomic_store(&snap_reg.parked, 0);
   atomic_store(&snap_reg.requested, 1);
+  if (jvm_snapshot_asked) {
+    snap_js_ffi_depth++;  // a lock it waits for is not where the taker parks
+    jvm_snapshot_asked();
+    snap_js_ffi_depth--;
+  }
   for (int i = 0; i < SNAP_MAX_THREADS; i++) {
     snap_thread* e = &snap_reg.t[i];
     if (e != self && e->state == SNAP_RUNNING && e->wait_addr) emscripten_futex_wake(e->wait_addr, INT_MAX);
@@ -212,7 +222,7 @@ int snap_take(void) {
 
 // A snapshot asked by the host (the runtime thread), with no Java thread taking it: every registered
 // thread parks at its next wait. The host polls snap_parked_count() against snap_live_count(); a thread
-// that never waits keeps the snapshot from completing.
+// that never waits keeps the snapshot from completing (its poll is armed only by snap_take, from a Java thread).
 EMSCRIPTEN_KEEPALIVE void snap_request(void) {
   atomic_store(&snap_reg.parked, 0);
   atomic_store(&snap_reg.requested, 1);

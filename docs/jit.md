@@ -15,8 +15,8 @@ and a first visit's first frame comes 1.9 to 8.6 times sooner
 - **Snapshots**: `jit/test/snap.sh` parks threads with compiled frames on their stacks (up to 40
   calls deep), snapshots, and goes on in a new process with the same answers.
 - **Policy** (default): a method is compiled after 4,000 entries plus back-edges
-  (`-Djit.threshold`; it was 1,000 until "AOT off with the JIT on", below); `-Djit.eager=true` compiles at link time (the tests). No OSR yet: a running
-  activation stays interpreted.
+  (`-Djit.threshold`; it was 1,000 until "AOT off with the JIT on", below); `-Djit.eager=true` compiles at link time (the tests). A running
+  loop moves to compiled code too ("Running loops", below).
 - **Numbers** (android-hello, Node, 2026-12-19): the snapshot's warm tour (boot plus 155 answers) takes 109 s on
   the JIT against 242 s on `snap-r` (boot 79 s against 148 s). Replaying the 445-answer lagoon session
   from each snapshot takes 44.6 s against 47.3 s. `snap-r`'s AOT list was profiled on that same
@@ -35,7 +35,6 @@ and a first visit's first frame comes 1.9 to 8.6 times sooner
 
 ## Next (not started)
 
-- **On-stack replacement**: a method already running (a long loop entered once) stays interpreted.
 - **Calls from compiled code without a helper**: a resolved call goes to `jit_invoke_k` (below), which
   builds the callee's frame; emitting that in the caller's own code would save the helper.
 
@@ -455,3 +454,41 @@ Tried and dropped: callees with exception handlers in their caller's code (no pr
 without); a faster way to the natives that are left (javac makes 91 thousand such calls where it made 1.76 million,
 serialization 41 thousand, collections and threads none). C2's stubs for digests and BigInteger were written in C and
 left out before any timing in the engine: C1 has none.
+
+## Running loops, counting and what still interprets (2026-12-22)
+
+**On-stack replacement** (`-Djit.osr=false`: off). At a back-edge the interpreter's count finds a method hot. It is
+compiled with a second entry at that loop, and the activation goes on there, in the interpreter's own frame:
+references are in it already, the prologue loads the live primitive locals and stack. `jit_async.state` = 3 asks for
+that entry, so a normal call pays nothing. A method whose code has no entry for the loop it is in gets another one
+when that loop reaches the threshold (8 at most). Handlers, held monitors, bail-outs and snapshots
+work as in any compiled frame; when the code is done, the interpreter leaves the method, and its monitors, as it
+always does. A synchronized method is still not compiled at all.
+
+**Counting.** The count is a word of the Method (the entry for compiled callers, which Zero has no use for),
+where it was a hash lookup at each interpreted entry and back-edge. The policy is the same: 4,000.
+
+**Safepoints.** Zero's interpreter never polled at a back-edge: a loop without a call hung `System.gc()`. One
+back-edge in 64 polls now, on the count's slow path.
+
+**Snapshots of a thread that never waits.** A thread parks where it waits, so one that spins kept `Snap.take` waiting
+for ever, interpreted or compiled. `Snap.take` now arms every Java thread's poll, and a thread that answers a poll
+parks there. (`snapRequest`, from the host with no Java thread, does not arm them.)
+
+Building the interpreter's frame in one pass, as `jit_enter` does, was tried and left out: no gain beyond noise.
+
+**The policy stays.** In a first run of 16 programs, 9,250 methods are called and 765 compiled; what is interpreted is
+nearly all methods below 4,000 calls, not methods that cannot be compiled (in a javac run, 27 % of all entries were of
+methods not compiled, of which 0.4 % had passed the threshold; synchronized ones were 0.04 %). Variants, one run of
+every program (4 rounds; time is the geometric mean against the first line):
+
+| | methods | wasm | snapshot | time |
+|---|---|---|---|---|
+| 4,000 (as it is) | 765 | 1.27 MB | 47.3 MB | 1 |
+| 2,000 | 1,298 | 2.08 MB | 50.1 MB | 0.89 |
+| 4,000 x 200 / (200 + bytecodes) | 914 | 2.27 MB | 51.2 MB | 1.01 |
+| a call from compiled code counts 3 more | 902 | 1.43 MB | 47.9 MB | 0.96 |
+
+A program differs by 10 to 20 % from run to run, so only 2,000 may be real. An earlier comparison of real launches
+("The threshold", above) had it no faster and the snapshot bigger, so it is not taken. Also tried: a compiled method's
+callees given a head start of 200 calls (780 methods, no difference).

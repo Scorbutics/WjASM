@@ -44,6 +44,11 @@
 // returns; jit_entry, instrumented, unwinds on. Rewinding: jit_entry calls the function again, which
 // sees `async` and calls the same helper, which Asyncify restores; then `resume` has the interpreter
 // finish the method from there.
+//
+// OSR. A loop the interpreter is running moves here at a back-edge: the frame is the interpreter's own, and
+// everything the code needs is in it. The function, compiled with that loop's bci (osr_bci), is called with
+// `async` 3 (a value Asyncify never has): it sets it to 0, loads the primitive locals and stack entries live
+// there and begins at that bci. The normal entry pays nothing for it: the prologue looks at `async` anyway.
 #pragma once
 #include "jit_module.h"
 #include "wasm_writer.hpp"
@@ -97,6 +102,9 @@ struct MethodIn {
   // a method that may be compiled in place of a call to it (WjitInline's m); null: not that one
   std::function<std::shared_ptr<MethodIn>(uint32_t m)> callee;
   std::vector<Handler> handlers;
+  // On-stack replacement: the bci of a back-edge's target where the code may also be entered, in a frame whose
+  // interpreter is there (0: only at the method's start). Entered with `async` 3: see OSR above.
+  int osr_bci = 0;
   Layout layout;
   uint32_t poll_bit = 1;
   // Imports (their function indices in the module).

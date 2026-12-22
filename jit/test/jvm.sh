@@ -13,11 +13,11 @@ export LC_ALL=C.UTF-8  # the answers hold more than ASCII, which the host JVM pr
 N=$(nproc); JOBS="${JOBS:-$((N < 4 ? N : 4))}"
 mkdir -p "$B"
 EXPORTS="--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED"  # JitProbeIntrinsics' Unsafe
-javac -nowarn $EXPORTS -d "$B" "$S"/jit/test/JitProbe*.java || exit 2
+javac -nowarn $EXPORTS -d "$B" "$S/probes/Snap.java" "$S"/jit/test/JitProbe*.java || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
 probe() {
   local c="$1" n="$2" label="$3"; shift 3
-  node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true -XX:+UseSerialGC "$@" \
+  timeout -k 10 "${JVM_TIMEOUT:-300}" node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true -XX:+UseSerialGC "$@" \
     ${JIT_LOG:+-Djit.log=true} ${JIT_PROPS:-} -cp /work/host "$c" > "$B/$n.jit.txt" 2> "$B/$n.jit.err"
   if [[ -s "$B/$c.host.txt" ]] && diff -a "$B/$c.host.txt" "$B/$n.jit.txt" > "$B/$n.diff"; then
     echo "$label: $(wc -l < "$B/$c.host.txt") answers, all the host JVM's"
@@ -26,7 +26,7 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeHot JitProbeAlloc JitProbeIntrinsics; do
+for c in JitProbe JitProbeObjects JitProbeHot JitProbeOsr JitProbeAlloc JitProbeIntrinsics; do
   java $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 for c in JitProbeHandleNull JitProbeHandleGc; do
@@ -58,6 +58,10 @@ for how in jit.intrinsics=true jit.loops=false jit.arraycopy=false jit.volatile=
   start JitProbeIntrinsics "JitProbeIntrinsics.$how" "JitProbeIntrinsics ($how)" $EXPORTS -Djit.threshold=20 -Djit.only=JitProbeIntrinsics "-D$how"
 done
 start JitProbeIntrinsics "JitProbeIntrinsics.g1" "JitProbeIntrinsics (G1)" $EXPORTS -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeIntrinsics
+# A running loop taken into compiled code, soon and at the usual count; and left in the interpreter.
+for how in jit.threshold=130 jit.threshold=4000 jit.osr=false; do
+  start JitProbeOsr "JitProbeOsr.$how" "JitProbeOsr ($how)" -XX:+UseSerialGC -Djit.only=JitProbeOsr "-D$how"
+done
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
 exit $fail

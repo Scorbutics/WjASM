@@ -106,6 +106,7 @@ typedef struct WjitMethod {
   int locks;             // monitors through the leaf; 0: through the helper
   uint32_t weak_memory;  // where an int says whether an allocation needs a fence on this machine; 0: always
   int callee_writes;  // whether a callee compiled in place may write what others see (translate_calls.inc)
+  int osr_bci;                                 // a loop's start where the code may also be entered (bytecode_jit.hpp, OSR); 0: none
 } WjitMethod;
 
 // A module importing env.memory, env.table (the program's functions: the leaves are called through it) and

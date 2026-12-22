@@ -33,6 +33,6 @@ for ((k = 0; k < JOBS; k++)); do
 done
 fail=0
 for p in "${pids[@]}"; do wait "$p" || fail=1; done
-awk '/methods translated/ { ok += $1; all += $3; bytes += $6; next } /modules compiled/ { v += $1; bad += $4; next } { print }
-  END { printf "%d of %d methods translated, %d bytes of wasm\n%d modules compiled, %d rejected\n", ok, all, bytes, v, bad }' "$B"/check.[0-9]*.txt
+awk '/methods translated/ { ok += $1; all += $3; bytes += $6; next } /again with an entry/ { osr += $1; osr_bytes += $9; next } /modules compiled/ { v += $1; bad += $4; next } { print }
+  END { printf "%d of %d methods translated, %d bytes of wasm\n%d again with an entry at a loop, %d bytes\n%d modules compiled, %d rejected\n", ok, all, bytes, osr, osr_bytes, v, bad }' "$B"/check.[0-9]*.txt
 exit $fail
