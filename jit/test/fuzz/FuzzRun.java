@@ -71,7 +71,7 @@ public class FuzzRun {
 
   static Result host(Path classes, String how, String[] extra, String mode, List<String> progs) throws Exception {
     return exec(TIMEOUT, list(JAVA, words(how), "-Xmx256m", "-XX:+UseSerialGC", "-Xmn2m", "-XX:-OmitStackTraceInFastThrow",
-      "-XX:+UnlockDiagnosticVMOptions", "-XX:-UseLibmIntrinsic", "-XX:DisableIntrinsic=_dsinh,_dtanh,_dcbrt",  // Math.sin and the like: fdlibm's bits, as in WjASM
+      "-XX:+UnlockDiagnosticVMOptions", "-XX:-UseLibmIntrinsic", "-XX:DisableIntrinsic=_dsinh,_dtanh,_dcbrt,_arraycopy",  // Math.sin and the like: fdlibm's bits, as in WjASM; C2 leaves System.arraycopy out of some traces
       COMMON, extra, "-cp", classes.toString(), "Rt", mode, progs));
   }
   static Result wasm(Path classes, String config, String[] extra, List<String> progs) throws Exception {
