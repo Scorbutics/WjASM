@@ -41,6 +41,8 @@ done
 # Allocation, stores and monitors in place, and each through the helpers.
 start JitProbeAlloc JitProbeAlloc "JitProbeAlloc" -Djit.threshold=20 -Djit.only=JitProbeAlloc
 start JitProbeAlloc JitProbeAlloc.off "JitProbeAlloc (stores, arrays, locks off)" -Djit.threshold=20 -Djit.only=JitProbeAlloc -Djit.stores=false -Djit.arrays=false -Djit.locks=false
+# As on a machine with a weaker memory order than x86's (jit_order.inline.hpp): every barrier a fence.
+WJASM_WEAK_MEMORY=1 start JitProbeAlloc JitProbeAlloc.weak "JitProbeAlloc (weak memory)" -Djit.threshold=20 -Djit.only=JitProbeAlloc
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
 exit $fail

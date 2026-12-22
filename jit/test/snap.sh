@@ -18,12 +18,24 @@ for c in SnapProbe SnapLocks; do
   node "$S/snap/jvm-node.js" run "$SITE" "$B" -cp /work/host "$c" > "$B/$c.plain.txt" 2>&1
   node "$S/snap/jvm-node.js" snapshot "$SITE" "$B" "$B/jit.snap" -Djit=true "${FLAGS[@]}" -cp /work/host "$c" snap > "$B/$c.taken.txt" 2>&1
   echo "snapshot: $(ls -la "$B/jit.snap" 2>/dev/null | awk '{print $5}') bytes"
-  node "$S/snap/jvm-node.js" restore "$SITE" "$B" "$B/jit.snap" > "$B/$c.restored.txt" 2>&1
-  grep -E 'Snap.take' "$B/$c.restored.txt"
-  if [ -n "$(answers "$B/$c.plain.txt")" ] && diff <(answers "$B/$c.plain.txt") <(answers "$B/$c.restored.txt"); then
-    echo "$c restored with JIT frames: the same answers as a plain run"; rm -f "$B/jit.snap"
+  # The second restore as on a machine with a weaker memory order than the one that took the snapshot: whatever the
+  # snapshot holds, fences from the start, and every thread asks before it resumes (jit_order.inline.hpp).
+  for weak in "" 1; do
+    WJASM_WEAK_MEMORY=$weak node "$S/snap/jvm-node.js" restore "$SITE" "$B" "$B/jit.snap" > "$B/$c.restored$weak.txt" 2>&1
+    grep -E 'Snap.take' "$B/$c.restored$weak.txt"
+    if [ -n "$(answers "$B/$c.plain.txt")" ] && diff <(answers "$B/$c.plain.txt") <(answers "$B/$c.restored$weak.txt"); then
+      echo "$c restored with JIT frames${weak:+, weak memory}: the same answers as a plain run"
+    else
+      echo "$c DIFFERENT (build/jit-test/snap/*.txt)"; tail -15 "$B/$c.restored$weak.txt"; fail=1
+    fi
+  done
+  threads=$(sed -n 's/.*restore: \([0-9]*\) threads resumed.*/\1/p' "$B/$c.restored1.txt")
+  asked=$(grep -c 'asks its memory order: was 1, forced to 1' "$B/$c.restored1.txt")
+  if grep -q 'restored: weak memory was 0, now 1' "$B/$c.restored1.txt" && [ -n "$threads" ] && [ "$asked" = "$threads" ] && ! grep -q 'order: was 0' "$B/$c.restored1.txt"; then
+    echo "$c: the snapshot said x86's order; $asked of $threads threads asked, fences from the start"
   else
-    echo "$c DIFFERENT (build/jit-test/snap/*.txt)"; tail -15 "$B/$c.restored.txt"; fail=1
+    echo "$c: memory order not asked by each thread ($asked of $threads)"; grep '\[jit\]' "$B/$c.restored1.txt"; fail=1
   fi
+  [ $fail = 0 ] && rm -f "$B/jit.snap"
 done
 exit $fail

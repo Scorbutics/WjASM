@@ -106,18 +106,24 @@
     u8(op::i32_or);
   }
   // Klass::lookup_secondary_supers_table with r.a's slot known, on the class in tk_ (not r.a itself): 1 a super, 0
-  // not one, 2 undecided (another class has the slot: the helper goes on).
+  // not one, 2 undecided (other classes have the slot and the next: the helper goes on).
   void secondary_check(const WjitInline& r) {
     const Layout& l = m_.layout;
     uint32_t b = scratch(0);
     get(tk_); mem(op::i32_load, 2, (uint32_t) l.secondary_bitmap); i32c(31 - (int32_t) (r.m - 1)); u8(op::i32_shl); set(b);
     get(b); i32c(0); u8(op::i32_lt_s);  // the top bit: the slot is taken
     u8(op::if_); u8(I32);
-    i32c(1); i32c(2);
     get(tk_); mem(op::i32_load, 2, (uint32_t) l.secondary_supers);
     get(b); u8(op::i32_popcnt); i32c(2); u8(op::i32_shl); u8(op::i32_add); mem(op::i32_load, 2, 0);  // Array<Klass*>: [length, first, ...
     i32c((int32_t) r.a); u8(op::i32_eq);
+    u8(op::if_); u8(I32);
+    get(tk_); i32c((int32_t) r.a); mem(op::i32_store, 2, r.b);  // the class's cache of the last one found, read first
+    i32c(1);
+    u8(op::else_);  // another class's place: r.a may be in the next, if that is taken
+    i32c(2); i32c(0);
+    get(tk_); mem(op::i32_load, 2, (uint32_t) l.secondary_bitmap); i32c((int32_t) (1u << (r.m & 31))); u8(op::i32_and);
     u8(op::select);
+    u8(op::end);
     u8(op::else_);
     i32c(0);
     u8(op::end);
