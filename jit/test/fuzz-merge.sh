@@ -14,6 +14,7 @@ OFF="${FUZZ_OFF:--Djit.stores=false -Djit.arrays=false -Djit.locks=false -Djit.o
 run() {
   local n="$1"; FUZZ_ONLY="$2" FUZZ_CONFIGS="$3" timeout "${FUZZ_LIMIT:-175}" jit/test/fuzz.sh "$site" "${@:4}" > "$O/$n.txt" 2>&1; local r=$?
   (( r > 2 )) && r=2
+  grep -q '^DIFFERENT' "$O/$n.txt" && r=1  # found, whatever stopped it afterwards (a lock kept makes threads wait)
   echo "run $n: $(case $r in 0) echo same;; 1) echo DIFFERENT;; *) echo COULD NOT RUN;; esac): $(grep -E 'answers the same|^DIFFERENT|could not' "$O/$n.txt" | tr '\n' ' ' | cut -c1-600)"
   # Something different counts for more than something that did not run.
   if (( r == 1 || worst == 0 )); then worst=$r; fi
