@@ -70,8 +70,10 @@ static inline void jit_top_again(AotFrame* f) {
 static inline void jit_set_limit(JavaThread* thread) { jit_async.limit = thread->zero_stack()->sp() - thread->zero_stack()->available_words(); }
 
 static NOINLINE int jit_run_ended(JavaThread* thread, intptr_t* locals) {  // threw, or did not start: no room for its frame
-  if (jit_async.how == WJIT_FULL) ZeroStack::handle_overflow(thread);
-  else if (jit_async.how == WJIT_NULL) {  // a method handle's target, given no receiver
+  int how = jit_async.how;
+  jit_async.how = 0;  // first: an exception's constructor is Java, compiled perhaps, and must not find it
+  if (how == WJIT_FULL) ZeroStack::handle_overflow(thread);
+  else if (how == WJIT_NULL) {  // a method handle's target, given no receiver
     thread->zero_stack()->set_sp(locals + 1);
     bool anchor = !thread->has_last_Java_frame();
     if (anchor) thread->set_last_Java_frame();
@@ -79,7 +81,6 @@ static NOINLINE int jit_run_ended(JavaThread* thread, intptr_t* locals) {  // th
     if (anchor) thread->reset_last_Java_frame();
   }
   else thread->zero_stack()->set_sp(locals + 1);
-  jit_async.how = 0;
   return 0;
 }
 
