@@ -17,6 +17,7 @@ static inline Method* jit_handle_target(Method* m, intptr_t** tos) {
   if (member == nullptr) return nullptr;
   Method* target = (Method*) java_lang_invoke_MemberName::vmtarget(member);
   top++;
+  if (id == vmIntrinsics::_linkToSpecial && top[target->size_of_parameters()] == 0) return nullptr;
   if (id == vmIntrinsics::_linkToVirtual) {
     oop rcvr = cast_to_oop((void*) top[target->size_of_parameters()]);
     if (rcvr == nullptr) return nullptr;

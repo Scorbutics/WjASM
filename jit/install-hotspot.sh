@@ -74,6 +74,55 @@ for v in ('<true, true>', '<true, false>', '<false, false>'):
 open(p, 'w').write(s)
 print('jit: main_loop has one interpreter')
 EOF3
+# A method handle's linkToVirtual and linkToInterface pop their MemberName, then may throw (a null receiver, no such
+# method). The exception's allocation may collect, and a collection finds the caller's arguments by the call's
+# signature from the top of its stack: without the MemberName, one word off, an int taken for a reference.
+# And linkToSpecial looks at its receiver, as other CPUs' does: a final or private method was run with a null this.
+python3 - "$Z/methodHandles_zero.cpp" <<'EOF4'
+import sys
+p = sys.argv[1]; s = open(p).read()
+if 'wjasm_unpop' in s:
+    print('jit: method handles already throw with their arguments in place'); sys.exit(0)
+def rep(a, b, n):
+    global s
+    assert s.count(a) == n, (n, a)
+    s = s.replace(a, b)
+rep('void MethodHandles::throw_AME(', '''// popFromStack undone: nothing has run since, so the popped word is still there.
+static void wjasm_unpop(interpreterState istate) { istate->set_stack(istate->stack() - 1); }
+
+void MethodHandles::throw_AME(''', 1)
+i = s.index('int MethodHandles::method_handle_entry_linkToInterface(')
+head, s = s[:i], s[i:]
+rep('    throw_NPE(THREAD);', '    wjasm_unpop(istate);\n    throw_NPE(THREAD);', 2)  # linkToInterface, linkToVirtual
+rep('    throw_AME(recv->klass(), target, THREAD);', '    wjasm_unpop(istate);\n    throw_AME(recv->klass(), target, THREAD);', 1)
+s = head + s
+rep("""  oop vmentry = popFromStack(THREAD);
+
+  Method* vmtarget = (Method*) java_lang_invoke_MemberName::vmtarget(vmentry);
+
+  invoke_target(vmtarget, THREAD);
+""", """  oop vmentry = popFromStack(THREAD);
+
+  Method* vmtarget = (Method*) java_lang_invoke_MemberName::vmtarget(vmentry);
+
+  if (method->intrinsic_id() == vmIntrinsics::_linkToSpecial) {
+    InterpreterFrame *frame = THREAD->top_zero_frame()->as_interpreter_frame();
+    interpreterState istate = frame->interpreter_state();
+    intptr_t* topOfStack = istate->stack();
+    int numArgs = vmtarget->size_of_parameters();
+    oop recv = STACK_OBJECT(-numArgs);
+    if (recv == nullptr) {
+      wjasm_unpop(istate);
+      throw_NPE(THREAD);
+      return 0;
+    }
+  }
+
+  invoke_target(vmtarget, THREAD);
+""", 1)
+open(p, 'w').write(s)
+print('jit: method handles throw with their arguments in place')
+EOF4
 # The link: a table that can grow, and the JS that instantiates compiled code on each thread.
 python3 - "$S/build.sh" <<'EOF'
 import sys
