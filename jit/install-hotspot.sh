@@ -8,13 +8,15 @@ S="$(cd "$(dirname "$0")/.." && pwd)"
 Z="$S/deps/jdksrc/src/hotspot/cpu/zero"
 # In HotSpot: the tier (no C++ library: HotSpot's objects may not use the global operator new) and the
 # translator's C interface.
-for f in "$S"/jit/hotspot/* "$S/jit/jit_module.h"; do cmp -s "$f" "$Z/${f##*/}" || cp "$f" "$Z/"; done  # what did not change is not rebuilt
-# The translator itself (it uses the C++ library): objects of their own, handed to the final link.
+for f in "$S"/jit/hotspot/* "$S/jit/jit_module.h" "$S/jit/jit_leaf.h"; do cmp -s "$f" "$Z/${f##*/}" || cp "$f" "$Z/"; done  # what did not change is not rebuilt
+# The translator itself (it uses the C++ library), and the leaves (with vectors): objects of their own, handed to
+# the final link.
 source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
 mkdir -p "$S/build/jit"
 for f in bytecode_jit jit_module; do
   em++ -std=c++17 -O2 -pthread -fno-exceptions -fno-rtti -c "$S/jit/$f.cpp" -o "$S/build/jit/$f.o"
 done
+em++ -std=c++17 -O3 -msimd128 -pthread -fno-exceptions -fno-rtti -c "$S/jit/jit_leaf.cpp" -o "$S/build/jit/jit_leaf.o"
 python3 - "$Z/aot_zero.cpp" <<'EOF'
 import sys
 p = sys.argv[1]; s = open(p).read()
@@ -168,7 +170,7 @@ if 'jit/jit_install.js' in s:
     print('jit: build.sh already links it'); sys.exit(0)
 a = '--js-library $S/snap/snap.js'
 assert s.count(a) == 1
-s = s.replace(a, a + ' -sALLOW_TABLE_GROWTH --js-library $S/jit/jit_install.js $S/build/jit/bytecode_jit.o $S/build/jit/jit_module.o')
+s = s.replace(a, a + ' -sALLOW_TABLE_GROWTH --js-library $S/jit/jit_install.js $S/build/jit/bytecode_jit.o $S/build/jit/jit_module.o $S/build/jit/jit_leaf.o')
 open(p, 'w').write(s)
 print('jit: build.sh links jit/jit_install.js with a growable table')
 EOF

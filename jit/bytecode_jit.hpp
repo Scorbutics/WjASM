@@ -70,6 +70,7 @@ struct Layout {
   int tlab_top = -1, tlab_end = -1;
   int super_check_offset = 0, locks = 0;
   uint32_t weak_memory = 0;
+  int callee_writes = 0;
 };
 
 struct Handler { int start, end, handler; };
@@ -107,7 +108,10 @@ struct MethodIn {
   uint32_t fmod = 0;     // (f64, f64) -> f64
   uint32_t resume = 0;   // (frame, the helper's result) -> (): the interpreter finishes the method (rewound)
   uint32_t invoke = 0;   // (frame, bci, WjitInline's a, the receiver (1: a static method), tos) -> i32: as op
-  uint32_t leaf = 0;     // (frame, WJIT_LEAF_..., a, b) -> i32: jit_module.h; it neither parks nor throws
+  uint32_t vm_leaf = 0;     // (frame, WJIT_LEAF_..., a, b) -> i32: jit_module.h; it neither parks nor throws
+  // The types of the functions called through the table: 6 ints to an int (the leaves), and those of one, two and
+  // three doubles. As few as will do: every module has them, used or not (wjit_merge_modules).
+  uint32_t leaf = 0, math1 = 0, math2 = 0, math3 = 0;
   uint32_t site_kind = 0;  // (frame) -> i32: the kind of the site that unwound (from the method's table)
 };
 

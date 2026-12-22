@@ -685,7 +685,11 @@ class Translator {
         if (guarded) { otherwise(); invoke(i, pre, p, r.a); close(); }
         return true;
       }
-      case WJIT_BITS: case WJIT_GET_CLASS: return intrinsic(i, pre, p, r);
+      case WJIT_VOLATILE: return volatile_field(i, pre, p, r);
+      case WJIT_BITS: case WJIT_GET_CLASS: case WJIT_INTRINSIC:
+        if (intrinsic(i, pre, p, r)) return true;
+        if (pure_) leave(); else invoke(i, pre, p, r.a);
+        return true;
       default: return false;
     }
   }
@@ -705,6 +709,7 @@ class Translator {
     mem(o, align, (uint32_t) offset);
   }
   void null_check(int bci, uint32_t ref, const std::vector<char>& s) {
+    if (receiver_) return;
     get(ref); u8(op::i32_eqz);
     open_if(); throw_(bci, 0, [&] { i32c(0); }, [&] { i32c(0); }, s); close();
   }

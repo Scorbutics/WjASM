@@ -12,7 +12,8 @@ JDK="${JDK:-$S/deps/jdk-27.0.1.1+4}"; export PATH="$JDK/bin:$PATH"
 export LC_ALL=C.UTF-8  # the answers hold more than ASCII, which the host JVM prints as its locale says
 N=$(nproc); JOBS="${JOBS:-$((N < 4 ? N : 4))}"
 mkdir -p "$B"
-javac -d "$B" "$S"/jit/test/JitProbe*.java || exit 2
+EXPORTS="--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED"  # JitProbeIntrinsics' Unsafe
+javac -nowarn $EXPORTS -d "$B" "$S"/jit/test/JitProbe*.java || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
 probe() {
   local c="$1" n="$2" label="$3"; shift 3
@@ -25,8 +26,8 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeHot JitProbeAlloc; do
-  java -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
+for c in JitProbe JitProbeObjects JitProbeHot JitProbeAlloc JitProbeIntrinsics; do
+  java $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 for c in JitProbeHandleNull JitProbeHandleGc; do
   java -cp "$B" "$c" > "$B/$c.host.txt" 2> /dev/null
@@ -52,6 +53,11 @@ WJASM_WEAK_MEMORY=1 start JitProbeAlloc JitProbeAlloc.weak "JitProbeAlloc (weak 
 # The default collector is G1, with which a reference's store always goes through the VM; bench/ and the page use Serial.
 start JitProbeHot "JitProbeHot.g1" "JitProbeHot (G1)" -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeHot
 start JitProbeAlloc "JitProbeAlloc.g1" "JitProbeAlloc (G1)" -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeAlloc
+# JDK methods with a fixed meaning and volatile fields: in place and as C functions, then as calls.
+for how in jit.intrinsics=true jit.loops=false jit.arraycopy=false jit.volatile=false jit.writes=false jit.intrinsics=false; do
+  start JitProbeIntrinsics "JitProbeIntrinsics.$how" "JitProbeIntrinsics ($how)" $EXPORTS -Djit.threshold=20 -Djit.only=JitProbeIntrinsics "-D$how"
+done
+start JitProbeIntrinsics "JitProbeIntrinsics.g1" "JitProbeIntrinsics (G1)" $EXPORTS -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeIntrinsics
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
 exit $fail

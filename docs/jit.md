@@ -407,3 +407,51 @@ java.base's 111.8 MB of modules for no program's gain. The other two stay in the
 
 `WJASM_WEAK_MEMORY=1` in Node's environment makes the VM answer that the machine is weakly ordered (`jvm.sh` and `snap.sh`
 do it); no ARM machine has run this yet.
+
+## Intrinsics, volatile fields, callees that write (2026-12-22)
+
+A native method cost a frame, two changes of thread state and a libffi call, and every program makes them by the
+hundred thousand: `Unsafe`, `System.arraycopy`, hashes. What HotSpot calls intrinsics (C1's list, and the string and
+array loops C2 has stubs for) is compiled in place of the call. `jit/hotspot/jit_intrinsics.inline.hpp` says what a
+method is, `jit/translate_intrinsics.inc` emits it.
+
+- **Few instructions** are emitted: `Unsafe`'s accesses (volatile ones and exchanges as wasm atomics, a reference's
+  with its card), `currentThread`, a hash already in the mark word, `Reference.get`, `checkIndex`, `Math`'s and the bit
+  operations that wasm has.
+- **The rest are leaves**: C functions that cannot park, throw or let a GC run, so nothing is spilled for them. A C
+  function's address is its index in the program's table, the same in every thread and in a restored snapshot, so
+  compiled code needs one import, the table, for all of them. A leaf that answers 0 did nothing, and the real call
+  is made: `arraycopy` out of bounds or with elements to check, `clone` and `allocateInstance` with the thread's
+  buffer full. `jit/jit_leaf.cpp` has the loops; `jit/test/leaf.sh` compares them with the Java code, natively.
+- **Math** is HotSpot's C fdlibm, bit for bit the Java port that ran before (`JitProbeIntrinsics.fdlibm`).
+- **Volatile fields** are atomics in place.
+- **A small callee that writes** may be in its caller's code (`translate_calls.inc`), as long as nothing after its
+  first write can need the real call, which would write again: `dirty_`, followed along each path.
+
+A callee given up must leave nothing behind (`give_up`). Its unused wasm locals once stayed; V8's baseline compiler
+keeps every local in the machine frame, so a deep recursion ended at V8's limit, a RangeError and no JVM, before Zero
+could throw its StackOverflowError. `JitProbeIntrinsics.overflow` fails without it.
+
+Switches: `-Djit.intrinsics=false`, and within it `-Djit.arraycopy=false`, `-Djit.loops=false`; `-Djit.volatile=false`;
+`-Djit.writes=false`.
+
+`bench/run.js`, 5 rounds, a shared 4-core cloud machine (Xeon at 2.1 GHz, Node 22), against the build before: the 16
+programs take 19 to 22% less when warm (two runs), none slower; serialization 37 to 39% less, json 34%, xml-dom 23%, big-integers,
+matrix-multiply, n-queens and gzip nothing. First runs: 13% less in one run, 1% in the other, so not settled. The 43 operations
+take 56% less, on a noisy machine. What a program takes more without each part, and its bytes in `check.sh`'s java.base:
+
+| off | warm, of the programs tried | bytes |
+|---|---|---|
+| `jit.intrinsics` | sha-256 +86%, serialization +49%, threads +47%, collections +44%, streams +37%, json +22% (within noise) | 511,655 |
+| ... `jit.arraycopy` | text-format +20%; json, collections, streams, serialization +5 to 17%, about the noise | in it |
+| ... `jit.loops` | xml-dom +6%; streams +15%, the others +2 to 5%, within the noise | in it |
+| `jit.writes` | garbage +35% (constructors); streams, collections, xml-dom nothing beyond the noise | 826,650 |
+| `jit.volatile` | nothing beyond the noise (threads +9%); the operation takes 83% less | 23,102 |
+
+115,234,056 bytes in all, from 111,752,313. 36 bytes of each module, 2.2 MB of that, are the imported table and the types
+of what is called through it; modules merged into a group share them.
+
+Tried and dropped: callees with exception handlers in their caller's code (no program gained, xml-dom took 10% less
+without); a faster way to the natives that are left (javac makes 91 thousand such calls where it made 1.76 million,
+serialization 41 thousand, collections and threads none). C2's stubs for digests and BigInteger were written in C and
+left out before any timing in the engine: C1 has none.

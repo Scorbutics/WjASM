@@ -31,7 +31,7 @@
   // The leaf (jit_alloc.inline.hpp's jit_leaf): no safepoint, no exception. What it cannot do it answers 0 to, having
   // changed nothing, and the helper runs the bytecode. Shared code for what is too long to repeat at each place.
   template <typename A, typename B> void leaf(uint32_t what, A a, B b) {
-    get(P_FRAME); i32c((int32_t) what); a(); b(); call(m_.leaf);
+    get(P_FRAME); i32c((int32_t) what); a(); b(); call(m_.vm_leaf);
   }
 
   // WJIT_NEW_ARRAY: in the thread's buffer.

@@ -8,6 +8,7 @@
 #include "aot_zero.hpp"
 #include "jit_zero.hpp"
 #include "jit_module.h"
+#include "jit_leaf.h"
 #include "classfile/javaClasses.inline.hpp"
 #include "classfile/vmClasses.hpp"
 #include "classfile/vmIntrinsics.hpp"
@@ -378,8 +379,9 @@ static int jit_entry(Method* m, intptr_t base, JavaThread* thread) { return jit_
 static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
 static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
+static bool jit_intrinsics = true, jit_arraycopy = true, jit_loops = true, jit_volatile = true, jit_writes = true;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
-static volatile int jit_compiled = 0;
+static volatile int jit_compiled = 0, jit_bytes = 0;
 volatile int jit_counting = 0;  // aot_profile counts for the JIT (aot_zero.hpp)
 
 static void jit_settings() {
@@ -404,6 +406,16 @@ static void jit_settings() {
   jit_arrays = arrays == nullptr || strcmp(arrays, "false") != 0;
   const char* locks = Arguments::get_property("jit.locks");
   jit_locks = locks == nullptr || strcmp(locks, "false") != 0;
+  const char* intrinsics = Arguments::get_property("jit.intrinsics");  // -Djit.intrinsics=false: JDK methods by their calls (jit_intrinsic)
+  jit_intrinsics = intrinsics == nullptr || strcmp(intrinsics, "false") != 0;
+  const char* copies = Arguments::get_property("jit.arraycopy");       // -Djit.arraycopy=false: of those, System.arraycopy
+  jit_arraycopy = copies == nullptr || strcmp(copies, "false") != 0;
+  const char* loops = Arguments::get_property("jit.loops");            // -Djit.loops=false: of those, the loops over arrays (jit_loop)
+  jit_loops = loops == nullptr || strcmp(loops, "false") != 0;
+  const char* volatiles = Arguments::get_property("jit.volatile");     // -Djit.volatile=false: volatile fields through jit_op
+  jit_volatile = volatiles == nullptr || strcmp(volatiles, "false") != 0;
+  const char* writes = Arguments::get_property("jit.writes");         // -Djit.writes=false: a small callee that writes is called
+  jit_writes = writes == nullptr || strcmp(writes, "false") != 0;
   const char* names = Arguments::get_property("jit.names");    // -Djit.names=true: Java names in wasm profiles
   jit_names = names != nullptr && strcmp(names, "true") == 0;
   const char* stats = Arguments::get_property("jit.stats");    // -Djit.stats=true: counts for jit_stats_text
@@ -444,8 +456,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* jit_stats_text(int top) {
   if (text == nullptr) text = (char*) malloc(size);
   if (sorted == nullptr) sorted = (const JitCount**) malloc(slots * sizeof(JitCount*));
   if (text == nullptr || sorted == nullptr) return "";
-  int at = snprintf(text, size, "modules %d compiled %d groups %d\ndirect calls %u\ncallees compiled %u native %u synchronized %u other %u\n",
-                    jit_published, jit_compiled, jit_group_count, jit_direct_calls, jit_callees[CALLEE_COMPILED], jit_callees[CALLEE_NATIVE],
+  int at = snprintf(text, size, "modules %d compiled %d groups %d bytes %d\ndirect calls %u\ncallees compiled %u native %u synchronized %u other %u\n",
+                    jit_published, jit_compiled, jit_group_count, jit_bytes, jit_direct_calls, jit_callees[CALLEE_COMPILED], jit_callees[CALLEE_NATIVE],
                     jit_callees[CALLEE_SYNCHRONIZED], jit_callees[CALLEE_OTHER]);
   for (int op = 0; op < 256; op++) {
     if (jit_op_counts[op] == 0) continue;
@@ -548,8 +560,13 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
   memset(out, 0, sizeof *out);
   switch (c) {
     case Bytecodes::_getfield: case Bytecodes::_putfield: {  // its offset is jit_field_offset's
-      if (cp->resolved_field_entry_at(Bytes::get_native_u2(pc + 1))->is_resolved(c)) return 0;
-      out->kind = WJIT_COLD;
+      u2 index = Bytes::get_native_u2(pc + 1);
+      ResolvedFieldEntry* e = cp->resolved_field_entry_at(index);
+      if (!e->is_resolved(c)) { out->kind = WJIT_COLD; return 1; }
+      if (!e->is_volatile() || !jit_volatile) return 0;
+      out->kind = WJIT_VOLATILE;
+      out->b = (uint32_t) e->field_offset();
+      out->t = (char) cp->signature_ref_at(index, c)->char_at(0);
       return 1;
     }
     case Bytecodes::_invokeinterface: {
@@ -561,8 +578,8 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
       u2 index = Bytes::get_native_u2(pc + 1);
       ResolvedFieldEntry* e = cp->resolved_field_entry_at(index);
       if (!e->is_resolved(c)) { out->kind = WJIT_COLD; return 1; }
-      if (e->is_volatile()) return 0;
-      out->kind = WJIT_STATIC;
+      if (e->is_volatile() && !jit_volatile) return 0;
+      out->kind = e->is_volatile() ? WJIT_VOLATILE : WJIT_STATIC;
       out->a = (uint32_t) (uintptr_t) e->field_holder()->java_mirror_handle().ptr_raw();
       out->b = (uint32_t) e->field_offset();
       out->t = (char) cp->signature_ref_at(index, c)->char_at(0);
@@ -750,6 +767,7 @@ static address jit_compile(Method* m) {
   w.secondary_cache = in_bytes(Klass::secondary_super_cache_offset());
   w.klass_flags = in_bytes(Klass::misc_flags_offset());
   w.klass_mirror = in_bytes(Klass::java_mirror_offset());
+  w.callee_writes = jit_writes;
   w.finalizer_bit = KlassFlags::_misc_has_finalizer;
   w.mark = (uint32_t) markWord::prototype().value();
   w.thread_tlab_top = UseTLAB ? in_bytes(JavaThread::tlab_top_offset()) : -1;
@@ -797,7 +815,7 @@ static address jit_compile(Method* m) {
   e->cache = m->constants()->cache();
   e->mirror = m->method_holder()->java_mirror_handle().ptr_raw();
   e->code = m->code_base();
-  jit_compiled++;
+  jit_compiled++; jit_bytes += module_len;
   if (jit_log) fprintf(stderr, "[jit] compiled %s.%s%s: %d bytes of wasm, table index %d\n", holder, m->name()->as_C_string(), sig, module_len, index);
   return (address) e;
 }

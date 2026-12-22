@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <deque>
@@ -59,14 +60,78 @@ static std::deque<Small> small;
 static std::map<std::string, std::vector<uint32_t>> small_of;  // "s" or "v" and the descriptor -> index + 1
 static int small_asked = 0;
 
-// Every getfield / putfield as resolved, at a made-up offset: the inline field code is validated too.
+// WJIT_OFF: what to do without, as the switches of the same names ("intrinsics volatile writes"), to see
+// what each costs in bytes.
+static bool off(const char* what) { const char* o = getenv("WJIT_OFF"); return o != nullptr && strstr(o, what) != nullptr; }
+static const bool no_intrinsics = off("intrinsics"), no_volatile = off("volatile");
+
+// Every getfield / putfield as resolved, at a made-up offset (but one in five, volatile: resolved's): the
+// inline field code is validated too.
 static int field(void* c, int bci, int* offset) {
-  (void) c; (void) bci;
+  (void) c;
+  if (bci % 5 == 0 && !no_volatile) return 0;
   *offset = 16;
   return 1;
 }
 
-static bool off(const char* what) { static const char* v = getenv("CHECK_OFF"); return v && strstr(v, what); }
+// Descriptors JDK methods with a fixed meaning have: each as one of them, by bci.
+static bool intrinsic(const std::string& d, bool is_static, int bci, WjitInline* out) {
+  struct Shape { const char* d; bool is_static; int what; char t; uint32_t c, d2; };
+  static const Shape shapes[] = {
+    {"(D)D", true, WJIT_I_MATH, 'D', 77, 0}, {"(DD)D", true, WJIT_I_MATH, 'D', 78, 0}, {"(DDD)D", true, WJIT_I_MATH, 'D', 79, 0}, {"(FFF)F", true, WJIT_I_MATH, 'F', 80, 0},
+    {"()J", true, WJIT_I_MATH, 'J', 81, 0}, {"()Ljava/lang/Thread;", true, WJIT_I_THREAD, 'L', 700, 0},
+    {"(D)D", true, WJIT_I_UNARY, 'D', 0x9f, 0},
+    {"(DD)D", true, WJIT_I_BINARY, 'D', 0xa4, 0},
+    {"(F)F", true, WJIT_I_UNARY, 'F', 0x8b, 0}, {"(FF)F", true, WJIT_I_BINARY, 'F', 0x97, 0},
+    {"(II)I", true, WJIT_I_CHOOSE, 'I', 0x48, 0}, {"(JJ)J", true, WJIT_I_CHOOSE, 'J', 0x53, 0},
+    {"(I)I", true, WJIT_I_ABS, 'I', 0, 0}, {"(J)J", true, WJIT_I_ABS, 'J', 0, 0},
+    {"(I)I", true, WJIT_I_SWAP, 'I', 0, 0}, {"(J)J", true, WJIT_I_SWAP, 'J', 0, 0}, {"(S)S", true, WJIT_I_SWAP, 'S', 0, 0}, {"(C)C", true, WJIT_I_SWAP, 'C', 0, 0},
+    {"(I)I", true, WJIT_I_UNARY, 'I', 0x67, 0}, {"(J)I", true, WJIT_I_UNARY, 'J', 0x79, 1},
+    {"(Ljava/lang/Object;)I", true, WJIT_I_HASH, 0, 0, 7}, {"()I", false, WJIT_I_HASH, 0, 0x3000, 7},
+    {"()Ljava/lang/Object;", false, WJIT_I_FIELD, 'L', 8, 0}, {"(Ljava/lang/Object;)Z", false, WJIT_I_FIELD_IS, 'L', 8, 0},
+    {"()Ljava/lang/Object;", false, WJIT_I_LEAF, 0, 90, WJIT_LEAF_REF | WJIT_LEAF_GUARD | WJIT_LEAF_WRITES},
+    {"(Ljava/lang/Object;)Z", false, WJIT_I_LEAF, 0, 91, WJIT_LEAF_VALUE | 1},
+    {"(IILjava/util/function/BiFunction;)I", true, WJIT_I_CHECK_INDEX, 'I', 0, 0}, {"(JJLjava/util/function/BiFunction;)J", true, WJIT_I_CHECK_INDEX, 'J', 0, 0},
+    {"([BI)C", true, WJIT_I_CHAR, 'C', 0, 0}, {"([BII)V", true, WJIT_I_PUT_CHAR, 'C', 0, 0}, {"()V", false, WJIT_I_FENCE, 0, 0, 0},
+  };
+  const int n = (int) (sizeof shapes / sizeof shapes[0]);
+  auto is = [&](int what, char t, uint32_t c, uint32_t d2) { out->kind = WJIT_INTRINSIC; out->b = (uint32_t) what; out->t = t; out->c = c; out->d = d2; return true; };
+  for (int k = 0; k < n; k++) {
+    const Shape& s = shapes[(k + bci) % n];
+    if (d != s.d || is_static != s.is_static) continue;
+    if (s.what != WJIT_I_HASH && !(s.d2 & WJIT_LEAF_GUARD) && !is_static) out->a &= ~1u;
+    return is(s.what, s.t, s.c, s.d2);
+  }
+  size_t close = d.find(')');
+  std::string args = d.substr(1, close - 1), ret = d.substr(close + 1);
+  const std::string object = "Ljava/lang/Object;";
+  uint32_t v = (uint32_t) (bci >> 1) & 1;
+  if (!is_static && args.compare(0, object.size() + 1, object + "J") == 0) {
+    out->a &= ~1u;
+    std::string rest = args.substr(object.size() + 1);
+    char t = rest.empty() ? ret[0] : rest[0];
+    if (rest.empty() && ret != "V") return is(WJIT_I_LOAD, t, 0, v);
+    std::string x = t == 'L' ? object : std::string(1, t);
+    if (ret == "V" && rest == x) return is(WJIT_I_STORE, t, 0, v);
+    if (t == 'F' || t == 'D' || t == 'Z' || t == 'C') return false;
+    if (ret == "Z" && rest == x + x) return is(WJIT_I_CAS, t, 0, 0);
+    if (ret == x && rest == x + x) return is(WJIT_I_EXCHANGE, t, 0, 0);
+    if (ret == x && rest == x) return is(v || t == 'L' ? WJIT_I_GET_SET : WJIT_I_GET_ADD, t, 0, 0);
+    return false;
+  }
+  if (!is_static || bci % 3) return false;
+  uint32_t mask = 0; int count = 0;
+  for (size_t i = 0; i < args.size(); i++, count++) {
+    char t = args[i];
+    if (t == 'F' || t == 'D') return false;
+    if (t == 'L' || t == '[') mask |= 1u << count;
+    while (args[i] == '[') i++;
+    if (args[i] == 'L') i = args.find(';', i);
+  }
+  if (count > 6) return false;
+  uint32_t kind = ret == "V" ? WJIT_LEAF_DONE | WJIT_LEAF_WRITES : ret[0] == 'L' || ret[0] == '[' ? WJIT_LEAF_REF : ret == "I" ? WJIT_LEAF_VALUE : 0;
+  return kind != 0 && is(WJIT_I_LEAF, 0, 99, kind | mask);
+}
 
 // Every kind of resolved bytecode, made up, its variants by bci: that code is validated too.
 static int resolved(void* c, int bci, WjitInline* out) {
@@ -74,11 +139,15 @@ static int resolved(void* c, int bci, WjitInline* out) {
   const uint8_t* p = x->code + bci;
   const Cp& cp = *x->cp;
   auto ref = [&] { return (p[1] << 8) | p[2]; };
-  *out = WjitInline{0, 0x1000, 16, (uint32_t) (bci & 1), 0, 0};
+  *out = WjitInline{0, 0x1000, 16, (uint32_t) (bci & 1), 0, 0, 0};
   if (bci % 11 == 10) { out->kind = WJIT_COLD; return 1; }
   switch (p[0]) {
     case 18: case 19: out->kind = bci & 1 ? WJIT_ELEMENT : WJIT_MIRROR; return 1;
-    case 178: case 179: out->kind = WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
+    case 180: case 181:
+      if (bci % 5 != 0) return 0;
+      out->kind = WJIT_VOLATILE; out->a = 0; out->t = cp.descriptor_of(ref())[0];
+      return 1;
+    case 178: case 179: out->kind = bci % 7 == 0 && !no_volatile ? WJIT_VOLATILE : WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
     case 187: out->kind = WJIT_NEW; out->b = bci & 1 ? 8 : 40; return 1;
     case 188: case 189: {
       if (off("arrays")) return 0;
@@ -95,8 +164,9 @@ static int resolved(void* c, int bci, WjitInline* out) {
       if (d == "()V" && p[0] == 183) out->kind = WJIT_OBJECT_INIT;
       else if (d == "()Ljava/lang/Class;" && p[0] == 182) out->kind = WJIT_GET_CLASS;
       else if (p[0] == 184 && (d == "(F)I" || d == "(I)F" || d == "(D)J" || d == "(J)D")) out->kind = WJIT_BITS;
+      else if (!no_intrinsics && bci % 4 != 3 && intrinsic(d, p[0] == 184, bci, out)) {}
       else if (d[1] == ')' && r != 'V') { out->kind = p[0] == 184 ? WJIT_STATIC : WJIT_GETTER; out->t = r; }
-      if (out->kind == WJIT_CALL) {
+      if (out->kind == WJIT_CALL || out->kind == WJIT_INTRINSIC) {
         auto it = small_of.find((p[0] == 184 ? "s" : "v") + d);
         if (it != small_of.end()) out->m = it->second[(size_t) bci % it->second.size()];
       }
@@ -196,8 +266,8 @@ int main(int argc, char** argv) {
             m.klass = 4; m.bool_array_klass = 0x1234;
             m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
             m.card_base = 0x2000; m.card_shift = 9; m.element_klass = 80; m.secondary_cache = 24; m.klass_flags = 20;
-            m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208;
-// Without one of them, for its size and the code it replaces: CHECK_OFF=stores,arrays,locks,order.
+            m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208; m.callee_writes = !off("writes");
+// Without one of them, for its size and the code it replaces: WJIT_OFF=stores,arrays,locks,order.
             if (!off("stores")) m.super_check_offset = 16;
             m.locks = !off("locks");
             if (!off("order")) m.weak_memory = 0x3000;
