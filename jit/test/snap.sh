@@ -13,7 +13,7 @@ mkdir -p "$B"
 # Answers that do not depend on the snapshot (its own line and the thread count do).
 answers() { grep -E '^(state sum|class stamp|waiter saw|string hash)' "$1"; }
 node "$S/snap/jvm-node.js" run "$SITE" "$B" -cp /work/host SnapProbe > "$B/plain.txt" 2>&1
-node "$S/snap/jvm-node.js" snapshot "$SITE" "$B" "$B/jit.snap" -Djit=true "${FLAGS[@]}" -cp /work/host SnapProbe snap > "$B/taken.txt" 2>&1
+node "$S/snap/jvm-node.js" snapshot "$SITE" "$B" "$B/jit.snap" -Djit=true -XX:+UseSerialGC "${FLAGS[@]}" -cp /work/host SnapProbe snap > "$B/taken.txt" 2>&1
 echo "snapshot: $(ls -la "$B/jit.snap" 2>/dev/null | awk '{print $5}') bytes"
 node "$S/snap/jvm-node.js" restore "$SITE" "$B" "$B/jit.snap" > "$B/restored.txt" 2>&1
 grep -E 'Snap.take' "$B/restored.txt"
