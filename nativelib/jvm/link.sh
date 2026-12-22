@@ -41,13 +41,17 @@ em++ -pthread -O2 "${PIC[@]}" -std=c++20 -mexception-handling $INC -I"$I/deps/li
 # (sowasm's -DECV_PROVIDED_MAIN). The site keeps it, for sowasm's tools/imports.py to check an app's libraries against.
 em++ -pthread -O1 -std=c++20 -mexception-handling $INC -I"$I/deps/libffi-wasm/include" -I"$CR" -I"$SB/elfconv/backend/remill/include" \
   -DECV_GLES -DECV_MODULES -DECV_JVM ${JIT:+-DECV_JIT} -DECV_TABLE_SLOTS=$SLOTS -DECV_EXTENSIONS="\"$OUT/extensions.h\"" -DECV_PROVIDED_MAIN -w \
-  -sASSERTIONS=0 -sERROR_ON_UNDEFINED_SYMBOLS=0 -sWARN_ON_UNDEFINED_SYMBOLS=0 -Wl,--unresolved-symbols=ignore-all -sEXIT_RUNTIME \
+  -Wl,--wrap=emscripten_futex_wait -sASSERTIONS=0 -sERROR_ON_UNDEFINED_SYMBOLS=0 -sWARN_ON_UNDEFINED_SYMBOLS=0 -Wl,--unresolved-symbols=ignore-all -sEXIT_RUNTIME \
   -o "$OUT/provided.js" "$CR/ecv_rt.cpp"
 node "$OUT/provided.js" > "$OUT/sowasm.provided"
 # ecv_rt.o has the first word on dlopen, dlsym and ffi_call: the program's own get other names.
 emcc -pthread -O2 "${PIC[@]}" -I"$I/deps/libffi-wasm/include" -D__wrap_ffi_call=ecv_next_ffi_call -c -o "$OUT/snap_ffi.o" "$I/browser-jvm/port/shim/snap_ffi.c"
+# The snapshots' own, from this checkout's snap/: its futex wait wrapper hands each wait on to sowasm's ecv_futex_wait.
+emcc -pthread -O2 "${PIC[@]}" -c -o "$OUT/snap.o" "$S/snap/snap.c"
 EXTRA=("$OUT/ecv_rt.o" "$@")
-LINK_EXTRA=(-sTABLE_BASE=$SLOTS -sPRINTF_LONG_DOUBLE=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES2=1)
+# Every wait of the C library comes to sowasm (rt/errands.inc), through snap.c's wrapper when the JVM has one: a thread
+# that owns a WebGL context does there the GL calls of the other threads whose contexts share it.
+LINK_EXTRA=(-sTABLE_BASE=$SLOTS -sPRINTF_LONG_DOUBLE=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES2=1 -Wl,--wrap=emscripten_futex_wait)
 if [[ -n ${EXTRA_LINK:-} ]]; then
   while IFS= read -r e; do
     [[ -z $e || $e == \#* ]] && continue
@@ -84,6 +88,7 @@ for ((i = 0; i < ${#CMD[@]}; i++)); do
   if [[ "$a" == -o ]]; then NEW+=(-o "$OUT/java"); i=$((i + 1)); continue; fi
   if [[ "$a" == */emscripten/static_dlfcn.o ]]; then NEW+=("$OUT/static_dlfcn.o" "${EXTRA[@]}"); continue; fi
   if [[ "$a" == */shim/snap_ffi.o ]]; then a="$OUT/snap_ffi.o"; fi
+  if [[ "$a" == */shim/snap.o ]]; then a="$OUT/snap.o"; fi
   NEW+=("$a")
 done
 T0=$(date +%s)
