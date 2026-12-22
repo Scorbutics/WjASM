@@ -49,14 +49,13 @@ a = """inline void aot_profile(Method* m, bool backedge) {
 }"""
 assert s.count(a) == 1
 s = s.replace(a, """// The JIT's counts (jit_zero.cpp): the interpreter's entries of a method and its back-edges, in the word of the
-// Method where HotSpot has its entry for compiled callers, which Zero has none of (Method::link_method leaves 0).
+// Method where HotSpot has its entry for compiled callers, which Zero has none of (Method::link_method writes 0).
 // Racy, and enough. At jit_trigger an entry asks jit_hot, which compiles; so does one back-edge in jit_backedges,
 // once it has looked for a safepoint. jit_osr: the activation goes on in the method's compiled code.
 extern volatile int jit_trigger;
 extern bool jit_frames;  // the interpreter's frame in one pass (InterpreterFrame::build)
 static const int jit_backedges = 64;
 bool jit_hot(Method* m, address pc);
-int jit_start(Method* m);
 void jit_osr(interpreterState istate, JavaThread* thread);
 inline int* jit_counter(Method* m) { return (int*) ((address) m + in_bytes(Method::from_compiled_offset())); }
 inline int jit_count(Method* m) { unsigned* c = (unsigned*) jit_counter(m); return (int) (*c = *c + 1); }
@@ -83,7 +82,7 @@ def edit(p, done, reps):
 # The count's word starts at 0. (An entry for compiled callers is never called: there are none.)
 edit(share + '/oops/method.cpp', 'Uncounted', [("""  // Setup compiler entrypoint.  This is made eagerly, so we do not need
 """, """#ifdef ZERO
-  struct Uncounted { Method* m; ~Uncounted() { m->_from_compiled_entry = (address) (intptr_t) jit_start(m); } } uncounted = { this };  // the JIT's count (aot_zero.hpp)
+  struct Uncounted { Method* m; ~Uncounted() { m->_from_compiled_entry = nullptr; } } uncounted = { this };  // the JIT's count (aot_zero.hpp)
 #endif
   // Setup compiler entrypoint.  This is made eagerly, so we do not need
 """)])

@@ -46,8 +46,6 @@ static bool jit_stats = false;
 enum { CALLEE_COMPILED, CALLEE_NATIVE, CALLEE_SYNCHRONIZED, CALLEE_OTHER, CALLEE_KINDS };
 static unsigned jit_op_counts[256], jit_callees[CALLEE_KINDS], jit_direct_calls;
 static void jit_hit(Method* m);
-static int jit_size = 0, jit_call_weight = 0, jit_boost = 0;
-static inline void jit_warm(Method* m, int by);
 
 // The frame the compiled code gets: the AOT tier's, whether the interpreter finished the method, and
 // what to resume with when Asyncify unwound the code (bytecode_jit.hpp, SNAPSHOTS).
@@ -422,10 +420,6 @@ static void jit_settings() {
   const char* stats = Arguments::get_property("jit.stats");    // -Djit.stats=true: counts for jit_stats_text
   jit_stats = stats != nullptr && strcmp(stats, "true") == 0;
   jit_state = on != nullptr && strcmp(on, "true") == 0 ? 1 : 0;
-  const char* x;
-  if ((x = Arguments::get_property("jit.size")) != nullptr) jit_size = atoi(x);
-  if ((x = Arguments::get_property("jit.called")) != nullptr) jit_call_weight = atoi(x);
-  if ((x = Arguments::get_property("jit.boost")) != nullptr) jit_boost = atoi(x);
   const char* frames = Arguments::get_property("jit.frames");
   jit_frames = frames == nullptr || strcmp(frames, "false") != 0;
   const char* osr = Arguments::get_property("jit.osr");
@@ -643,7 +637,6 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
         }
       }
       out->kind = WJIT_CALL;
-      if (jit_boost != 0 && known != nullptr && !known->is_native()) jit_warm(known, jit_boost);
       if (known == nullptr || !known->method_holder()->is_linked()) return 1;
       // Not Object's own equals, hashCode, ...: a call of those is nearly always of an override.
       if ((out->a & 1) == 0 || known->method_holder() != vmClasses::Object_klass()) out->m = (uint32_t) (uintptr_t) known;
