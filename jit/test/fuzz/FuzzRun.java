@@ -104,6 +104,11 @@ public class FuzzRun {
     boolean ok = javac.getTask(null, fm, d, List.of("-g", "-nowarn", "-Xlint:none", "-proc:none", "--add-exports", "java.base/jdk.internal.misc=ALL-UNNAMED", "-cp", B.resolve("rt").toString(), "-d", classes.toString()), null, units).call();
     Map<String, String> bad = new LinkedHashMap<>();
     if (!ok) for (var x : d.getDiagnostics()) if (x.getKind() == Diagnostic.Kind.ERROR && x.getSource() != null) bad.putIfAbsent(x.getSource().getName().replaceAll("^/|\\.java$", ""), "line " + x.getLineNumber() + ": " + x.getMessage(null));
+    // javac itself failed (27.0.1 does for some switch expressions with a try in them), and says for no program.
+    if (!ok && bad.isEmpty()) {
+      if (sources.size() == 1) bad.put(sources.keySet().iterator().next(), "javac failed");
+      else for (var e : sources.entrySet()) bad.putAll(compile(classes, Map.of(e.getKey(), e.getValue())));
+    }
     return bad;
   }
   static void support(Path classes) throws IOException {

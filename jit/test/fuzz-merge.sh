@@ -4,10 +4,10 @@
 #   1 a bit of all, and the programs written by hand     2 locks, calls, lambdas and exceptions, with snapshots
 #   3 fields and arrays written by callees that throw    4 loops, allocation and locks, with snapshots
 #   5 volatile fields and atomics with threads           off: 1 again, with every switch of FUZZ_OFF off
-# Exit: 0 the same, 1 different, 2 could not run. What each run said is in build/jit-fuzz-merge/<run>.txt.
+# Exit: 0 the same, 1 different, 2 could not run. What each run said is in build/jit-fuzz-merge/<run>.txt (or by FUZZ_BUILD).
 set -uo pipefail
 cd "$(dirname "$0")/../.."; site="${1:?a site}"; shift
-O=build/jit-fuzz-merge; mkdir -p "$O"; worst=0
+O="${FUZZ_BUILD:-build/jit-fuzz}-merge"; mkdir -p "$O"; worst=0
 OFF="${FUZZ_OFF:--Djit.stores=false -Djit.arrays=false -Djit.locks=false -Djit.order=false -Djit.intrinsics=false -Djit.volatile=false -Djit.arraycopy=false -Djit.writes=false -Djit.loops=false -Djit.direct=false -Djit.interfaces=false -Djit.sync=false -Djit.handles=false -Djit.osr=false}"
 # run NAME ONLY CONFIGS seeds...
 run() {
