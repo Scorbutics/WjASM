@@ -32,9 +32,9 @@
     zero_ = new_local(I32); sp_ = new_local(I32);
     thr_ = new_local(I32); ist_ = new_local(I32); fn_ = new_local(I32); r64_ = new_local(I64); args_at_ = new_local(I32); spill_id_ = new_local(I32);
     get(P_FRAME); set(thr_);
-    get(P_LOCALS); i32c(4 * (m_.max_locals - 1) + c.frame_size); u8(op::i32_sub); set(P_FRAME);
-    get(P_FRAME); i32c(4); u8(op::i32_sub); set(zero_);
+    get(P_LOCALS); i32c(4 * (m_.max_locals - 1) + c.extra_size + 4); u8(op::i32_sub); set(zero_);
     get(zero_); i32c(4 + c.istate_size); u8(op::i32_sub); set(ist_);
+    get(ist_); i32c(c.frame_at); u8(op::i32_add); set(P_FRAME);
     get(ist_);
     slots_ = c.is_sync;
     for (const Insn& i : insns_) slots_ += i.op == MONITORENTER;
@@ -45,6 +45,12 @@
   // (jit_complete), and in one pass; or WJIT_FULL.
   void build_frame() {
     const WjitCalls& c = m_.calls;
+    if (c.compact & WJIT_COMPACT_FRAME) {
+      i32c((int32_t) c.entry); get(thr_); get(P_LOCALS); get(P_ASYNC); call(m_.frame); u8(op::i32_eqz);
+      open_if(); i64c(0); u8(op::return_); close();
+      return;
+    }
+    if (!m_.is_static) { get(P_LOCALS); load(0); u8(op::i32_eqz); open_if(); set_how(WJIT_NULL); i64c(0); u8(op::return_); close(); }
     get(sp_); get(P_ASYNC); load((uint32_t) c.a_limit); u8(op::i32_lt_u);
     open_if(); set_how(WJIT_FULL); i64c(0); u8(op::return_); close();
     auto put = [&](uint32_t base, int offset, auto value) { get(base); value(); store((uint32_t) offset); };
@@ -54,14 +60,9 @@
       if (n + 1 < m_.max_locals) { addr_local(n, 'J'); i64c(0); mem(op::i64_store, 2, 0); n++; }
       else { addr_local(n, 'A'); i32c(0); store(0); }
     }
-    put(P_FRAME, 0, local(thr_));
+    put(P_FRAME, 0, local(thr_));  // the istate's thread
     put(P_FRAME, c.f_stack, [&] { get(thr_); i32c(c.t_stack); u8(op::i32_add); });
-    put(P_FRAME, c.f_istate, local(ist_));
-    put(P_FRAME, c.f_method, constant(c.method));
-    put(P_FRAME, c.f_locals, local(P_LOCALS));
     put(P_FRAME, c.f_max_locals, constant((uint32_t) m_.max_locals));
-    put(P_FRAME, c.f_bailed, constant(0));
-    put(P_FRAME, c.f_code, constant(c.code));
     int zf = c.istate_size + 4;  // the ZeroFrame: its type below its link
     put(ist_, zf, [&] { get(thr_); load((uint32_t) c.t_top_frame); });
     put(ist_, zf - 4, constant(2));
@@ -149,6 +150,11 @@
     get(tk_); load((uint32_t) c.e_need); get(P_ASYNC); load((uint32_t) c.a_seen); u8(op::i32_le_u);
     u8(op::select); set(fn_);
   }
+  // Between a branch back and its target: likely to run more than once a call.
+  bool in_loop(int bci) const {
+    for (const Insn& i : insns_) for (int t : targets(i)) if (t <= bci && bci <= i.bci) return true;
+    return false;
+  }
   void direct(const Insn& i, const St& pre, const std::vector<char>& post, const WjitInline& r) {
     const WjitCalls& c = m_.calls;
     directs_ = true;
@@ -169,9 +175,14 @@
         if (r.fn != 0) i32c((int32_t) r.fn); else { i32c((int32_t) c.entry); load((uint32_t) c.e_fn); }  // itself: not known yet
         set(fn_);
       }
-      if (i.op != INVOKESTATIC && r.kind != WJIT_ADAPTER) { get(fn_); i32c(c.fn_npe); locals(); load(0); u8(op::select); set(fn_); }
+      // A null receiver is the callee's to find: WJIT_NULL.
     } else if (r.kind == WJIT_LINK) {
       link(r, pre.stack, locals);
+    } else if ((c.compact & (r.kind == WJIT_INTERFACE ? WJIT_COMPACT_INTERFACE : WJIT_COMPACT_VIRTUAL)) && !((c.compact & WJIT_IN_PLACE_IN_LOOPS) && in_loop(i.bci))) {
+      locals(); load(0); i32c((int32_t) (r.kind == WJIT_INTERFACE ? r.a : r.a - 1)); get(P_ASYNC);
+      call(r.kind == WJIT_INTERFACE ? m_.interface : m_.virtual_); u8(op::local_tee); body_.u32(r64_);
+      u8(op::i32_wrap_i64); set(ti_);
+      get(r64_); i64c(32); u8(op::i64_shr_u); u8(op::i32_wrap_i64); set(fn_);
     } else {
       u8(op::block); u8(op::void_);
       i32c(c.fn_npe); set(fn_);
@@ -236,36 +247,27 @@
     function_of();
     u8(op::end);
   }
-  // The exception block's start: a direct call may have ended there because the thread parks, or without room for
-  // the callee's frame, which this method then throws for.
+  // The exception block's start: a direct call may have ended there because the thread parks, or without a frame for the
+  // callee (no room, or no receiver), which this method then throws for (jit_throw).
   void after_direct() {
     get(P_ASYNC); load(0); open_if(); get(args_at_); set(exc_bci_); to_spill(); close();  // the callee's frame stays the top one
-    top_frame();
-    get(P_ASYNC); load((uint32_t) m_.calls.a_how); i32c(WJIT_FULL); u8(op::i32_eq);
-    open_if();
-    set_how(0);
-    i32c(0); set(fn_);
-    get(P_FRAME); get(exc_bci_); i32c(3); i32c(0); i32c(0); i32c(0); call(m_.throw_);
+    i32c(0); set(fn_);  // to rewind: not a call, but what follows
+    get(P_FRAME); get(exc_bci_); i32c(4); i32c(0); i32c(0); i32c(0); call(m_.throw_);
     get(P_ASYNC); load(0); open_if(); to_spill(); close();
-    close();
   }
   // Rewinding: the function it was in, given the same locals (all a compiled one needs, and Asyncify restores the
   // VM's own); its answer goes to jit_resume in the JitFrame.
-  template <typename When> void rewind_direct(When when) {
+  void rewind_direct() {
     const WjitCalls& c = m_.calls;
-    if (locks()) for (int kind : {R_LOCK, R_UNLOCK, R_UNLOCK_THREW}) { when(kind); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close(); }
-    when(R_DIRECT);
     get(P_FRAME); load((uint32_t) c.f_fn); set(fn_);
     get(fn_);
     open_if();
     get(thr_); get(P_FRAME); load((uint32_t) m_.layout.resume_bci); get(P_POLL); i32c(0); get(P_ASYNC); get(fn_);
     u8(op::call_indirect); body_.u32(m_.fn_type); body_.u32(0); set(r64_);
     get(P_ASYNC); load(0); open_if(); i64c(0); u8(op::return_); close();  // parks again, the same way
-    top_frame();
     get(P_FRAME); get(r64_); mem(op::i64_store, 2, (uint32_t) m_.layout.resume_bci);
     otherwise();
     get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.throw_);
-    close();
     close();
   }
   // ---- a callee in place of its call (bytecode_jit.hpp). Labels are known by their level: how many are open

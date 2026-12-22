@@ -92,10 +92,29 @@ patch('cpu/zero/entry_zero.hpp', 'jit_stub', [
 ('class ZeroEntry {\n', 'extern "C" jlong jit_stub(JavaThread*, intptr_t*, volatile uintptr_t*, Method*, int*);  // jit_zero.cpp\n\nclass ZeroEntry {\n'),
 ('  address _entry_point;\n', '  address _entry_point;\n  int _function;  // what compiled code calls: an index in the function table,\n  int _modules;   // once the thread has this many of the JIT\'s modules\n'),
 ('    _entry_point = entry_point;\n', '    _entry_point = entry_point;\n    _function = (int) (intptr_t) &jit_stub;\n    _modules = 0;\n'),
-('  static ByteSize entry_point_offset() {', '  void set_compiled(int function, int modules) { _function = function; _modules = modules; }\n  static ByteSize function_offset() { return byte_offset_of(ZeroEntry, _function); }\n  static ByteSize modules_offset() { return byte_offset_of(ZeroEntry, _modules); }\n  static ByteSize entry_point_offset() {'),
+('  static ByteSize entry_point_offset() {', '  void set_compiled(int function, int modules) { _function = function; _modules = modules; }\n  static ByteSize function_offset() { return byte_offset_of(ZeroEntry, _function); }\n  int function() const { return _function; }\n  int modules() const { return _modules; }\n  static ByteSize modules_offset() { return byte_offset_of(ZeroEntry, _modules); }\n  static ByteSize entry_point_offset() {'),
 ])
 patch('cpu/zero/bytecodeInterpreter_zero.hpp', 'JitLayout', [
 (' private:\n  interpreterState _self_link;\n', ' friend struct JitLayout;  // jit_zero.cpp\n private:\n  interpreterState _self_link;\n'),
+])
+patch('cpu/zero/bytecodeInterpreter_zero.hpp', 'An AotFrame, in its order', [
+(' private:\n  interpreterState _self_link;\n', ''' private:
+  // An AotFrame, in its order (jit_zero.cpp's JitFrame starts here): what compiled code needs of a frame it builds
+  // is this, and not a copy. _prev_link, which only debug printing reads, is then the ZeroStack.
+  JavaThread*           _thread;        // the vm's java thread pointer
+  interpreterState      _prev_link;     // previous interpreter state
+  interpreterState      _self_link;
+  Method*               _method;        // method being executed
+  intptr_t*             _locals;        // local variable pointer
+  frame_manager_message _result;        // result to frame manager
+'''),
+])
+patch('share/interpreter/zero/bytecodeInterpreter.hpp', 'the others are in', [
+('    JavaThread*           _thread;        // the vm\'s java thread pointer\n', '    // Some fields; the others are in bytecodeInterpreter_zero.hpp.\n'),
+('    intptr_t*             _locals;        // local variable pointer\n', ''),
+('    Method*               _method;        // method being executed\n', ''),
+('    frame_manager_message _result;        // result to frame manager\n', ''),
+('    interpreterState      _prev_link;     // previous interpreter state\n', ''),
 ])
 patch('cpu/zero/zeroInterpreter_zero.cpp', 'whatever lies between', [
 ('''  // Unwind the current frame

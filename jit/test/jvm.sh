@@ -25,7 +25,7 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeHot JitProbeCalls JitProbeFirst; do
+for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow; do
   java -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 names=(); pids=()
@@ -33,7 +33,7 @@ start() {
   while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n; done
   probe "$@" > "$B/$2.report" & pids+=($!); names+=("$2")
 }
-for c in JitProbe JitProbeObjects; do start "$c" "$c" "$c" -Djit.eager=true -Djit.only=JitProbe; done
+for c in JitProbe JitProbeObjects JitProbeUnresolved; do start "$c" "$c" "$c" -Djit.eager=true -Djit.only=JitProbe; done
 # The code for what is resolved (calls, casts, allocation, ...): compiled hot, once it is. Then without it.
 for how in jit.inline=true jit.callees=false jit.inline=false; do
   start JitProbeHot "JitProbeHot.$how" "JitProbeHot ($how)" -Djit.threshold=20 -Djit.only=JitProbeHot "-D$how"
@@ -42,6 +42,9 @@ done
 for how in jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
   start JitProbeCalls "JitProbeCalls.$how" "JitProbeCalls ($how)" -Djit.threshold=20 -Djit.only=JitProbeCalls "-D$how"
 done
+# Overflows in compiled code, the wasm engine having optimised it or not yet (warm: compiled before the first one. A deep
+# recursion that is still interpreted can end the wasm engine's stack first, whatever the JIT does).
+for t in 20 4000; do start JitProbeOverflow "JitProbeOverflow.$t" "JitProbeOverflow (jit.threshold=$t)" "-Djit.threshold=$t" -Dwarm=6000; done
 start JitProbeFirst JitProbeFirst JitProbeFirst -Djit.threshold=20 -Djit.only=JitProbeFirst -Djit.log=true
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done

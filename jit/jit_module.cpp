@@ -56,7 +56,11 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   m.fmod = mod.import_func("env", "jit_fmod", FuncType{{F64, F64}, {F64}});
   m.resume = mod.import_func("env", "jit_resume", FuncType{{I32, I32}, {}});
   m.site_kind = mod.import_func("env", "jit_site_kind", FuncType{{I32}, {I32}});
-  m.invoke = mod.import_func("env", "jit_invoke_k", FuncType{{I32, I32, I32, I32, I32}, {I32}});
+  // The same imports for every module of a process, so that wjit_merge_modules can join them: only what the mode uses.
+  if (!w->calls.on) m.invoke = mod.import_func("env", "jit_invoke_k", FuncType{{I32, I32, I32, I32, I32}, {I32}});
+  if (w->calls.compact & WJIT_COMPACT_FRAME) m.frame = mod.import_func("env", "jit_frame", FuncType{{I32, I32, I32, I32}, {I32}});
+  if (w->calls.compact & WJIT_COMPACT_VIRTUAL) m.virtual_ = mod.import_func("env", "jit_virtual", FuncType{{I32, I32, I32}, {I64}});
+  if (w->calls.compact & WJIT_COMPACT_INTERFACE) m.interface = mod.import_func("env", "jit_interface", FuncType{{I32, I32, I32}, {I64}});
   mod.import_memory("env", "memory", 1, 65536, true);
   m.calls = w->calls;
   if (m.calls.on) {

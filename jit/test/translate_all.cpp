@@ -132,10 +132,10 @@ static WjitCalls direct_calls(const char* desc, bool is_static) {
     if (*p == 'L') p = strchr(p, ';');
   }
   c.on = 1; c.method = 0x1000; c.cache = 0x1100; c.mirror = 0x1200; c.code = 0x1300; c.entry = 0x1400;
-  c.param_words = words; c.stack_words = 8; c.frame_size = 44; c.istate_size = 68; c.monitor_size = 8; c.o_obj = 4;
-  int at = 4;
-  for (int* p : {&c.f_stack, &c.f_istate, &c.f_method, &c.f_locals, &c.f_max_locals, &c.f_bailed, &c.f_code}) { *p = at; at += 4; }
-  c.f_fn = 36; at = 0;
+  c.param_words = words; c.stack_words = 8; c.extra_size = 8; c.istate_size = 68; c.frame_at = 36; c.monitor_size = 8; c.o_obj = 4;
+  if (const char* compact = getenv("JIT_COMPACT")) c.compact = atoi(compact);
+  c.f_stack = 4; c.f_max_locals = 20; c.f_fn = 44;
+  int at = 0;
   for (int* p : {&c.i_locals, &c.i_method, &c.i_mirror, &c.i_self, &c.i_bcp, &c.i_constants, &c.i_oop_temp, &c.i_monitor_base, &c.i_stack_base,
                  &c.i_stack, &c.i_stack_limit}) { *p = at; at += 4; }
   c.t_top_frame = 400; c.t_stack = 404; c.t_sp = 412; c.m_entry = 48; c.e_fn = 4; c.e_need = 8;
@@ -189,7 +189,7 @@ int main(int argc, char** argv) {
           std::string an = cp.utf8[r.u2()];
           uint32_t len = r.u4();
           size_t next = r.p + len;
-          if (an == "Code" && (!(flags & 0x0020) || direct_calls("()V", true).on)) {  // synchronized: with direct calls
+          if (an == "Code" && (!(flags & 0x0020) || getenv("JIT_SYNC") == nullptr) && (!(flags & 0x0020) || direct_calls("()V", true).on)) {  // synchronized: with direct calls
             r.u2();
             WjitMethod m{};
             m.max_locals = r.u2();

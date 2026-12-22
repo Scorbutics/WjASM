@@ -52,7 +52,13 @@ static void jit_hit(Method* m);
 // code: the method's first bytecode, for the bcp a call leaves in the frame.
 // A direct call (jit_calls.inline.hpp) that unwound: `called`, the table index of what it had called; its result
 // comes back in resume_exc_bci and it.
-struct JitFrame { AotFrame f; int bailed; int resume_site; int resume_exc_bci; int called; address code; };
+// In the frame compiled code builds (jit_direct), it lies over the BytecodeInterpreter's last fields and the ZeroFrame, and adds
+// two words, resume_exc_bci and called: `bailed` and `code` are not there then.
+struct JitFrame {
+  AotFrame f; int resume_site; int bcp_advance; intptr_t zero_frame[2];
+  int resume_exc_bci; int called;
+  int bailed; address code;
+};
 typedef jlong (*JitFn)(AotFrame* frame, intptr_t* locals, volatile uintptr_t* polling_word, intptr_t* stack_base, int* async);
 // A compiled method's entry: what Zero calls (jit_entry, given the entry itself as second argument), the
 // compiled function's table index, its result's descriptor character, its monitor slots, and its frame:
@@ -64,6 +70,7 @@ struct JitEntry {
   int stack_words, all_words;  // the expression stack; the whole frame with it and the extra locals
   ConstantPoolCache* cache; oop* mirror; address code;
   int params;                  // the arguments' words
+  Method* method; bool receiver, sync;
 };
 static const int* jit_sites_of(Method* m);
 static int jit_entry(Method* m, intptr_t base, JavaThread* thread);
@@ -88,13 +95,22 @@ extern "C" EMSCRIPTEN_KEEPALIVE int jit_poll(AotFrame* f, int bci, intptr_t* tos
 
 extern "C" EMSCRIPTEN_KEEPALIVE double jit_fmod(double a, double b) { return fmod(a, b); }
 
+static inline void jit_top_again(AotFrame* f);
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_throw(AotFrame* f, int bci, int kind, int a, int b, intptr_t* tos) {
   intptr_t* top = f->istate->stack();
   f->istate->set_stack(tos);
   switch (kind) {
     case 0: aot_throw_npe(*f, bci); break;
     case 1: aot_throw_aioobe(*f, bci, a, b); break;
-    case 3: f->istate->set_stack(top); ZeroStack::handle_overflow(f->thread); break;
+    case 4: {  // a direct call ended: threw, or has no frame
+      int how = jit_async.how;
+      jit_async.how = 0;
+      jit_top_again(f);
+      f->istate->set_stack(top);
+      if (how == WJIT_FULL) ZeroStack::handle_overflow(f->thread);
+      else if (how == WJIT_NULL) aot_throw_npe(*f, bci);
+      break;
+    }
     default: aot_throw_div0(*f, bci, a != 0); break;
   }
 }
@@ -110,16 +126,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE int jit_handler(AotFrame* f, int bci) {
   return h;
 }
 
-// What the interpreter reads of a frame and compiled code does not write when it builds its own.
-static void jit_complete(AotFrame& f) {
-  f.istate->set_thread(f.thread);
-  f.istate->set_prev_link(nullptr);
-  f.istate->set_callee(nullptr);
-}
-
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_bail(AotFrame* f, int bci, intptr_t* tos) {
-  ((JitFrame*) f)->bailed = 1;
-  jit_complete(*f);
+  if (!jit_direct) ((JitFrame*) f)->bailed = 1;
   aot_bail(*f, bci, tos);
   if (jit_direct && f->thread->has_pending_exception()) jit_async.how = WJIT_THREW;
 }
@@ -135,8 +143,7 @@ static void jit_interpret(JitFrame* jf, int bci, intptr_t* tos, bool after) {
     tos = f.istate->stack();
     after = false;
   }
-  jf->bailed = 1;
-  jit_complete(f);
+  if (!jit_direct) jf->bailed = 1;
   aot_set_bci(f, bci);
   f.istate->set_stack(tos);
   f.istate->set_msg(after ? BytecodeInterpreter::deopt_resume : BytecodeInterpreter::deopt_resume2);
@@ -185,6 +192,7 @@ static void jit_resume_at(AotFrame* f, int r) {
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_resume(AotFrame* f, int r) {
   JavaThread* thread = f->thread;
   jit_async.how = 0;
+  if (jit_direct) jit_top_again(f);
   jit_resume_at(f, r);
   if (jit_direct && thread->has_pending_exception()) jit_async.how = WJIT_THREW;
 }
@@ -411,6 +419,7 @@ static int jit_entry(Method* m, intptr_t base, JavaThread* thread) { return jit_
 
 static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
+static int jit_compact = WJIT_COMPACT_FRAME | WJIT_COMPACT_VIRTUAL | WJIT_COMPACT_INTERFACE;  // -Djit.compact=<bits>: what is out of line (jit_module.h)
 static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_interfaces_in = true, jit_handles_in = true, jit_sync = true, jit_names = false;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
 static volatile int jit_compiled = 0;
@@ -440,6 +449,8 @@ static void jit_settings() {
   const char* interfaces = Arguments::get_property("jit.interfaces");  // -Djit.interfaces=false: interface calls through jit_op
   jit_interfaces_in = jit_direct && (interfaces == nullptr || strcmp(interfaces, "false") != 0);
   if (jit_interfaces_in && on != nullptr && strcmp(on, "true") == 0) jit_make_interface_table();
+  const char* compact = Arguments::get_property("jit.compact");
+  if (compact != nullptr) jit_compact = atoi(compact);
   const char* handles = Arguments::get_property("jit.handles");  // -Djit.handles=false: invokedynamic and invokehandle through jit_op
   jit_handles_in = jit_direct && (handles == nullptr || strcmp(handles, "false") != 0);
   const char* sync = Arguments::get_property("jit.sync");  // -Djit.sync=false: synchronized methods are left to the interpreter
@@ -831,6 +842,7 @@ static address jit_compile(Method* m) {
   e->sites = sites;
   e->max_locals = m->max_locals();
   e->params = m->size_of_parameters();
+  e->method = m; e->receiver = !m->is_static(); e->sync = m->is_synchronized();
   e->extra_locals = m->max_locals() - m->size_of_parameters();
   e->verifier_stack = m->verifier_max_stack();
   e->stack_words = e->verifier_stack + Method::extra_stack_entries();

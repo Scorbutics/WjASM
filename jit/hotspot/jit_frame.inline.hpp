@@ -60,11 +60,24 @@ static inline void jit_set_top(JavaThread* thread, ZeroFrame* frame) {
   *(ZeroFrame**) ((address) thread + in_bytes(JavaThread::top_zero_frame_offset())) = frame;
 }
 
+// A compiled method's own frame is the thread's top one again, after a direct call that did not return as usual.
+static inline void jit_top_again(AotFrame* f) {
+  jit_set_top(f->thread, (ZeroFrame*) ((intptr_t*) f->istate + jit_header_words - 1));
+  f->stack->set_sp(f->istate->stack_limit() + 1);
+}
+
 // The word past the end of the frames compiled code may build, as jit_enter's check: jit_async.limit.
 static inline void jit_set_limit(JavaThread* thread) { jit_async.limit = thread->zero_stack()->sp() - thread->zero_stack()->available_words(); }
 
 static NOINLINE int jit_run_ended(JavaThread* thread, intptr_t* locals) {  // threw, or did not start: no room for its frame
   if (jit_async.how == WJIT_FULL) ZeroStack::handle_overflow(thread);
+  else if (jit_async.how == WJIT_NULL) {  // a method handle's target, given no receiver
+    thread->zero_stack()->set_sp(locals + 1);
+    bool anchor = !thread->has_last_Java_frame();
+    if (anchor) thread->set_last_Java_frame();
+    InterpreterRuntime::throw_NullPointerException(thread);
+    if (anchor) thread->reset_last_Java_frame();
+  }
   else thread->zero_stack()->set_sp(locals + 1);
   jit_async.how = 0;
   return 0;

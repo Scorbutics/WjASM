@@ -133,7 +133,7 @@ class Translator {
     t.type = type_;
     t.locals = locals_;
     t.body = body_;
-    t.monitors = monitors_;
+    t.monitors = m_.calls.on ? slots_ : monitors_;
     t.sites = sites_;
     return t;
   }
@@ -537,13 +537,17 @@ class Translator {
     i32c(0); set(r_);
     get(P_FRAME); call(m_.site_kind); set(ti_);
     auto when = [&](int kind) { get(ti_); i32c(kind); u8(op::i32_eq); open_if(); };
-    when(R_OP); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close();
-    when(R_INVOKE); get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.invoke); set(r_); close();
-    when(R_POLL); get(P_FRAME); i32c(0); i32c(0); call(m_.poll); set(r_); close();
-    when(R_THROW); get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.throw_); close();
-    when(R_HANDLER); get(P_FRAME); i32c(0); call(m_.handler); set(r_); close();
-    when(R_BAIL); get(P_FRAME); i32c(0); i32c(0); call(m_.bail); close();
-    if (m_.calls.on) rewind_direct(when);
+    std::set<int> kinds;  // that this method has: its code is there already
+    for (const Site& x : sites_) kinds.insert(x.kind);
+    auto has = [&](int kind) { return kinds.count(kind) != 0; };
+    if (has(R_OP)) { when(R_OP); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close(); }
+    if (has(R_INVOKE)) { when(R_INVOKE); get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.invoke); set(r_); close(); }
+    if (has(R_POLL)) { when(R_POLL); get(P_FRAME); i32c(0); i32c(0); call(m_.poll); set(r_); close(); }
+    if (has(R_THROW)) { when(R_THROW); get(P_FRAME); i32c(0); i32c(0); i32c(0); i32c(0); i32c(0); call(m_.throw_); close(); }
+    if (has(R_HANDLER)) { when(R_HANDLER); get(P_FRAME); i32c(0); call(m_.handler); set(r_); close(); }
+    if (has(R_BAIL)) { when(R_BAIL); get(P_FRAME); i32c(0); i32c(0); call(m_.bail); close(); }
+    for (int kind : {R_LOCK, R_UNLOCK, R_UNLOCK_THREW}) if (has(kind)) { when(kind); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close(); }
+    if (has(R_DIRECT)) { when(R_DIRECT); rewind_direct(); close(); }
     get(P_FRAME); get(r_); call(m_.resume);
     finished();
     close();
@@ -731,7 +735,7 @@ class Translator {
     pc_ = new_local(I32); exc_bci_ = new_local(I32); r_ = new_local(I32);
     ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32); tk_ = new_local(I32);
     if (m_.calls.on) enter();
-    rewind_prologue();
+    size_t before = body_.b.size();
     if (m_.calls.on) build_frame();
     // The primitive arguments into wasm locals; references stay in the frame.
     int n = 0;
@@ -788,6 +792,13 @@ class Translator {
     }
     u8(op::unreachable);
     u8(op::end);  // function
+    if (!sites_.empty()) {  // now that its sites are known, what goes before the frame is built
+      Bytes code = std::move(body_);
+      body_ = Bytes();
+      rewind_prologue();
+      code.b.insert(code.b.begin() + (ptrdiff_t) before, body_.b.begin(), body_.b.end());
+      body_ = std::move(code);
+    }
     return true;
   }
 
@@ -797,7 +808,6 @@ class Translator {
     for (const Handler& h : m_.handlers) if (block_of_.count(h.handler)) hs.insert(h.handler);
     if (directs_) after_direct();
     if (hs.empty()) { threw(); return; }
-    if (m_.calls.on) set_how(0);
     get(P_FRAME); get(exc_bci_); call(m_.handler); set(r_);
     unwound(R_HANDLER, 0, {}, {}, 0, {}, true);  // the locals are in the frame already (exc)
     get(r_); i32c(0); u8(op::i32_lt_s); open_if(); threw(); close();
