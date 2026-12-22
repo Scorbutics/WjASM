@@ -67,6 +67,7 @@ struct Layout {
   int card_shift = 0, element_klass = 0, secondary_cache = 0, klass_flags = 0, klass_mirror = 0;
   uint32_t finalizer_bit = 0, mark = 0;
   int tlab_top = -1, tlab_end = -1;
+  int callee_writes = 0;
 };
 
 struct Handler { int start, end, handler; };
@@ -104,6 +105,9 @@ struct MethodIn {
   uint32_t fmod = 0;     // (f64, f64) -> f64
   uint32_t resume = 0;   // (frame, the helper's result) -> (): the interpreter finishes the method (rewound)
   uint32_t invoke = 0;   // (frame, bci, WjitInline's a, the receiver (1: a static method), tos) -> i32: as op
+  // The types of the functions called through the table: 5 and 8 ints to an int (leaves), a clock's, and those of
+  // one, two, three doubles and of three floats.
+  uint32_t leaf5 = 0, leaf8 = 0, time = 0, math1 = 0, math2 = 0, math3 = 0, math3f = 0;
   uint32_t site_kind = 0;  // (frame) -> i32: the kind of the site that unwound (from the method's table)
 };
 

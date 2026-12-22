@@ -20,10 +20,49 @@ enum {
   WJIT_GETTER,        // a call that returns a field: c: its offset, t; a: as WJIT_CALL; b: the Method* to expect there
   WJIT_BITS,          // Float.floatToRawIntBits and the like: a reinterpretation
   WJIT_GET_CLASS,     // Object.getClass
-  WJIT_COLD           // not resolved yet: it has never run. For a callee in place, which then leaves it to the real call
+  WJIT_COLD,          // not resolved yet: it has never run. For a callee in place, which then leaves it to the real call
+  WJIT_VOLATILE,      // a volatile field: a: 0, or for a static one where its holder's mirror is (an oop*); b: offset, t
+  WJIT_INTRINSIC      // a JDK method with a fixed meaning: a: as WJIT_CALL (the call it stands for); b: WJIT_I_*; c, d, t: below
 };
-typedef struct { int kind; uint32_t a, b, c; char t; uint32_t m; } WjitInline;  // t: the field descriptor's first character
+typedef struct { int kind; uint32_t a, b, c; char t; uint32_t m, d; } WjitInline;  // t: the field descriptor's first character
 // m, for a WJIT_CALL: the Method* called, or likely called (a virtual one), that may be compiled in place; or 0
+
+// What a WJIT_INTRINSIC does (jit/translate_intrinsics.inc). t: the type it accesses, a descriptor's character.
+enum {
+  WJIT_I_LOAD = 1,      // Unsafe.getX(Object, long): d: 1 when volatile (acquire, opaque)
+  WJIT_I_STORE,         // Unsafe.putX(Object, long, X): the same
+  WJIT_I_CAS,           // Unsafe.compareAndSetX: a boolean
+  WJIT_I_EXCHANGE,      // Unsafe.compareAndExchangeX: what was there
+  WJIT_I_GET_ADD,       // Unsafe.getAndAddX
+  WJIT_I_GET_SET,       // Unsafe.getAndSetX
+  WJIT_I_FENCE,         // Unsafe.fullFence and the like
+  WJIT_I_THREAD,        // Thread.currentThread: c: the offset in the JavaThread of its oop handle
+  WJIT_I_UNARY,         // one wasm instruction on the operand: c; d: 1 when an int is wanted of its long result
+  WJIT_I_BINARY,        // on two
+  WJIT_I_CHOOSE,        // min, max of two ints or longs: c: the comparison that picks the first
+  WJIT_I_ABS,           // of an int or a long
+  WJIT_I_SWAP,          // reverseBytes: t
+  WJIT_I_HASH,          // identityHashCode, hashCode: d: the hash's shift in the mark word (its last bits); c: the
+                        // Method* to expect at the receiver's vtable entry when a names one
+  WJIT_I_FIELD,         // a reference in a field of the receiver: c: its offset
+  WJIT_I_FIELD_IS,      // whether it is the argument
+  WJIT_I_CHECK_INDEX,   // Preconditions.checkIndex: t: I or J
+  WJIT_I_CHAR,          // StringUTF16.getChar: a char of a byte[]
+  WJIT_I_PUT_CHAR,      // StringUTF16.putChar
+  WJIT_I_LEAF,          // a C function that cannot park, throw or let a GC run: c: its table index; d: WJIT_LEAF_*
+  WJIT_I_MATH           // the same, of doubles or three floats, or a clock (no argument, a long): c: its table index
+};
+// How a WJIT_I_LEAF is called, on the call's arguments (a long's low word), and what its result is.
+enum {
+  WJIT_LEAF_NULLS = 0xff,    // the arguments (a bit for each) that may not be null: the real call's when one is
+  WJIT_LEAF_VALUE = 0x100,   // the call's result
+  WJIT_LEAF_DONE = 0x200,    // nothing (a void method): 1, or 0: it did nothing, the real call does it
+  WJIT_LEAF_REF = 0x300,     // the call's result, a reference; null: as DONE's 0
+  WJIT_LEAF_RESULT = 0x300,
+  WJIT_LEAF_WRITES = 0x400,  // it writes what others see: not for a callee compiled in place
+  WJIT_LEAF_8 = 0x800,       // it takes 8 ints, not 5
+  WJIT_LEAF_GUARD = 0x1000   // a names a vtable entry: the receiver's must be m's
+};
 
 typedef struct WjitMethod {
   const uint8_t* code;  // Java opcodes (the rewriter's fast forms mapped back)
@@ -53,16 +92,17 @@ typedef struct WjitMethod {
   int card_shift, element_klass, secondary_cache, klass_flags, klass_mirror;  // the offsets are in a Klass
   uint32_t finalizer_bit, mark;                // in klass_flags; a new object's mark word
   int thread_tlab_top, thread_tlab_end;        // offsets in the JavaThread; -1: the helper allocates
+  int callee_writes;  // whether a callee compiled in place may write what others see (translate_calls.inc)
 } WjitMethod;
 
-// A module importing env.memory and env.jit_{poll,op,throw,handler,bail,fmod,resume,site_kind,invoke_k}, exporting
-// "f". Its bytes (malloc'd) and their length, the monitor slots its entry must add, and its sites (malloc'd
+// A module importing env.memory, env.table (the program's functions: the leaves are called through it) and
+// env.jit_{poll,op,throw,handler,bail,fmod,resume,site_kind,invoke_k}, exporting "f". Its bytes (malloc'd) and their length, the monitor slots its entry must add, and its sites (malloc'd
 // (kind, bci, tos_words) triples: bytecode_jit.hpp's Site); nullptr and why when it is not one.
 uint8_t* wjit_compile_module(const WjitMethod* m, int* len, int* monitors, int** sites, int* site_count, char* why,
                              int why_size);
 
-// Many of those modules as one (malloc'd; its length in *len): function i goes into the table it imports
-// (env.table) at indices[i], by the module's own element segments. Their types and imports are the same
+// Many of those modules as one (malloc'd; its length in *len): function i goes into the table they import
+// at indices[i], by the module's own element segments. Their types and imports are the same
 // bytes and their code names only imports, so the code is copied as it is. nullptr when one differs.
 uint8_t* wjit_merge_modules(const uint8_t* const* modules, const int* lens, const int* indices, int count, int* len);
 

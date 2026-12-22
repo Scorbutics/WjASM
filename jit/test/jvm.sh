@@ -12,7 +12,8 @@ JDK="${JDK:-$S/deps/jdk-27.0.1.1+4}"; export PATH="$JDK/bin:$PATH"
 export LC_ALL=C.UTF-8  # the answers hold more than ASCII, which the host JVM prints as its locale says
 N=$(nproc); JOBS="${JOBS:-$((N < 4 ? N : 4))}"
 mkdir -p "$B"
-javac -d "$B" "$S"/jit/test/JitProbe*.java || exit 2
+EXPORTS="--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED"  # JitProbeIntrinsics' Unsafe
+javac -nowarn $EXPORTS -d "$B" "$S"/jit/test/JitProbe*.java || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
 probe() {
   local c="$1" n="$2" label="$3"; shift 3
@@ -25,8 +26,8 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeHot; do
-  java -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
+for c in JitProbe JitProbeObjects JitProbeHot JitProbeIntrinsics; do
+  java $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 names=(); pids=()
 start() {
@@ -37,6 +38,10 @@ for c in JitProbe JitProbeObjects; do start "$c" "$c" "$c" -Djit.eager=true -Dji
 # The code for what is resolved (calls, casts, allocation, ...): compiled hot, once it is. Then without it.
 for how in jit.inline=true jit.callees=false jit.inline=false; do
   start JitProbeHot "JitProbeHot.$how" "JitProbeHot ($how)" -Djit.threshold=20 -Djit.only=JitProbeHot "-D$how"
+done
+# JDK methods with a fixed meaning and volatile fields: in place and as C functions, then as calls.
+for how in jit.intrinsics=true jit.loops=false jit.arraycopy=false jit.volatile=false jit.writes=false jit.intrinsics=false; do
+  start JitProbeIntrinsics "JitProbeIntrinsics.$how" "JitProbeIntrinsics ($how)" $EXPORTS -Djit.threshold=20 -Djit.only=JitProbeIntrinsics "-D$how"
 done
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done

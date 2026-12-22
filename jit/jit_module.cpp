@@ -40,13 +40,15 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
     in->layout = m.layout;
     in->poll_bit = m.poll_bit;
     in->fmod = m.fmod;  // the only import its code may call
+    in->leaf5 = m.leaf5; in->leaf8 = m.leaf8; in->time = m.time;
+    in->math1 = m.math1; in->math2 = m.math2; in->math3 = m.math3; in->math3f = m.math3f;
     return in;
   };
   for (int i = 0; i < w->handler_count; i++) m.handlers.push_back({w->handlers[3 * i], w->handlers[3 * i + 1], w->handlers[3 * i + 2]});
   m.layout = {w->array_length, w->base_b, w->base_c, w->base_s, w->base_i, w->base_j, w->base_f, w->base_d, w->base_a,
               w->klass, w->bool_array_klass, w->resume_kind, w->resume_bci, w->resume_tos,
               w->card_base, w->card_shift, w->element_klass, w->secondary_cache, w->klass_flags, w->klass_mirror,
-              w->finalizer_bit, w->mark, w->thread_tlab_top, w->thread_tlab_end};
+              w->finalizer_bit, w->mark, w->thread_tlab_top, w->thread_tlab_end, w->callee_writes};
   m.poll_bit = w->poll_bit;
   m.poll = mod.import_func("env", "jit_poll", FuncType{{I32, I32, I32}, {I32}});
   m.op = mod.import_func("env", "jit_op", FuncType{{I32, I32, I32, I32}, {I32}});
@@ -58,6 +60,14 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   m.site_kind = mod.import_func("env", "jit_site_kind", FuncType{{I32}, {I32}});
   m.invoke = mod.import_func("env", "jit_invoke_k", FuncType{{I32, I32, I32, I32, I32}, {I32}});
   mod.import_memory("env", "memory", 1, 65536, true);
+  mod.import_table("env", "table");
+  m.leaf5 = mod.type(FuncType{{I32, I32, I32, I32, I32}, {I32}});
+  m.leaf8 = mod.type(FuncType{{I32, I32, I32, I32, I32, I32, I32, I32}, {I32}});
+  m.time = mod.type(FuncType{{}, {I64}});
+  m.math1 = mod.type(FuncType{{F64}, {F64}});
+  m.math2 = mod.type(FuncType{{F64, F64}, {F64}});
+  m.math3 = mod.type(FuncType{{F64, F64, F64}, {F64}});
+  m.math3f = mod.type(FuncType{{F32, F32, F32}, {F32}});
   Translated t = translate(m);
   if (!t.ok) {
     if (why_size > 0) { strncpy(why, t.why.c_str(), (size_t) why_size - 1); why[why_size - 1] = 0; }
@@ -154,15 +164,15 @@ extern "C" uint8_t* wjit_merge_modules(const uint8_t* const* modules, const int*
     funcs.b.insert(funcs.b.end(), s.func.p + 1, s.func.p + s.func.n);
     code.b.insert(code.b.end(), s.code.p + 1, s.code.p + s.code.n);
   }
-  // Their imports, and the table. Functions only before it: the defined ones start after those.
+  // Their imports, the table among them.
   const uint8_t* p = first.import.p;
   const uint8_t* end = p + first.import.n;
   uint32_t imports, defined = 0;
   if (!read_u32(p, end, imports)) return nullptr;
   Bytes import;
-  import.u32(imports + 1);
+  import.u32(imports);
   import.b.insert(import.b.end(), p, end);
-  import.name("env"); import.name("table"); import.u8(0x01); import.u8(0x70); import.u8(0x00); import.u32(0);
+  bool table = false;
   for (uint32_t i = 0, n; i < imports; i++) {
     for (int k = 0; k < 2; k++) { if (!read_u32(p, end, n) || n > (size_t) (end - p)) return nullptr; p += n; }
     if (p >= end) return nullptr;
@@ -172,8 +182,12 @@ extern "C" uint8_t* wjit_merge_modules(const uint8_t* const* modules, const int*
       if (p >= end) return nullptr;
       uint8_t flags = *p++;
       if (!read_u32(p, end, n) || ((flags & 1) && !read_u32(p, end, n))) return nullptr;
+    } else if (kind == 0x01) {
+      table = true;
+      if ((p += 2) > end || p[-1] != 0 || !read_u32(p, end, n)) return nullptr;
     } else return nullptr;
   }
+  if (!table) return nullptr;
   // One element segment for each run of consecutive table indices.
   Bytes elems;
   uint32_t runs = 0;

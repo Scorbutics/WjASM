@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 const buf = readFileSync(process.argv[2]);
 const env = { memory: new WebAssembly.Memory({ initial: 1, maximum: 65536, shared: true }), table: new WebAssembly.Table({ initial: 5, element: 'anyfunc' }) };
-for (const n of ['poll', 'op', 'throw', 'handler', 'bail', 'fmod', 'resume', 'site_kind']) env[`jit_${n}`] = () => 0;
+for (const n of ['poll', 'op', 'throw', 'handler', 'bail', 'fmod', 'resume', 'site_kind', 'invoke_k']) env[`jit_${n}`] = () => 0;
 let p = 0, fns = 0, groups = 0, ms = 0, bad = 0; const want = new Set();
 while (p < buf.length) {
   const len = buf.readUInt32LE(p), n = buf.readUInt32LE(p + 4); p += 8;
