@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Random Java programs on HotSpot and on a WjASM site: the answers must be the same (jit/test/fuzz/FuzzRun.java).
+#   jit/test/fuzz.sh <site> [count | seed... | from-to...]     (default: 24 programs, seeds 1 to 24; one seed: 7-7)
+# Exit: 0 the same, 1 different (the seed, the method and the first round that differs are printed), 2 could not run.
+#   FUZZ_PROPS="-Djit.osr=false"  more JVM options for the site
+#   FUZZ_CONFIGS="inline snap"    only these property sets (FuzzRun.CONFIGS)
+#   FUZZ_ONLY="lock alloc"        six times more of these: pure array field bits math string identity atomic unsafe class
+#                                 lambda handle alloc control copy except lock (other programs than without it)
+#   FUZZ_REDUCE=300               make each failing program small, for at most so many seconds each
+#   FUZZ_SHOW=4                   how many failing programs to look into
+#   FUZZ_SELFTEST=1               give the site programs with one node replaced: they must be reported
+#   FUZZ_STRICT=1                 also report the wordings of Zero's interpreter that differ (Rt.H.known)
+#   FUZZ_JOBS=3 FUZZ_BATCH=12 FUZZ_TIMEOUT=240 (seconds a process) FUZZ_BUILD=build/jit-fuzz
+set -uo pipefail
+S="$(cd "$(dirname "$0")/../.." && pwd)"
+[ $# -ge 1 ] || { sed -n '2,15p' "$0"; exit 2; }
+JDK="${JDK:-$S/deps/jdk-27.0.1.1+4}"
+B="${FUZZ_BUILD:-$S/build/jit-fuzz}"
+export LC_ALL=C.UTF-8
+unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS
+mkdir -p "$B/rt" "$B/tool" && B="$(cd "$B" && pwd)" || exit 2
+rm -rf "${B:?}"/cand* "${B:?}"/run*.out* "${B:?}"/*.snap "${B:?}"/rt/*
+"$JDK/bin/javac" -encoding UTF-8 -d "$B/tool" "$S/jit/test/fuzz/FuzzGen.java" "$S/jit/test/fuzz/FuzzRun.java" || exit 2
+"$JDK/bin/javac" -encoding UTF-8 -g -Xlint:none -d "$B/rt" "$S/jit/test/fuzz/Rt.java" "$S/probes/Snap.java" || exit 2
+SITE="$1"; shift
+exec "$JDK/bin/java" -Dfuzz.root="$S" -Dfuzz.build="$B" -cp "$B/tool" FuzzRun "$SITE" "$@"
