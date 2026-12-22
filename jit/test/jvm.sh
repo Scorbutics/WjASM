@@ -40,7 +40,7 @@ for how in jit.inline=true jit.callees=false jit.inline=false; do
   start JitProbeHot "JitProbeHot.$how" "JitProbeHot ($how)" -Djit.threshold=20 -Djit.only=JitProbeHot "-D$how"
 done
 # JDK methods with a fixed meaning and volatile fields: in place and as C functions, then as calls.
-for how in jit.intrinsics=true jit.loops=false jit.arraycopy=false jit.volatile=false jit.writes=false jit.intrinsics=false; do
+for how in jit.intrinsics=true jit.loops=false jit.arraycopy=false jit.volatile=false jit.writes=false jit.handlers=false jit.intrinsics=false; do
   start JitProbeIntrinsics "JitProbeIntrinsics.$how" "JitProbeIntrinsics ($how)" $EXPORTS -Djit.threshold=20 -Djit.only=JitProbeIntrinsics "-D$how"
 done
 fail=0

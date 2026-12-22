@@ -397,6 +397,21 @@ public class JitProbeIntrinsics {
     return r + ((Pen) kept).n;
   }
 
+  // ---- small callees with handlers: in place without them, so the real call must do what throws
+  static int caught, finals;
+  static int tried(int[] a, int k) { try { return a[k]; } catch (ArrayIndexOutOfBoundsException e) { caught++; return -k; } }
+  static int atLast(Pen p) { try { return p.n; } finally { finals++; } }
+  static int rethrown(Object o) { try { return ((String) o).length(); } catch (ClassCastException e) { throw new IllegalStateException(where(e)); } }
+  static Object guarded(int i) {
+    int[] a = {i, 5, 6}; Pen p = i % 9 == 8 ? null : new Pen(i, null); String r = ""; caught = finals = 0;
+    r += tried(a, i % 5) + " " + tried(a, 1) + caught;
+    try { r += atLast(p); } catch (NullPointerException e) { r += where(e); } r += finals;
+    try { r += rethrown(i % 6 == 5 ? (Object) i : "abc"); r += rethrown(null); } catch (RuntimeException e) { r += e + where(e); }
+    ByteBuffer b = ByteBuffer.allocateDirect(8); b.putInt(0, i); r += b.getInt(0) + b.get(3) + b.getShort(2);
+    if (i % 7 == 6) return r + b.get(8);
+    return r;
+  }
+
   public static void main(String[] args) throws Exception {
     run("unsafe", i -> unsafe(i));
     run("ordered", i -> ordered(i));
@@ -421,5 +436,6 @@ public class JitProbeIntrinsics {
     run("handles", i -> handles(i));
     run("atomics", i -> atomics(i));
     run("writers", i -> writers(i));
+    run("guarded", i -> guarded(i));
   }
 }
