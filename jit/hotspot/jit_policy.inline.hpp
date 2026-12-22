@@ -47,6 +47,15 @@ static JitEntry* jit_enterable(Method* m, int bci) {
   return e;
 }
 
+int jit_start(Method* m) {
+  if (!jit_counting || jit_size == 0) return 0;
+  return jit_threshold - (int) ((int64_t) jit_threshold * jit_size / (jit_size + m->code_size()));
+}
+static inline void jit_warm(Method* m, int by) {
+  int* c = jit_counter(m);
+  if (*c >= 0 && *c < jit_threshold) *c += by;
+}
+
 // The interpreter, at a method's entry (pc null) once its count is jit_trigger, or at one back-edge in
 // jit_backedges to pc: true when the activation is to go on in compiled code (jit_osr).
 NOINLINE bool jit_hot(Method* m, address pc) {

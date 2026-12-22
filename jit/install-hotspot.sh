@@ -55,6 +55,7 @@ s = s.replace(a, """// The JIT's counts (jit_zero.cpp): the interpreter's entrie
 extern volatile int jit_trigger;
 static const int jit_backedges = 64;
 bool jit_hot(Method* m, address pc);
+int jit_start(Method* m);
 void jit_osr(interpreterState istate, JavaThread* thread);
 inline int* jit_counter(Method* m) { return (int*) ((address) m + in_bytes(Method::from_compiled_offset())); }
 inline int jit_count(Method* m) { unsigned* c = (unsigned*) jit_counter(m); return (int) (*c = *c + 1); }
@@ -81,7 +82,7 @@ def edit(p, done, reps):
 # The count's word starts at 0. (An entry for compiled callers is never called: there are none.)
 edit(share + '/oops/method.cpp', 'Uncounted', [("""  // Setup compiler entrypoint.  This is made eagerly, so we do not need
 """, """#ifdef ZERO
-  struct Uncounted { Method* m; ~Uncounted() { m->_from_compiled_entry = nullptr; } } uncounted = { this };  // the JIT's count (aot_zero.hpp)
+  struct Uncounted { Method* m; ~Uncounted() { m->_from_compiled_entry = (address) (intptr_t) jit_start(m); } } uncounted = { this };  // the JIT's count (aot_zero.hpp)
 #endif
   // Setup compiler entrypoint.  This is made eagerly, so we do not need
 """)])

@@ -12,7 +12,7 @@ JDK="${JDK:-$S/deps/jdk-27.0.1.1+4}"; export PATH="$JDK/bin:$PATH"
 export LC_ALL=C.UTF-8  # the answers hold more than ASCII, which the host JVM prints as its locale says
 N=$(nproc); JOBS="${JOBS:-$((N < 4 ? N : 4))}"
 mkdir -p "$B"
-javac -d "$B" "$S"/jit/test/JitProbe*.java || exit 2
+javac -d "$B" "$S/probes/Snap.java" "$S"/jit/test/JitProbe*.java || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
 probe() {
   local c="$1" n="$2" label="$3"; shift 3
