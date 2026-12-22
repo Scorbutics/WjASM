@@ -53,6 +53,7 @@ typedef struct WjitMethod {
   int card_shift, element_klass, secondary_cache, klass_flags, klass_mirror;  // the offsets are in a Klass
   uint32_t finalizer_bit, mark;                // in klass_flags; a new object's mark word
   int thread_tlab_top, thread_tlab_end;        // offsets in the JavaThread; -1: the helper allocates
+  int osr_bci;                                 // a loop's start where the code may also be entered (bytecode_jit.hpp, OSR); 0: none
 } WjitMethod;
 
 // A module importing env.memory and env.jit_{poll,op,throw,handler,bail,fmod,resume,site_kind,invoke_k}, exporting

@@ -22,3 +22,15 @@ if [ -n "$(answers "$B/plain.txt")" ] && diff <(answers "$B/plain.txt") <(answer
 else
   echo "DIFFERENT (build/jit-test/snap/*.txt)"; tail -15 "$B/restored.txt"; exit 1
 fi
+# Threads parked in loops they entered interpreted and run in compiled code (JitProbeOsr), and gone on after.
+"$S/deps/jdk-27.0.1.1+4/bin/javac" -d "$B" "$S/probes/Snap.java" "$S/jit/test/JitProbeOsr.java" || exit 2
+want=$("$S/deps/jdk-27.0.1.1+4/bin/java" -cp "$B" JitProbeOsr plain 2>/dev/null)
+OSR=(-Djit=true -XX:+UseSerialGC -Daot.off=true -Djit.threshold=1000 -Djit.log=true)
+node "$S/snap/jvm-node.js" snapshot "$SITE" "$B" "$B/osr.snap" "${OSR[@]}" -cp /work/host JitProbeOsr snap > "$B/osr-taken.txt" 2>&1
+node "$S/snap/jvm-node.js" restore "$SITE" "$B" "$B/osr.snap" > "$B/osr-restored.txt" 2>&1
+loops=$(grep -acE '^\[jit\] compiled JitProbeOsr\.(waits|spins|snapshot)\(.*, entered at' "$B/osr-taken.txt")
+if [ "$loops" -ge 3 ] && [ -n "$want" ] && grep -qxF "$want" "$B/osr-restored.txt" && grep -q 'Snap.take() = 1' "$B/osr-restored.txt"; then
+  echo "restored in $loops running loops: the same answers as the host JVM's"; rm -f "$B/osr.snap"
+else
+  echo "DIFFERENT ($loops loops; build/jit-test/snap/osr-*.txt); wanted: $want"; tail -15 "$B/osr-restored.txt"; exit 1
+fi

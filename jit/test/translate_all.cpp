@@ -115,12 +115,38 @@ static int callee(void*, uint32_t m, WjitMethod* out) {
   return 1;
 }
 
+// The targets of the backward branches: where a running loop may enter the code (WjitMethod's osr_bci).
+static std::vector<int> loops(const uint8_t* c, int n) {
+  std::vector<int> found;
+  auto s2 = [&](int at) { return (int) (int16_t) ((c[at] << 8) | c[at + 1]); };
+  auto s4 = [&](int at) { return (int) (((uint32_t) c[at] << 24) | (c[at + 1] << 16) | (c[at + 2] << 8) | c[at + 3]); };
+  auto length = [](int op) {
+    if (op == 16 || op == 18 || (op >= 21 && op <= 25) || (op >= 54 && op <= 58) || op == 169 || op == 188) return 2;
+    if (op == 17 || op == 19 || op == 20 || op == 132 || (op >= 153 && op <= 168) || (op >= 178 && op <= 184) || op == 187 ||
+        op == 189 || op == 192 || op == 193 || op == 198 || op == 199) return 3;
+    return op == 197 ? 4 : op == 185 || op == 186 || op == 200 || op == 201 ? 5 : 1;
+  };
+  for (int bci = 0; bci < n;) {
+    int op = c[bci], l = length(op), to = bci + 1;
+    if (op == 0xc4) l = c[bci + 1] == 0x84 ? 6 : 4;
+    else if (op == 0xaa || op == 0xab) {
+      int p = (bci + 4) & ~3;
+      l = op == 0xaa ? p + 12 + 4 * (s4(p + 8) - s4(p + 4) + 1) - bci : p + 8 + 8 * s4(p + 4) - bci;
+    } else if ((op >= 0x99 && op <= 0xa7) || op == 0xc6 || op == 0xc7) to = bci + s2(bci + 1);
+    else if (op == 0xc8) to = bci + s4(bci + 1);
+    if (l <= 0) return {};
+    if (to <= bci && to > 0) found.push_back(to);
+    bci += l;
+  }
+  return found;
+}
+
 int main(int argc, char** argv) {
   if (argc != 2) { fprintf(stderr, "usage: translate_all <out> < classes.txt\n"); return 2; }
   std::ofstream out(argv[1], std::ios::binary);
   std::map<std::string, int> left;
-  int ok = 0, all = 0;
-  size_t bytes = 0;
+  int ok = 0, all = 0, osr = 0, bad = 0;
+  size_t bytes = 0, osr_bytes = 0;
   char line[4096];
   while (fgets(line, sizeof line, stdin)) {
     line[strcspn(line, "\n")] = 0;
@@ -208,6 +234,23 @@ int main(int argc, char** argv) {
                 std::vector<uint32_t>& v = small_of[(s.is_static ? "s" : "v") + desc];
                 if (v.size() < 40) v.push_back((uint32_t) small.size()); else small.pop_back();
               }
+              // And entered at one of its loops, not the same in every method; those bytes are not in the tally.
+              std::vector<int> at = loops(m.code, m.code_length);
+              if (!at.empty()) {
+                m.osr_bci = at[(size_t) all % at.size()];
+                if ((w = wjit_compile_module(&m, &mlen, &monitors, &sites, &nsites, why, sizeof why)) != nullptr) {
+                  osr++;
+                  osr_bytes += mlen;
+                  l = (uint32_t) mlen;
+                  out.write((const char*) &l, 4);
+                  out.write((const char*) w, mlen);
+                  free(w);
+                  free(sites);
+                } else {
+                  printf("no code entered at a loop: %s\n", why);
+                  bad = 1;
+                }
+              }
             } else {
               std::string k = why;
               size_t at = k.find(" at bci");
@@ -221,6 +264,7 @@ int main(int argc, char** argv) {
   next_class:;
   }
   printf("%d of %d methods translated, %zu bytes of wasm; %d callees asked for\n", ok, all, bytes, small_asked);
+  if (osr) printf("%d again with an entry at a loop: %zu bytes\n", osr, osr_bytes);
   for (auto& [why, count] : left) printf("  left %6d: %s\n", count, why.c_str());
-  return 0;
+  return bad;
 }

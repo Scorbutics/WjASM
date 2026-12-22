@@ -48,6 +48,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
               w->card_base, w->card_shift, w->element_klass, w->secondary_cache, w->klass_flags, w->klass_mirror,
               w->finalizer_bit, w->mark, w->thread_tlab_top, w->thread_tlab_end};
   m.poll_bit = w->poll_bit;
+  m.osr_bci = w->osr_bci;
   m.poll = mod.import_func("env", "jit_poll", FuncType{{I32, I32, I32}, {I32}});
   m.op = mod.import_func("env", "jit_op", FuncType{{I32, I32, I32, I32}, {I32}});
   m.throw_ = mod.import_func("env", "jit_throw", FuncType{{I32, I32, I32, I32, I32, I32}, {}});

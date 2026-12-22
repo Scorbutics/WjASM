@@ -49,8 +49,11 @@ static void jit_hit(Method* m);
 
 // The frame the compiled code gets: the AOT tier's, whether the interpreter finished the method, and
 // what to resume with when Asyncify unwound the code (bytecode_jit.hpp, SNAPSHOTS).
-// code: the method's first bytecode, for the bcp a call leaves in the frame.
-struct JitFrame { AotFrame f; int bailed; int resume_site; int resume_exc_bci; int unused; address code; };
+// code: the method's first bytecode, for the bcp a call leaves in the frame. bailed: 0, 1 once the interpreter
+// has the method, or JIT_OSR while its frame is the interpreter's (jit_osr) and its code osr, not the entry's.
+struct JitEntry;
+struct JitFrame { AotFrame f; int bailed; int resume_site; int resume_exc_bci; JitEntry* osr; address code; };
+enum { JIT_OSR = 2 };
 typedef jlong (*JitFn)(AotFrame* frame, intptr_t* locals, volatile uintptr_t* polling_word, intptr_t* stack_base, int* async);
 // A compiled method's entry: what Zero calls (jit_entry, given the entry itself as second argument), the
 // compiled function's table index, its result's descriptor character, its monitor slots, and its frame:
@@ -61,8 +64,9 @@ struct JitEntry {
   int extra_locals, max_locals, verifier_stack;
   int stack_words, all_words;  // the expression stack; the whole frame with it and the extra locals
   ConstantPoolCache* cache; oop* mirror; address code;
+  int osr_bci; JitEntry* volatile osr_next;  // the loop this code may also be entered at (0: none), and the next code (jit_policy)
 };
-static const int* jit_sites_of(Method* m);
+static const int* jit_sites_of(AotFrame* f);
 static int jit_entry(Method* m, intptr_t base, JavaThread* thread);
 static inline int jit_run(Method* m, JitEntry* e, JavaThread* thread);
 
@@ -100,7 +104,18 @@ extern "C" EMSCRIPTEN_KEEPALIVE int jit_handler(AotFrame* f, int bci) {
   return h;
 }
 
+// A frame that is the interpreter's own (jit_osr) goes back to it: that loop is waiting for this code to return.
+static bool jit_give_back(JitFrame* jf, int bci, intptr_t* tos, BytecodeInterpreter::messages msg) {
+  if (jf->bailed != JIT_OSR) return false;
+  aot_set_bci(jf->f, bci);
+  jf->f.istate->set_stack(tos);
+  jf->f.istate->set_msg(msg);
+  jf->bailed = 1;
+  return true;
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_bail(AotFrame* f, int bci, intptr_t* tos) {
+  if (jit_give_back((JitFrame*) f, bci, tos, BytecodeInterpreter::deopt_resume2)) return;
   ((JitFrame*) f)->bailed = 1;
   aot_bail(*f, bci, tos);
 }
@@ -116,10 +131,12 @@ static void jit_interpret(JitFrame* jf, int bci, intptr_t* tos, bool after) {
     tos = f.istate->stack();
     after = false;
   }
+  BytecodeInterpreter::messages msg = after ? BytecodeInterpreter::deopt_resume : BytecodeInterpreter::deopt_resume2;
+  if (jit_give_back(jf, bci, tos, msg)) return;
   jf->bailed = 1;
   aot_set_bci(f, bci);
   f.istate->set_stack(tos);
-  f.istate->set_msg(after ? BytecodeInterpreter::deopt_resume : BytecodeInterpreter::deopt_resume2);
+  f.istate->set_msg(msg);
   ZeroInterpreter::main_loop(0, f.thread);
 }
 
@@ -128,12 +145,12 @@ static void jit_interpret(JitFrame* jf, int bci, intptr_t* tos, bool after) {
 // The site that unwound (bytecode_jit.hpp's Site): its kind, for the code being rewound (a leaf: safe
 // to call while Asyncify rewinds).
 extern "C" EMSCRIPTEN_KEEPALIVE int jit_site_kind(AotFrame* f) {
-  return jit_sites_of(f->method)[3 * ((JitFrame*) f)->resume_site];
+  return jit_sites_of(f)[3 * ((JitFrame*) f)->resume_site];
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_resume(AotFrame* f, int r) {
   JitFrame* jf = (JitFrame*) f;
-  const int* site = jit_sites_of(f->method) + 3 * jf->resume_site;
+  const int* site = jit_sites_of(f) + 3 * jf->resume_site;
   int bci = site[1] < 0 ? jf->resume_exc_bci : site[1];
   intptr_t* tos = f->istate->stack_base() - site[2];
   switch (site[0]) {
@@ -361,7 +378,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE void jit_restore_thread() {
 // Running a compiled method: its frame, its code, its result for the caller. From jit_entry (Zero's call)
 // or straight from the compiled caller's helper (jit_call).
 
-static const int* jit_sites_of(Method* m) { return ((JitEntry*) m->from_interpreted_entry())->sites; }
+static const int* jit_sites_of(AotFrame* f) {
+  JitFrame* jf = (JitFrame*) f;
+  return (jf->bailed == JIT_OSR ? jf->osr : (JitEntry*) f->method->from_interpreted_entry())->sites;
+}
 
 #include "jit_frame.inline.hpp"
 
@@ -373,8 +393,10 @@ static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
 static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
-static volatile int jit_compiled = 0;
-volatile int jit_counting = 0;  // aot_profile counts for the JIT (aot_zero.hpp)
+static volatile int jit_compiled = 0, jit_wasm_bytes = 0;
+static bool jit_counting = false;  // the interpreter's counts compile (jit_hot)
+static bool jit_osr_on = true;     // -Djit.osr=false: an activation the interpreter runs stays there
+volatile int jit_trigger = INT_MAX;  // the count at which a method's entry asks jit_hot (aot_zero.hpp)
 
 static void jit_settings() {
   if (jit_state >= 0) return;
@@ -397,10 +419,14 @@ static void jit_settings() {
   const char* stats = Arguments::get_property("jit.stats");    // -Djit.stats=true: counts for jit_stats_text
   jit_stats = stats != nullptr && strcmp(stats, "true") == 0;
   jit_state = on != nullptr && strcmp(on, "true") == 0 ? 1 : 0;
-  jit_counting = jit_state == 1 && !jit_eager ? 1 : 0;
+  const char* osr = Arguments::get_property("jit.osr");
+  jit_osr_on = osr == nullptr || strcmp(osr, "false") != 0;
+  jit_counting = jit_state == 1 && !jit_eager;
+  bool every = jit_stats || Arguments::get_property("zero.profile") != nullptr;
+  jit_trigger = every ? INT_MIN : jit_counting ? jit_threshold : INT_MAX;
 }
 
-static address jit_compile(Method* m);
+static address jit_compile(Method* m, int osr_bci = 0);
 
 // Linking: compiled now only with -Djit.eager=true; else when hot (jit_count).
 address Jit::entry_for(Method* m) {
@@ -429,8 +455,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* jit_stats_text(int top) {
   if (text == nullptr) text = (char*) malloc(size);
   if (sorted == nullptr) sorted = (const JitCount**) malloc(slots * sizeof(JitCount*));
   if (text == nullptr || sorted == nullptr) return "";
-  int at = snprintf(text, size, "modules %d compiled %d groups %d\ndirect calls %u\ncallees compiled %u native %u synchronized %u other %u\n",
-                    jit_published, jit_compiled, jit_group_count, jit_direct_calls, jit_callees[CALLEE_COMPILED], jit_callees[CALLEE_NATIVE],
+  int at = snprintf(text, size, "modules %d compiled %d groups %d wasm bytes %d\ndirect calls %u\ncallees compiled %u native %u synchronized %u other %u\n",
+                    jit_published, jit_compiled, jit_group_count, jit_wasm_bytes, jit_direct_calls, jit_callees[CALLEE_COMPILED], jit_callees[CALLEE_NATIVE],
                     jit_callees[CALLEE_SYNCHRONIZED], jit_callees[CALLEE_OTHER]);
   for (int op = 0; op < 256; op++) {
     if (jit_op_counts[op] == 0) continue;
@@ -444,7 +470,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* jit_stats_text(int top) {
     Method* m = sorted[i]->m;
     Symbol* k = m->klass_name(); Symbol* name = m->name(); Symbol* sig = m->signature();
     at += snprintf(text + at, size - at, "method %u %c %d %.*s.%.*s%.*s\n", sorted[i]->hits,
-                   m->is_native() ? 'n' : ((ZeroEntry*) m->from_interpreted_entry())->entry_point() == (address) jit_entry ? 'j' : m->is_synchronized() ? 's' : sorted[i]->state != 0 ? 'l' : 'c', m->code_size(),
+                   m->is_native() ? 'n' : ((ZeroEntry*) m->from_interpreted_entry())->entry_point() == (address) jit_entry ? 'j' : m->is_synchronized() ? 's' : *jit_counter(m) < 0 ? 'l' : 'c', m->code_size(),
                    MIN2(k->utf8_length(), 300), (const char*) k->base(), MIN2(name->utf8_length(), 200), (const char*) name->base(),
                    MIN2(sig->utf8_length(), 600), (const char*) sig->base());
   }
@@ -672,7 +698,7 @@ static int jit_callee(void* ctx, uint32_t id, WjitMethod* out) {
   return 1;
 }
 
-static address jit_compile(Method* m) {
+static address jit_compile(Method* m, int osr_bci) {
   if (m->is_native() || m->is_abstract() || m->is_synchronized()) return nullptr;
   ResourceMark rm;
   const char* holder = m->klass_name()->as_C_string();
@@ -708,6 +734,7 @@ static address jit_compile(Method* m) {
   w.ctx = &ctx;
   w.handlers = handlers;
   w.handler_count = et.length();
+  w.osr_bci = osr_bci;
   w.poll_bit = (uint32_t) SafepointMechanism::poll_bit();
   w.array_length = arrayOopDesc::length_offset_in_bytes();
   w.base_b = arrayOopDesc::base_offset_in_bytes(T_BYTE);
@@ -723,7 +750,7 @@ static address jit_compile(Method* m) {
   w.bool_array_klass = (uint32_t) (uintptr_t) bool_array;
   w.resume_kind = (int) offset_of(JitFrame, resume_site);
   w.resume_bci = (int) offset_of(JitFrame, resume_exc_bci);
-  w.resume_tos = (int) offset_of(JitFrame, unused);
+  w.resume_tos = (int) offset_of(JitFrame, osr);
   if (jit_inline && UseSerialGC) {
     CardTable* ct = barrier_set_cast<CardTableBarrierSet>(BarrierSet::barrier_set())->card_table();
     w.card_base = (uint32_t) (uintptr_t) ct->byte_map_base();
@@ -779,7 +806,14 @@ static address jit_compile(Method* m) {
   e->cache = m->constants()->cache();
   e->mirror = m->method_holder()->java_mirror_handle().ptr_raw();
   e->code = m->code_base();
+  e->osr_bci = osr_bci;
+  e->osr_next = nullptr;
   jit_compiled++;
-  if (jit_log) fprintf(stderr, "[jit] compiled %s.%s%s: %d bytes of wasm, table index %d\n", holder, m->name()->as_C_string(), sig, module_len, index);
+  jit_wasm_bytes += module_len;
+  if (jit_log) {
+    fprintf(stderr, "[jit] compiled %s.%s%s: %d bytes of wasm, table index %d", holder, m->name()->as_C_string(), sig, module_len, index);
+    if (osr_bci > 0) fprintf(stderr, ", entered at %d", osr_bci);
+    fprintf(stderr, "\n");
+  }
   return (address) e;
 }
