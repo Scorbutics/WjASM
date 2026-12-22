@@ -33,6 +33,8 @@ public class FuzzRun {
     CONFIGS.put("jdk", SERIAL + "-Daot.off=true -Djit.only= -Djit.threshold=20 -Xmn4m");
     CONFIGS.put("tlab", SERIAL + "-Djit.threshold=100 -Xmn1m -XX:TLABSize=2k -XX:MinTLABSize=1k -XX:-ResizeTLAB");
     CONFIGS.put("g1", "-XX:+UseG1GC -Djit.threshold=20 -Xmn4m");               // HotSpot's default collector: no reference store in place
+    CONFIGS.put("first", SERIAL + "-Djit.threshold=20 -Djit.only=F0First");     // with program 0: a process for each of FIRST shapes (F0First)
+    CONFIGS.put("firsteager", SERIAL + "-Djit.eager=true -Djit.only=F0First");
     CONFIGS.put("snap", SERIAL + "-Djit.threshold=100 -Xmn2m");
     CONFIGS.put("snapjdk", SERIAL + "-Daot.off=true -Djit.only= -Djit.threshold=20 -Xmn2m");
   }
@@ -46,6 +48,7 @@ public class FuzzRun {
     }
     boolean ended() { return out.endsWith("end\n"); }
   }
+  static final int FIRST = 24;
   static final Set<Process> LIVE = ConcurrentHashMap.newKeySet();
   static final java.util.concurrent.atomic.AtomicInteger TEMP = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -187,7 +190,7 @@ public class FuzzRun {
     if (fixed) batches.add(0, List.of("F0"));
     ExecutorService pool = Executors.newFixedThreadPool(JOBS); List<String> flaky = new ArrayList<>();
     List<Future<Map<String, String>>> run = new ArrayList<>(), snap = new ArrayList<>(); List<List<String>> snapProgs = new ArrayList<>();
-    boolean anyRun = configs.stream().anyMatch(c -> !c.startsWith("snap")), anySnap = configs.stream().anyMatch(c -> c.startsWith("snap"));
+    boolean anyRun = configs.stream().anyMatch(c -> !c.startsWith("snap") && !c.startsWith("first")), anySnap = configs.stream().anyMatch(c -> c.startsWith("snap"));
     for (List<String> b : batches) {
       run.add(pool.submit(() -> anyRun ? steady(classes, "run", b, new String[0], flaky) : Map.<String, String>of()));
       List<String> t = b.stream().filter(p -> gens.containsKey(p) && gens.get(p).mt).limit(6).toList(); snapProgs.add(t);
@@ -195,6 +198,14 @@ public class FuzzRun {
     }
     List<Future<List<Failure>>> tests = new ArrayList<>(); Map<String, Integer> count = new ConcurrentHashMap<>();
     for (String c : configs) for (int i = 0; i < batches.size(); i++) {
+      if (c.startsWith("first")) {
+        if (i == 0 && fixed) for (int k = 0; k < FIRST; k++) { String shape = "" + k; tests.add(pool.submit(() -> {
+          Map<String, String> w = exec(TIMEOUT, list(JAVA, "-Xint", COMMON, "-cp", classes.toString(), "FirstRun", shape)).lines(); if (w.isEmpty()) throw new IOException("HotSpot did not run FirstRun " + shape);
+          Result r = exec(TIMEOUT, list("node", ROOT.resolve("snap/jvm-node.js").toString(), "run", site, classes.toString(), "-Djit=true", words(CONFIGS.get(c)), PROPS, COMMON, "-cp", "/work/host", "FirstRun", shape));
+          List<Failure> l = compare(w, c, List.of("F0"), r); if (l.isEmpty()) count.merge(c, 1, Integer::sum); return l;
+        })); }
+        continue;
+      }
       boolean s = c.startsWith("snap"); List<String> progs = s ? snapProgs.get(i) : batches.get(i); if (progs.isEmpty()) continue;
       Future<Map<String, String>> want = (s ? snap : run).get(i);
       tests.add(pool.submit(() -> {
@@ -244,6 +255,7 @@ public class FuzzRun {
     if (g != null) Files.writeString(dir.resolve(f.prog + ".java"), g.source(new BitSet())); Files.writeString(dir.resolve("stderr.txt"), f.result.err); Files.writeString(dir.resolve("stdout.txt"), f.result.out);
     say("  " + f.id + " " + f.what + " " + config(f.config) + "; kept in " + dir);
     if (!f.what.equals("differs")) say(tail(f.result.err).indent(4).stripTrailing());
+    if (f.config.startsWith("first")) { say("  again: java FirstRun " + f.id.substring(8) + " with these options"); return; }
     String mode = f.config.startsWith("snap") ? "nosnap" : "run";
     for (String only : mode.equals("run") ? new String[]{"-Dfuzz.only=" + f.id, "-Dfuzz.all=1"} : new String[]{"-Dfuzz.all=1"}) {
       String[] x = {only, "-Dfuzz.verbose=" + f.id};

@@ -21,16 +21,16 @@ public final class F0 extends Rt.Prog {
   // never polls, so a collection waits for its end ("spinning"); compiled code returns with a monitor still held
   // where the interpreter throws IllegalMonitorStateException (RAW's first three).
   private static final String[] CASES = {"overflow", "overflowLocked", "contended", "contendedMethods", "waitNotify", "handOver", "dekker", "publish", "treiber", "casCount", "hashUnderLock", "recursion", "unbalanced",
-    "copies", "copyTypes", "ints", "longs", "doubles", "floats", "sizes", "init", "initThrows", "loopInts", "loopRefs", "loopLocked", "loopThrows", "loopNested", "loopSwitch", "loopWide", "loopThreads", "monitors", "interfaces", "spinning"};
+    "copies", "copyTypes", "ints", "longs", "doubles", "floats", "sizes", "init", "initThrows", "loopInts", "loopRefs", "loopLocked", "loopThrows", "loopNested", "loopSwitch", "loopWide", "loopThreads", "monitors", "interfaces", "deep", "throwLocked", "spinning"};
   String[] cases() { return Rt.STRICT ? CASES : Arrays.copyOf(CASES, CASES.length - 1); }
-  int rounds(int m) { return switch (CASES[m]) { case "hashUnderLock", "recursion", "monitors", "interfaces" -> 0; case "initThrows", "init" -> 3; case "copies", "copyTypes", "ints", "longs", "doubles", "floats" -> 3; case "unbalanced" -> 30; default -> 2; }; }
+  int rounds(int m) { return switch (CASES[m]) { case "hashUnderLock", "recursion", "monitors", "interfaces", "throwLocked" -> 0; case "deep" -> 6; case "initThrows", "init" -> 3; case "copies", "copyTypes", "ints", "longs", "doubles", "floats" -> 3; case "unbalanced" -> 30; default -> 2; }; }
   Object call(int m, Rt.SB s, int i) {
     try {
       return switch (CASES[m]) {
         case "overflow" -> overflow(i); case "overflowLocked" -> overflowLocked(i); case "contended" -> contended(); case "contendedMethods" -> contendedMethods(); case "waitNotify" -> waitNotify(); case "handOver" -> handOver(); case "dekker" -> dekker(); case "publish" -> publish(); case "treiber" -> treiber(); case "casCount" -> casCount();
         case "hashUnderLock" -> hashUnderLock(i); case "recursion" -> recursion(i); case "unbalanced" -> unbalanced(i); case "copies" -> copies(s); case "copyTypes" -> copyTypes(s); case "ints" -> ints(s); case "longs" -> longs(s); case "doubles" -> doubles(s); case "floats" -> floats(s); case "sizes" -> sizes(s);
         case "init" -> init(i); case "initThrows" -> initThrows(s); case "loopInts" -> loopInts(i); case "loopRefs" -> loopRefs(i); case "loopLocked" -> loopLocked(s, i); case "loopThrows" -> loopThrows(s, i); case "loopNested" -> loopNested(i); case "loopSwitch" -> loopSwitch(i); case "loopWide" -> loopWide(i, i, i, i, i); case "loopThreads" -> loopThreads();
-        case "spinning" -> spinning(); case "monitors" -> monitors(s, i); case "interfaces" -> interfaces(s, i); default -> throw new AssertionError();
+        case "spinning" -> spinning(); case "deep" -> deep(i); case "throwLocked" -> throwLocked(s, i); case "monitors" -> monitors(s, i); case "interfaces" -> interfaces(s, i); default -> throw new AssertionError();
       };
     } catch (InterruptedException e) { throw new Error(e); }
   }
@@ -346,7 +346,7 @@ public final class F0 extends Rt.Prog {
     stop = false; long[] n = new long[1], r = new long[2];
     Thread t = new Thread(() -> { long k = 0; while (!stop) k++; n[0] = k; }); t.start(); Thread.sleep(20); stop = true; t.join();
     together(() -> r[0] = loopInts(3).hashCode(), () -> r[1] = loopInts(3).hashCode(), () -> loopRefs(1));
-    return (n[0] > 0) + " " + (r[0] == r[1]) + " " + r[0];
+    return "ended " + (r[0] == r[1]) + " " + r[0];
   }
 
   // ---- calls
@@ -369,5 +369,33 @@ public final class F0 extends Rt.Prog {
     Object o = i % 3 == 0 ? "no" : all[0]; try { b.append(((P1) o).p()); } catch (ClassCastException e) { b.append(e.getMessage()); }
     Comparable<Object> c = (Comparable) "a"; try { b.append(c.compareTo(i % 2 == 0 ? "b" : (Object) 1)); } catch (ClassCastException e) { b.append("cce"); }
     return b.toString();
+  }
+
+  /** Recursion that ends, well before any JVM's limit, by every kind of call; a collection at the bottom. */
+  interface Walk { long walk(int n, Object o, long x); }
+  static long walkStatic(int n, Object o, long x, double d) { if (n == 0) { System.gc(); return x + (long) d + o.hashCode() * 0; } Object mine = new int[] {n}; long r = walkStatic(n - 1, mine, x * 31 + n, d + .5); return r + ((int[]) mine)[0]; }
+  long walkVirtual(int n, Object o, long x) { if (n == 0) return x; String mine = "w" + n; return walkVirtual(n - 1, mine, x ^ n) * 3 + mine.length(); }
+  synchronized long walkLocked(int n, long x) { return n == 0 ? x : walkLocked(n - 1, x + n) + (Thread.holdsLock(this) ? 1 : 0); }
+  static synchronized long walkLockedStatic(int n, Object o) { return n == 0 ? 1 : walkLockedStatic(n - 1, new Object[] {o}) + 1; }
+  static long walkCatch(int n) { try { if (n == 0) throw new IllegalStateException("bottom"); return walkCatch(n - 1) + 1; } finally { if (n % 100 == 0) plain++; } }
+  static final class Down1 implements Walk { Walk next; public long walk(int n, Object o, long x) { return n == 0 ? x : next.walk(n - 1, this, x + n) + 1; } }
+  static final class Down2 implements Walk { Walk next; public synchronized long walk(int n, Object o, long x) { return n == 0 ? x : next.walk(n - 1, o, x * 3) - 1; } }
+  String deep(int i) {
+    int n = 300 + 100 * i; Down1 a = new Down1(); Down2 b = new Down2(); a.next = b; b.next = a; Walk[] l = new Walk[1]; l[0] = (k, o, x) -> k == 0 ? x : l[0].walk(k - 1, o, x + 5) * 7; plain = 0; String s;
+    try { s = "" + walkCatch(n); } catch (IllegalStateException e) { s = e.getMessage() + e.getStackTrace().length + e.getStackTrace()[n].getMethodName(); }
+    return s + plain + " " + walkStatic(n, "o", 1, .25) + " " + walkVirtual(n, "o", 1) + " " + walkLocked(n, 1) + " " + walkLockedStatic(n, null) + " " + a.walk(n, "o", 1) + " " + l[0].walk(n, "o", 1) + Thread.holdsLock(this) + Thread.holdsLock(b) + Thread.holdsLock(F0.class);
+  }
+  static synchronized int badStatic(int i) { if (i % 3 == 0) throw new IllegalArgumentException("s" + i); return new int[2][3].length + new int[3][i % 4].length + i; }
+  synchronized int badVirtual(int i, Object o) { return ((String) o).length() + new int[4][i % 5 == 0 ? 1 : 0].length; }
+  static final class Bad implements P1 { public synchronized String p() { throw new UnsupportedOperationException("p"); } public synchronized String q(int i) { return i % 2 == 0 ? "" + badStatic(i) : p(); } }
+  /** Synchronized methods that throw, their own exception or one from under them: unlocked, and the right trace. */
+  String throwLocked(Rt.SB s, int i) {
+    P1 b = new Bad(); int n = 0;
+    try { n += badStatic(i); } catch (RuntimeException e) { s.ex(e); }
+    try { n += badVirtual(i, i % 4 == 0 ? (Object) i : i % 4 == 1 ? null : "abc"); } catch (RuntimeException e) { s.ex(e); }
+    try { b.q(i); } catch (RuntimeException e) { s.ex(e); }
+    synchronized (b) { try { b.q(i); } catch (RuntimeException e) { n += Thread.holdsLock(b) ? 1 : 1000; } }
+    try { ((F0) (i % 7 == 0 ? null : this)).badVirtual(i, "x"); } catch (RuntimeException e) { s.ex(e); }
+    return n + " " + Thread.holdsLock(this) + Thread.holdsLock(b) + Thread.holdsLock(F0.class);
   }
 }

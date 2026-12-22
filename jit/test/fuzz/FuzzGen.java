@@ -88,7 +88,7 @@ public class FuzzGen {
     t('y', 1, "copy", "Arrays.copyOf($y, 12)"); t('h', 2, "alloc", "new char[8]", "$T.toCharArray()", "new char[]{'a', $c, 'c', 'd', $c, 'f', 'g', 'h'}"); t('k', 2, "alloc", "new short[]{1, $s, 3, 4, 5, 6, 7, $s}"); t('z', 2, "alloc", "new boolean[8]", "new boolean[]{$Z, true, false, $Z, true, false, true, $Z}");
     t('V', 3, "alloc", "new Object[]{$O, $O, $A, $T, null, $O, $O, $O}", "new A[8]", "new String[]{\"a\", $T, $T, null, \"e\", \"f\", \"g\", \"h\"}", "new Object[8]", "new N0[]{$N, $N, $A, null, $A, $B, $N, $N}"); t('V', 2, "pure", "$W"); t('V', 1, "class", "(Object[]) $O"); t('V', 1, "copy", "Arrays.copyOf($V, 8)", "$W.clone()");
     t('W', 3, "alloc", "new A[]{$A, $A, $B, null, $A, $C, $A, $A}", "new B[]{$B, $B, $C, null, $B, $B, $B, $B}", "new A[8]", "new C[8]"); t('W', 1, "class", "(A[]) $V");
-    t('L', 5, "pure", "s.lk", "s.lk2", "$A", "$i", "$O", "s.gate", "s", "$V");
+    t('L', 5, "pure", "s.lk", "s.lk2", "$A", "$i", "$j", "s.gate", "s", "$V");  // never $O: a literal or a class is shared, and two threads would take such locks in any order
 
     // Statements ('S').
     t('S', 8, "pure", "$=I = $I;", "$=J = $J;", "$=D = $D;", "$=T = $T;", "$=A = $A;", "$=O = $O;", "$=Z = $Z;", "$=F = $F;");
@@ -419,7 +419,7 @@ public class FuzzGen {
       + "      MS = l.findStatic(" + P + ".class, \"twice\", MethodType.methodType(int.class, int.class)); MV = l.findVirtual(A.class, \"plus\", MethodType.methodType(int.class, int.class)); MG = l.findGetter(A.class, \"x\", int.class);\n    } catch (ReflectiveOperationException e) { throw new Error(e); }\n  }\n"
       + "  static final Class<?>[] CL = {Object.class, A.class, B.class, N0.class, String.class, int[].class, Object[].class, C.class};\n  static int twice(int q) { return 2 * q; }\n"
       + "  static N0 nl(int k) { return new A(k); }\n  static int mhStat(int k) { try { return (int) MS.invokeExact(k); } catch (Throwable t) { throw new Error(t); } }\n"
-      + "  static int mhVirt(A a, int k) { try { return (int) MV.invokeExact(a, k); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new Error(t); } }\n  static int mhGet(A a) { try { return (int) MG.invokeExact(a); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new Error(t); } }\n"
+      + "  static int mhVirt(A a, int k) { if (a == null && !Rt.STRICT) throw new NullPointerException(\"handle\"); /* jit/test/known/HandleGc */ try { return (int) MV.invokeExact(a, k); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new Error(t); } }\n  static int mhGet(A a) { try { return (int) MG.invokeExact(a); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new Error(t); } }\n"
       + "  Rt.SB fresh(int k) { return new S(k); }\n  boolean threads() { return " + mt + "; }\n  void reset() { S q = new S(5); " + reset + "sh = 0; shv = 0; SHI.set(0); SHJ.set(0); }\n  void statics(Rt.H h) { " + fold + "shared(h); }\n  void shared(Rt.H h) { h.v(sh); h.v(shv); h.v(SHI.get()); h.v(SHJ.get()); }\n  String[] cases() { return new String[]{");
     for (M m : methods) b.append("\"" + m.name + "\", ");
     b.append("}; }\n  int rounds(int m) { return m == " + (n - 1) + " ? 3 : 0; }\n  Object call(int m, Rt.SB sb, int i) {\n    S s = (S) sb;\n    switch (m) {\n");

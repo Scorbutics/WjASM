@@ -372,3 +372,5 @@ Known differences, reported only with `FUZZ_STRICT=1` (a small program for each 
   collection in another thread waits until it ends, for ever if that thread is the one to end it. Compiled code polls.
 - A compiled method that returns with a monitor held (javac never writes one) returns, and the object stays
   locked; HotSpot and Zero's interpreter unlock it and throw `IllegalMonitorStateException`.
+- A method handle called on a null receiver while another thread allocates crashes the VM in a collection, JIT or
+  not: `linkToVirtual` pops an argument before it throws, and the collector counts from the top of the stack.
