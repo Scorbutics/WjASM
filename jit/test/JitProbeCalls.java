@@ -223,6 +223,27 @@ public class JitProbeCalls {
     long w; try { w = s.wide(i, i / 3d); } catch (IllegalStateException e) { r += held(s); throw e; }
     return r + w;
   }
+  // Locks that are not let go of, or not by who took them: locked and returned, locked and thrown, unlocked twice.
+  static MethodHandle left, leftThrow, twice;
+  static void makeLocks() throws Exception {
+    ClassDesc c = ClassDesc.of("MadeLocks"), object = ConstantDescs.CD_Object;
+    MethodTypeDesc t = MethodTypeDesc.of(ConstantDescs.CD_int, object, ConstantDescs.CD_int);
+    int st = ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC;
+    Class<?> k = new Made0().of("MadeLocks", ClassFile.of().build(c, b -> b.withFlags(ClassFile.ACC_PUBLIC)
+        .withMethodBody("left", t, st, x -> { var out = x.newLabel(); x.iload(1).iconst_3().irem().ifeq(out).aload(0).monitorenter().labelBinding(out).iload(1).ireturn(); })
+        .withMethodBody("leftThrow", t, st, x -> x.aload(0).monitorenter().iload(1).iconst_0().idiv().ireturn())
+        .withMethodBody("twice", MethodTypeDesc.of(ConstantDescs.CD_int, object, ConstantDescs.CD_int), st | ClassFile.ACC_SYNCHRONIZED, x -> { var out = x.newLabel(); x.iload(1).iconst_3().irem().ifne(out).aload(0).monitorenter().labelBinding(out).iload(1).ireturn(); })));
+    MethodHandles.Lookup l = MethodHandles.lookup(); MethodType m = MethodType.methodType(int.class, Object.class, int.class);
+    left = l.findStatic(k, "left", m); leftThrow = l.findStatic(k, "leftThrow", m); twice = l.findStatic(k, "twice", m);
+  }
+  static Object locks(int i) throws Throwable {
+    Object o = new Object(); String r = "";
+    for (MethodHandle h : new MethodHandle[] {left, leftThrow, twice}) {
+      try { r += (int) h.invokeExact(o, i); } catch (IllegalMonitorStateException | ArithmeticException e) { r += e.getClass().getSimpleName(); }
+      r += held(o) + " ";
+    }
+    return r + held(left.getClass());
+  }
   // Threads: the same compiled code on each, a table and a stack of its own; locks fought over.
   static Object threads(int i) throws Exception {
     if (i % 50 != 49) return use(shape(i % 7), i);
@@ -234,6 +255,7 @@ public class JitProbeCalls {
 
   public static void main(String[] args) throws Exception {
     make();
+    makeLocks();
     run("types", i -> types(i));
     run("one", i -> one(i));
     run("many", i -> many(i));
@@ -254,6 +276,7 @@ public class JitProbeCalls {
     run("lambdas", i -> lambdas(i));
     run("streams", i -> streams(i));
     run("sync", i -> sync(i));
+    run("locks", i -> locks(i));
     run("threads", i -> threads(i));
   }
 }

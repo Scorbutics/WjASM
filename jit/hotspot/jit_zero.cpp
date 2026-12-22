@@ -439,6 +439,7 @@ static void jit_settings() {
   jit_direct = jit_inline && (direct == nullptr || strcmp(direct, "false") != 0);
   const char* interfaces = Arguments::get_property("jit.interfaces");  // -Djit.interfaces=false: interface calls through jit_op
   jit_interfaces_in = jit_direct && (interfaces == nullptr || strcmp(interfaces, "false") != 0);
+  if (jit_interfaces_in && on != nullptr && strcmp(on, "true") == 0) jit_make_interface_table();
   const char* handles = Arguments::get_property("jit.handles");  // -Djit.handles=false: invokedynamic and invokehandle through jit_op
   jit_handles_in = jit_direct && (handles == nullptr || strcmp(handles, "false") != 0);
   const char* sync = Arguments::get_property("jit.sync");  // -Djit.sync=false: synchronized methods are left to the interpreter

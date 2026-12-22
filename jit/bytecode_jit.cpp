@@ -817,7 +817,7 @@ class Translator {
     auto un = [&](uint8_t w) { read(s, d - 1); u8(w); write(p, d - 1); };
     auto bin = [&](uint8_t w) { read(s, d - 2); read(s, d - 1); u8(w); write(p, d - 2); };
     auto shift64 = [&](uint8_t w) { read(s, d - 2); read(s, d - 1); u8(op::i64_extend_i32_u); u8(w); write(p, d - 2); };
-    if (m_.calls.is_sync && o >= IRETURN && o <= RETURN) unlock_method(i.bci, s);
+    if (locks() && o >= IRETURN && o <= RETURN) unlock_method(i.bci, s);
     auto branch = [&](int target) { open_if(); jump(target, i.bci, p); close(); };
     switch (o) {
       case NOP: return true;

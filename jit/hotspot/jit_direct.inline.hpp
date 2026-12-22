@@ -70,19 +70,21 @@ static JitImplementation** jit_implementation_slot(Klass* k, JitInterfaceCall* c
   return &jit_implementations[(((uint32_t) (uintptr_t) k >> 4) ^ jit_interface_hash(call)) & (jit_implementation_slots - 1)];
 }
 
+// Its address is in compiled code, so it is there before the first method is translated.
+static void jit_make_interface_table() {
+  jit_records = (JitImplementation*) malloc(jit_max_records * sizeof(JitImplementation));
+  JitImplementation** t = (JitImplementation**) malloc(jit_implementation_slots * sizeof(JitImplementation*));
+  if (jit_records == nullptr || t == nullptr) { free(jit_records); free(t); jit_records = nullptr; jit_interfaces_in = false; return; }
+  for (int i = 0; i < jit_implementation_slots; i++) t[i] = &jit_no_implementation;
+  jit_implementations = t;
+}
+
 static JitInterfaceCall* jit_interface_call(Method* m, Klass* interface) {
   pthread_mutex_lock(&jit_lock);
-  if (jit_implementations == nullptr) {
-    jit_records = (JitImplementation*) malloc(jit_max_records * sizeof(JitImplementation));
-    JitImplementation** t = (JitImplementation**) malloc(jit_implementation_slots * sizeof(JitImplementation*));
-    for (int i = 0; t != nullptr && i < jit_implementation_slots; i++) t[i] = &jit_no_implementation;
-    if (jit_records == nullptr) { free(t); t = nullptr; }
-    AtomicAccess::release_store(&jit_implementations, t);
-  }
   JitInterfaceCall** at = &jit_interface_calls[((uint32_t) (uintptr_t) m >> 3) & 1023];
   JitInterfaceCall* c = *at;
   while (c != nullptr && (c->method != m || c->interface != interface)) c = c->next;
-  if (c == nullptr && jit_implementations != nullptr && (c = (JitInterfaceCall*) malloc(sizeof(JitInterfaceCall))) != nullptr) {
+  if (c == nullptr && (c = (JitInterfaceCall*) malloc(sizeof(JitInterfaceCall))) != nullptr) {
     *c = { m, interface, *at };
     *at = c;
   }
@@ -104,6 +106,7 @@ extern "C" jlong jit_interface_stub(JavaThread* thread, intptr_t* locals, volati
   oop rcvr = cast_to_oop((void*) locals[0]);
   Method* m = aot_interface_callee(f, bci, e, rcvr);
   if (m == nullptr) { jit_async.how = WJIT_THREW; return 0; }
+  if (jit_log) { ResourceMark rm(thread); fprintf(stderr, "[jit] interface call looked up in %s\n", f.method->name()->as_C_string()); }
   JitInterfaceCall* call = jit_interface_call(e->method(), e->interface_klass());
   int n = jit_records_used < jit_max_records ? AtomicAccess::fetch_then_add(&jit_records_used, 1) : jit_max_records;
   if (call != nullptr && n < jit_max_records) {
@@ -189,24 +192,33 @@ static bool jit_link_site(Method* intrinsic, WjitInline* out) {
   return true;
 }
 
-// A synchronized method's own lock, the frame's first monitor, its object there since the frame was made: 1, or 0
-// with an exception pending. Taken before the first bytecode, let go on the way out, whatever is pending.
+// A synchronized method's own lock, the frame's first monitor (the one next to monitor_base), its object there since the
+// frame was made: 1, or 0 with an exception pending. Taken before the first bytecode; let go on the way out, with
+// any that a monitorenter left locked, for which the method then throws, whatever was
+// pending: the interpreter's return.
 static int jit_method_lock(AotFrame& f, int bci, bool lock) {
-  BasicObjectLock* monitor = f.istate->monitor_base() - 1;
+  BasicObjectLock* own = f.istate->monitor_base() - 1;
   if (lock) {
-    AOT_VM(f, bci, InterpreterRuntime::monitorenter(f.thread, monitor));
+    AOT_VM(f, bci, InterpreterRuntime::monitorenter(f.thread, own));
     return f.thread->has_pending_exception() ? 0 : 1;
   }
-  if (monitor->obj() == nullptr) {  // the method let go of it itself
-    if (f.thread->has_pending_exception()) f.thread->clear_pending_exception();
-    AOT_VM(f, bci, InterpreterRuntime::throw_illegal_monitor_state_exception(f.thread));
-    return 0;
-  }
-  oop pending = f.thread->pending_exception();  // no safepoint below
+  bool sync = f.method->is_synchronized(), illegal = false;
+  oop pending = f.thread->pending_exception();  // no safepoint until it is back
   if (pending != nullptr) f.thread->clear_pending_exception();
-  InterpreterRuntime::monitorexit(monitor);
-  if (pending != nullptr) f.thread->set_pending_exception(pending, nullptr, 0);
-  return 1;
+  for (BasicObjectLock* m = (BasicObjectLock*) f.istate->stack_base(); m < f.istate->monitor_base(); m++) {
+    if (sync && m == own) continue;
+    if (m->obj() != nullptr) { InterpreterRuntime::monitorexit(m); illegal = true; }
+  }
+  if (sync) {
+    if (own->obj() != nullptr) InterpreterRuntime::monitorexit(own);
+    else illegal = true;  // the method let go of it itself
+  }
+  if (!illegal) {
+    if (pending != nullptr) f.thread->set_pending_exception(pending, nullptr, 0);
+    return 1;
+  }
+  AOT_VM(f, bci, InterpreterRuntime::throw_illegal_monitor_state_exception(f.thread));
+  return 0;
 }
 
 // Private offsets of the VM's, which an explicit instantiation may name.

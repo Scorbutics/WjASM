@@ -90,11 +90,20 @@
     get(r_); u8(op::i32_eqz); open_if(); set_how(WJIT_THREW); i64c(0); u8(op::return_); close();
     cur_ = cur;
   }
+  // A monitor to let go of on the way out: a synchronized method's own, or one that a monitorenter left locked.
+  bool locks() const { return m_.calls.on && slots_ > 0; }
+  void if_locked() {
+    if (m_.calls.is_sync) { i32c(1); open_if(); return; }
+    for (int n = 0; n < slots_; n++) { get(P_SB); load((uint32_t) (n * m_.calls.monitor_size + m_.calls.o_obj)); if (n) u8(op::i32_or); }
+    open_if();
+  }
   // Let go before a return: the result stays on the stack s, for a thread that parks there.
   void unlock_method(int bci, const std::vector<char>& s) {
+    if_locked();
     get(P_FRAME); i32c(bci); i32c(WJIT_UNLOCK_METHOD); tos(s); call(m_.op); set(r_);
     unwound(R_UNLOCK, bci, {}, s, s.size(), s);
     get(r_); u8(op::i32_eqz); open_if(); set_how(WJIT_THREW); i64c(0); u8(op::return_); close();
+    close();
   }
   // This frame is the thread's top one: on entry, and after a call.
   void top_frame() {
@@ -121,9 +130,11 @@
   }
   // Out, with an exception pending.
   void threw() {
-    if (m_.calls.is_sync) {
+    if (locks()) {
+      if_locked();
       get(P_FRAME); get(exc_bci_); i32c(WJIT_UNLOCK_METHOD); tos({}); call(m_.op); u8(op::drop);
       unwound(R_UNLOCK_THREW, 0, {}, {}, 0, {});
+      close();
     }
     if (m_.calls.on) set_how(WJIT_THREW);
     i64c(0); u8(op::return_);
@@ -242,7 +253,7 @@
   // VM's own); its answer goes to jit_resume in the JitFrame.
   template <typename When> void rewind_direct(When when) {
     const WjitCalls& c = m_.calls;
-    if (c.is_sync) for (int kind : {R_LOCK, R_UNLOCK, R_UNLOCK_THREW}) { when(kind); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close(); }
+    if (locks()) for (int kind : {R_LOCK, R_UNLOCK, R_UNLOCK_THREW}) { when(kind); get(P_FRAME); i32c(0); i32c(0); i32c(0); call(m_.op); set(r_); close(); }
     when(R_DIRECT);
     get(P_FRAME); load((uint32_t) c.f_fn); set(fn_);
     get(fn_);

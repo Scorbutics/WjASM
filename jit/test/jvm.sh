@@ -25,7 +25,7 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeHot JitProbeCalls; do
+for c in JitProbe JitProbeObjects JitProbeHot JitProbeCalls JitProbeFirst; do
   java -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 names=(); pids=()
@@ -42,6 +42,11 @@ done
 for how in jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
   start JitProbeCalls "JitProbeCalls.$how" "JitProbeCalls ($how)" -Djit.threshold=20 -Djit.only=JitProbeCalls "-D$how"
 done
+start JitProbeFirst JitProbeFirst JitProbeFirst -Djit.threshold=20 -Djit.only=JitProbeFirst -Djit.log=true
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
+# Two sites, one class: looked up once or twice, then the cache answers (10,000 calls).
+looked=$(grep -ac 'interface call looked up in first' "$B/JitProbeFirst.jit.err")
+if (( looked >= 1 && looked <= 20 )); then echo "JitProbeFirst: $looked calls looked up, the cache answered the others"
+else echo "JitProbeFirst: $looked interface calls looked up, 1 to 20 expected"; fail=1; fi
 exit $fail
