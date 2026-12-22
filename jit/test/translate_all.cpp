@@ -6,6 +6,7 @@
 #include "../jit_module.h"
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <deque>
@@ -58,11 +59,16 @@ static std::deque<Small> small;
 static std::map<std::string, std::vector<uint32_t>> small_of;  // "s" or "v" and the descriptor -> index + 1
 static int small_asked = 0;
 
+// WJIT_OFF: what to do without, as the switches of the same names ("intrinsics volatile writes handlers"), to see
+// what each costs in bytes.
+static bool off(const char* what) { const char* o = getenv("WJIT_OFF"); return o != nullptr && strstr(o, what) != nullptr; }
+static const bool no_intrinsics = off("intrinsics"), no_volatile = off("volatile");
+
 // Every getfield / putfield as resolved, at a made-up offset (but one in five, volatile: resolved's): the
 // inline field code is validated too.
 static int field(void* c, int bci, int* offset) {
   (void) c;
-  if (bci % 5 == 0) return 0;
+  if (bci % 5 == 0 && !no_volatile) return 0;
   *offset = 16;
   return 1;
 }
@@ -121,9 +127,9 @@ static bool intrinsic(const std::string& d, bool is_static, int bci, WjitInline*
     while (args[i] == '[') i++;
     if (args[i] == 'L') i = args.find(';', i);
   }
-  if (count > 8) return false;
+  if (count > 6) return false;
   uint32_t kind = ret == "V" ? WJIT_LEAF_DONE | WJIT_LEAF_WRITES : ret[0] == 'L' || ret[0] == '[' ? WJIT_LEAF_REF : ret == "I" ? WJIT_LEAF_VALUE : 0;
-  return kind != 0 && is(WJIT_I_LEAF, 0, 99, kind | mask | (count > 5 || (bci & 1) ? WJIT_LEAF_8 : 0));
+  return kind != 0 && is(WJIT_I_LEAF, 0, 99, kind | mask);
 }
 
 // Every kind of resolved bytecode, made up, its variants by bci: that code is validated too.
@@ -140,7 +146,7 @@ static int resolved(void* c, int bci, WjitInline* out) {
       if (bci % 5 != 0) return 0;
       out->kind = WJIT_VOLATILE; out->a = 0; out->t = cp.descriptor_of(ref())[0];
       return 1;
-    case 178: case 179: out->kind = bci % 7 == 0 ? WJIT_VOLATILE : WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
+    case 178: case 179: out->kind = bci % 7 == 0 && !no_volatile ? WJIT_VOLATILE : WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
     case 187: out->kind = WJIT_NEW; out->b = bci & 1 ? 8 : 40; return 1;
     case 192: case 193: out->kind = WJIT_CLASS; return 1;
     case 182: case 183: case 184: {
@@ -151,7 +157,7 @@ static int resolved(void* c, int bci, WjitInline* out) {
       if (d == "()V" && p[0] == 183) out->kind = WJIT_OBJECT_INIT;
       else if (d == "()Ljava/lang/Class;" && p[0] == 182) out->kind = WJIT_GET_CLASS;
       else if (p[0] == 184 && (d == "(F)I" || d == "(I)F" || d == "(D)J" || d == "(J)D")) out->kind = WJIT_BITS;
-      else if (bci % 4 != 3 && intrinsic(d, p[0] == 184, bci, out)) {}
+      else if (!no_intrinsics && bci % 4 != 3 && intrinsic(d, p[0] == 184, bci, out)) {}
       else if (d[1] == ')' && r != 'V') { out->kind = p[0] == 184 ? WJIT_STATIC : WJIT_GETTER; out->t = r; }
       if (out->kind == WJIT_CALL || out->kind == WJIT_INTRINSIC) {
         auto it = small_of.find((p[0] == 184 ? "s" : "v") + d);
@@ -253,7 +259,7 @@ int main(int argc, char** argv) {
             m.klass = 4; m.bool_array_klass = 0x1234;
             m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
             m.card_base = 0x2000; m.card_shift = 9; m.element_klass = 80; m.secondary_cache = 24; m.klass_flags = 20;
-            m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208; m.callee_writes = 1;
+            m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208; m.callee_writes = !off("writes");
             int mlen = 0, monitors = 0, nsites = 0;
             int* sites = nullptr;
             char why[300];
@@ -267,7 +273,7 @@ int main(int argc, char** argv) {
               out.write((const char*) &l, 4);
               out.write((const char*) w, mlen);
               free(w);
-              if (m.code_length <= 48 && nh == 0) {
+              if (m.code_length <= 48 && (nh == 0 || !off("handlers"))) {
                 small.push_back({cp, {m.code, m.code + m.code_length}, desc, m.max_locals, m.is_static != 0, {}});
                 Small& s = small.back();
                 s.ctx = {&s.cp, s.code.data()};

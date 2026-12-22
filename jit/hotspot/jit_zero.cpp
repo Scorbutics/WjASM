@@ -375,7 +375,7 @@ static const char* jit_only = nullptr;
 static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
 static bool jit_intrinsics = true, jit_arraycopy = true, jit_loops = true, jit_volatile = true, jit_writes = true, jit_handlers = true;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
-static volatile int jit_compiled = 0;
+static volatile int jit_compiled = 0, jit_bytes = 0;
 volatile int jit_counting = 0;  // aot_profile counts for the JIT (aot_zero.hpp)
 
 static void jit_settings() {
@@ -443,8 +443,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* jit_stats_text(int top) {
   if (text == nullptr) text = (char*) malloc(size);
   if (sorted == nullptr) sorted = (const JitCount**) malloc(slots * sizeof(JitCount*));
   if (text == nullptr || sorted == nullptr) return "";
-  int at = snprintf(text, size, "modules %d compiled %d groups %d\ndirect calls %u\ncallees compiled %u native %u synchronized %u other %u\n",
-                    jit_published, jit_compiled, jit_group_count, jit_direct_calls, jit_callees[CALLEE_COMPILED], jit_callees[CALLEE_NATIVE],
+  int at = snprintf(text, size, "modules %d compiled %d groups %d bytes %d\ndirect calls %u\ncallees compiled %u native %u synchronized %u other %u\n",
+                    jit_published, jit_compiled, jit_group_count, jit_bytes, jit_direct_calls, jit_callees[CALLEE_COMPILED], jit_callees[CALLEE_NATIVE],
                     jit_callees[CALLEE_SYNCHRONIZED], jit_callees[CALLEE_OTHER]);
   for (int op = 0; op < 256; op++) {
     if (jit_op_counts[op] == 0) continue;
@@ -801,7 +801,7 @@ static address jit_compile(Method* m) {
   e->cache = m->constants()->cache();
   e->mirror = m->method_holder()->java_mirror_handle().ptr_raw();
   e->code = m->code_base();
-  jit_compiled++;
+  jit_compiled++; jit_bytes += module_len;
   if (jit_log) fprintf(stderr, "[jit] compiled %s.%s%s: %d bytes of wasm, table index %d\n", holder, m->name()->as_C_string(), sig, module_len, index);
   return (address) e;
 }

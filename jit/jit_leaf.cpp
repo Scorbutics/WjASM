@@ -75,32 +75,32 @@ INLINE bool same(const uint8_t* a, const uint8_t* b, uint32_t n) {
   return n == 0 || *a == *b;
 }
 
-int wjit_equals_bytes(wjit_ref a, wjit_ref b, int, int, int) {
+int wjit_equals_bytes(wjit_ref a, wjit_ref b, int, int, int, int) {
   int n = length(a);
   return n == length(b) && same(bytes(a), bytes(b), (uint32_t) n);
 }
 
 // shift: the elements' size (1: chars).
-int wjit_array_equals(wjit_ref a, wjit_ref b, int shift, int, int) {
+int wjit_array_equals(wjit_ref a, wjit_ref b, int shift, int, int, int) {
   if (a == b) return 1;
   if (a == 0 || b == 0) return 0;
   int n = length(a);
   return n == length(b) && same(bytes(a), bytes(b), (uint32_t) n << shift);
 }
 
-int wjit_compare_latin1(wjit_ref a, wjit_ref b, int, int, int) {
+int wjit_compare_latin1(wjit_ref a, wjit_ref b, int, int, int, int) {
   int la = length(a), lb = length(b);
   uint32_t n = (uint32_t) (la < lb ? la : lb), i = differs(bytes(a), bytes(b), n);
   return i == n ? la - lb : (int) bytes(a)[i] - (int) bytes(b)[i];
 }
 
-int wjit_compare_utf16(wjit_ref a, wjit_ref b, int, int, int) {
+int wjit_compare_utf16(wjit_ref a, wjit_ref b, int, int, int, int) {
   int la = length(a) >> 1, lb = length(b) >> 1;
   uint32_t n = (uint32_t) (la < lb ? la : lb) << 1, i = differs(bytes(a), bytes(b), n) & ~1u;
   return i == n ? la - lb : (int) load2(bytes(a) + i) - (int) load2(bytes(b) + i);
 }
 
-int wjit_index_of_byte(wjit_ref a, int ch, int from, int max, int) {
+int wjit_index_of_byte(wjit_ref a, int ch, int from, int max, int, int) {
   const uint8_t* p = bytes(a);
   uint8_t c = (uint8_t) ch;
   int i = from;
@@ -113,7 +113,7 @@ int wjit_index_of_byte(wjit_ref a, int ch, int from, int max, int) {
   return -1;
 }
 
-int wjit_index_of_char(wjit_ref a, int ch, int from, int max, int) {
+int wjit_index_of_char(wjit_ref a, int ch, int from, int max, int, int) {
   if ((uint32_t) ch > 0xffff) return -1;  // a char never equals it
   const uint8_t* p = bytes(a);
   int i = from;
@@ -126,20 +126,20 @@ int wjit_index_of_char(wjit_ref a, int ch, int from, int max, int) {
   return -1;
 }
 
-int wjit_index_of_latin1(wjit_ref a, int a_to, wjit_ref b, int b_to, int from) {
+int wjit_index_of_latin1(wjit_ref a, int a_to, wjit_ref b, int b_to, int from, int) {
   if (b_to == 0) return 0;
   const uint8_t* p = bytes(a);
   const uint8_t* q = bytes(b);
   int max = a_to - b_to;
   for (int i = from; i <= max; i++) {
-    i = wjit_index_of_byte(a, q[0], i, max + 1, 0);
+    i = wjit_index_of_byte(a, q[0], i, max + 1, 0, 0);
     if (i < 0) return -1;
     if (same(p + i, q, (uint32_t) b_to)) return i;
   }
   return -1;
 }
 
-int wjit_inflate(wjit_ref src, int src_off, wjit_ref dst, int dst_off, int len) {
+int wjit_inflate(wjit_ref src, int src_off, wjit_ref dst, int dst_off, int len, int) {
   const uint8_t* s = bytes(src) + src_off;
   uint8_t* d = bytes(dst) + 2 * (intptr_t) dst_off;
   int i = 0;
@@ -171,17 +171,17 @@ INLINE int narrow(wjit_ref src, int src_off, wjit_ref dst, int dst_off, int len,
   }
   return len;
 }
-int wjit_compress(wjit_ref src, int src_off, wjit_ref dst, int dst_off, int len) { return narrow(src, src_off, dst, dst_off, len, 0x100); }
-int wjit_encode_ascii(wjit_ref src, int src_off, wjit_ref dst, int dst_off, int len) {
+int wjit_compress(wjit_ref src, int src_off, wjit_ref dst, int dst_off, int len, int) { return narrow(src, src_off, dst, dst_off, len, 0x100); }
+int wjit_encode_ascii(wjit_ref src, int src_off, wjit_ref dst, int dst_off, int len, int) {
   return len <= 0 ? 0 : narrow(src, src_off, dst, dst_off, len, 0x80);
 }
 
-int wjit_get_chars(wjit_ref src, int begin, int end, wjit_ref dst, int dst_begin) {
+int wjit_get_chars(wjit_ref src, int begin, int end, wjit_ref dst, int dst_begin, int) {
   if (end > begin) wjit_move(bytes(dst) + 2 * (intptr_t) dst_begin, bytes(src) + 2 * (intptr_t) begin, 2 * (uint32_t) (end - begin));
   return 1;
 }
 
-int wjit_count_positives(wjit_ref a, int off, int len, int, int) {
+int wjit_count_positives(wjit_ref a, int off, int len, int, int, int) {
   const uint8_t* p = bytes(a) + off;
   int i = 0;
   for (; i <= len - 16; i += 16) {
@@ -200,7 +200,7 @@ template <typename T> INLINE int hash(const uint8_t* p, int n, int h0) {
   for (; i < n; i++) h = 31 * h + e(i);
   return (int) h;
 }
-int wjit_hash_code(wjit_ref a, int from, int len, int h, int basic_type) {
+int wjit_hash_code(wjit_ref a, int from, int len, int h, int basic_type, int) {
   const uint8_t* p = bytes(a);
   switch (basic_type) {
     case 4: return hash<uint8_t>(p + from, len, h);
@@ -213,7 +213,7 @@ int wjit_hash_code(wjit_ref a, int from, int len, int h, int basic_type) {
 
 // a_off and b_off are Unsafe's: from the object, or absolute when it is null. All of the len elements are
 // compared: the answer is the first that differs, or ~0 (none left to compare).
-int wjit_mismatch(wjit_ref a, int a_off, wjit_ref b, int b_off, int len, int shift, int, int) {
+int wjit_mismatch(wjit_ref a, int a_off, wjit_ref b, int b_off, int len, int shift) {
   uint32_t n = (uint32_t) len << shift;
   uint32_t i = differs(at((wjit_ref) ((uint32_t) a + (uint32_t) a_off)), at((wjit_ref) ((uint32_t) b + (uint32_t) b_off)), n);
   return i == n ? ~0 : (int) (i >> shift);
@@ -240,11 +240,11 @@ struct Crc {
   }
 };
 static constexpr Crc crc32(0xedb88320u), crc32c(0x82f63b78u);
-int wjit_crc32(int crc, int b, int, int, int) { uint8_t x = (uint8_t) b; return (int) ~crc32.run(~(uint32_t) crc, &x, 1); }
-int wjit_crc32_bytes(int crc, wjit_ref b, int off, int len, int) { return (int) ~crc32.run(~(uint32_t) crc, bytes(b) + off, len); }
-int wjit_crc32_memory(int crc, int address, int off, int len, int) { return (int) ~crc32.run(~(uint32_t) crc, at(address) + off, len); }
-int wjit_crc32c_bytes(int crc, wjit_ref b, int off, int end, int) { return (int) crc32c.run((uint32_t) crc, bytes(b) + off, end - off); }
-int wjit_crc32c_memory(int crc, int address, int off, int end, int) { return (int) crc32c.run((uint32_t) crc, at(address) + off, end - off); }
+int wjit_crc32(int crc, int b, int, int, int, int) { uint8_t x = (uint8_t) b; return (int) ~crc32.run(~(uint32_t) crc, &x, 1); }
+int wjit_crc32_bytes(int crc, wjit_ref b, int off, int len, int, int) { return (int) ~crc32.run(~(uint32_t) crc, bytes(b) + off, len); }
+int wjit_crc32_memory(int crc, int address, int off, int len, int, int) { return (int) ~crc32.run(~(uint32_t) crc, at(address) + off, len); }
+int wjit_crc32c_bytes(int crc, wjit_ref b, int off, int end, int, int) { return (int) crc32c.run((uint32_t) crc, bytes(b) + off, end - off); }
+int wjit_crc32c_memory(int crc, int address, int off, int end, int, int) { return (int) crc32c.run((uint32_t) crc, at(address) + off, end - off); }
 
 // ---------------------------------------------------------------------------------------------
 

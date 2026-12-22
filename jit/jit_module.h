@@ -50,7 +50,8 @@ enum {
   WJIT_I_CHAR,          // StringUTF16.getChar: a char of a byte[]
   WJIT_I_PUT_CHAR,      // StringUTF16.putChar
   WJIT_I_LEAF,          // a C function that cannot park, throw or let a GC run: c: its table index; d: WJIT_LEAF_*
-  WJIT_I_MATH           // the same, of doubles or three floats, or a clock (no argument, a long): c: its table index
+  WJIT_I_MATH           // the same, of 1 to 3 doubles (floats made doubles): c: its table index. Of none: a clock, the
+                        // long its result's bits (it is given 0)
 };
 // How a WJIT_I_LEAF is called, on the call's arguments (a long's low word), and what its result is.
 enum {
@@ -60,8 +61,7 @@ enum {
   WJIT_LEAF_REF = 0x300,     // the call's result, a reference; null: as DONE's 0
   WJIT_LEAF_RESULT = 0x300,
   WJIT_LEAF_WRITES = 0x400,  // it writes what others see: not for a callee compiled in place
-  WJIT_LEAF_8 = 0x800,       // it takes 8 ints, not 5
-  WJIT_LEAF_GUARD = 0x1000   // a names a vtable entry: the receiver's must be m's
+  WJIT_LEAF_GUARD = 0x800   // a names a vtable entry: the receiver's must be m's
 };
 
 typedef struct WjitMethod {

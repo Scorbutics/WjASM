@@ -40,8 +40,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
     in->layout = m.layout;
     in->poll_bit = m.poll_bit;
     in->fmod = m.fmod;  // the only import its code may call
-    in->leaf5 = m.leaf5; in->leaf8 = m.leaf8; in->time = m.time;
-    in->math1 = m.math1; in->math2 = m.math2; in->math3 = m.math3; in->math3f = m.math3f;
+    in->leaf = m.leaf; in->math1 = m.math1; in->math2 = m.math2; in->math3 = m.math3;
     return in;
   };
   for (int i = 0; i < w->handler_count; i++) m.handlers.push_back({w->handlers[3 * i], w->handlers[3 * i + 1], w->handlers[3 * i + 2]});
@@ -61,13 +60,10 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
   m.invoke = mod.import_func("env", "jit_invoke_k", FuncType{{I32, I32, I32, I32, I32}, {I32}});
   mod.import_memory("env", "memory", 1, 65536, true);
   mod.import_table("env", "table");
-  m.leaf5 = mod.type(FuncType{{I32, I32, I32, I32, I32}, {I32}});
-  m.leaf8 = mod.type(FuncType{{I32, I32, I32, I32, I32, I32, I32, I32}, {I32}});
-  m.time = mod.type(FuncType{{}, {I64}});
+  m.leaf = mod.type(FuncType{{I32, I32, I32, I32, I32, I32}, {I32}});
   m.math1 = mod.type(FuncType{{F64}, {F64}});
   m.math2 = mod.type(FuncType{{F64, F64}, {F64}});
   m.math3 = mod.type(FuncType{{F64, F64, F64}, {F64}});
-  m.math3f = mod.type(FuncType{{F32, F32, F32}, {F32}});
   Translated t = translate(m);
   if (!t.ok) {
     if (why_size > 0) { strncpy(why, t.why.c_str(), (size_t) why_size - 1); why[why_size - 1] = 0; }

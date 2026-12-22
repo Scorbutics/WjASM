@@ -177,11 +177,13 @@
       }
       case WJIT_I_LEAF: return leaf(i, pre, p, r, at);
       case WJIT_I_MATH: {
-        for (int x = at; x < d; x++) read(s, x);
+        bool f32 = d > at && s[at] == 'F';
+        for (int x = at; x < d; x++) { read(s, x); if (f32) u8(op::f64_promote_f32); }
+        if (d == at) { i64c(0); u8(op::f64_reinterpret_i64); }
         i32c((int32_t) r.c);
-        u8(op::call_indirect);
-        body_.u32(d == at ? m_.time : s[at] == 'F' ? m_.math3f : d - at == 1 ? m_.math1 : d - at == 2 ? m_.math2 : m_.math3);
-        u8(0x00);
+        u8(op::call_indirect); body_.u32(d - at <= 1 ? m_.math1 : d - at == 2 ? m_.math2 : m_.math3); u8(0x00);
+        if (f32) u8(op::f32_demote_f64);
+        if (d == at) u8(op::i64_reinterpret_f64);
         write(p, at);
         return true;
       }
@@ -228,11 +230,12 @@
     }
   }
   // A C function on the arguments, or the real call.
+  static constexpr int leaf_takes = 6;
   bool leaf(const Insn& i, const St& pre, const std::vector<char>& p, const WjitInline& r, int at) {
     const std::vector<char>& s = pre.stack;
-    int n = (int) s.size() - at, takes = r.d & WJIT_LEAF_8 ? 8 : 5;
+    int n = (int) s.size() - at;
     bool guarded = (r.d & WJIT_LEAF_GUARD) != 0;
-    if (n > takes || (guarded && ((r.a & 1) == 0 || m_.layout.klass < 0))) return false;
+    if (n > leaf_takes || (guarded && ((r.a & 1) == 0 || m_.layout.klass < 0))) return false;
     for (int x = 0; x < n; x++) if (s[at + x] == 'F' || s[at + x] == 'D') return false;
     int checks = 0;
     for (int x = 0; x < n; x++) {
@@ -241,13 +244,13 @@
       if (checks++) u8(op::i32_and);
     }
     auto run = [&] {
-      for (int x = 0; x < takes; x++) {
+      for (int x = 0; x < leaf_takes; x++) {
         if (x >= n) { i32c(0); continue; }
         read(s, at + x);
         if (s[at + x] == 'J') u8(op::i32_wrap_i64);
       }
       i32c((int32_t) r.c);
-      u8(op::call_indirect); body_.u32(takes == 8 ? m_.leaf8 : m_.leaf5); u8(0x00);
+      u8(op::call_indirect); body_.u32(m_.leaf); u8(0x00);
     };
     if ((r.d & WJIT_LEAF_RESULT) == WJIT_LEAF_VALUE) {
       if (checks) open_if();

@@ -6,7 +6,7 @@
 // same in every thread and in a restored snapshot. A leaf never parks, throws or lets a GC run, so the caller
 // spills nothing, and its references are raw. 0 from one that does something: it did nothing, make the real call.
 
-typedef int (*JitLeaf)(int, int, int, int, int);
+typedef int (*JitLeaf)(int, int, int, int, int, int);
 static inline oop jit_oop(int a) { return cast_to_oop((void*) (uintptr_t) (uint32_t) a); }
 
 // jit_leaf.h's arrays are HotSpot's (checked again when an intrinsic is used: jit_leaf_layout).
@@ -20,7 +20,7 @@ static CardTable::CardValue* jit_card_base = nullptr;  // Serial's; nullptr: no 
 static int jit_card_shift = 0;
 
 // System.arraycopy without a check of the elements to make, in bounds.
-static int jit_leaf_arraycopy(int src, int src_pos, int dst, int dst_pos, int length) {
+static int jit_leaf_arraycopy(int src, int src_pos, int dst, int dst_pos, int length, int) {
   oop s = jit_oop(src), d = jit_oop(dst);
   if (s == nullptr || d == nullptr) return 0;
   Klass* sk = s->klass();
@@ -49,7 +49,7 @@ static int jit_leaf_arraycopy(int src, int src_pos, int dst, int dst_pos, int le
   return 1;
 }
 
-static int jit_leaf_is_instance(int mirror, int obj, int, int, int) {
+static int jit_leaf_is_instance(int mirror, int obj, int, int, int, int) {
   if (obj == 0) return 0;
   Klass* k = java_lang_Class::as_Klass(jit_oop(mirror));
   if (k == nullptr) return 0;  // a primitive type
@@ -57,7 +57,7 @@ static int jit_leaf_is_instance(int mirror, int obj, int, int, int) {
   return ok == k || ok->is_subtype_of(k);
 }
 
-static int jit_leaf_is_assignable(int mirror, int from, int, int, int) {
+static int jit_leaf_is_assignable(int mirror, int from, int, int, int, int) {
   Klass* k = java_lang_Class::as_Klass(jit_oop(mirror));
   Klass* f = java_lang_Class::as_Klass(jit_oop(from));
   if (k == nullptr || f == nullptr) return mirror == from;
@@ -77,7 +77,7 @@ static inline HeapWord* jit_leaf_allocate(size_t words, Klass* k) {
 static inline int jit_leaf_new(HeapWord* p) { OrderAccess::storestore(); return (int) (uintptr_t) p; }
 
 // Unsafe.allocateInstance, of an initialized class.
-static int jit_leaf_allocate_instance(int, int mirror, int, int, int) {
+static int jit_leaf_allocate_instance(int, int mirror, int, int, int, int) {
   if (mirror == 0) return 0;
   Klass* k = java_lang_Class::as_Klass(jit_oop(mirror));
   if (k == nullptr || !k->is_instance_klass()) return 0;
@@ -91,7 +91,7 @@ static int jit_leaf_allocate_instance(int, int mirror, int, int, int) {
 }
 
 // Object.clone, of an array or an instance without a finalizer. The copy is young: no card to mark.
-static int jit_leaf_clone(int obj, int, int, int, int) {
+static int jit_leaf_clone(int obj, int, int, int, int, int) {
   oop o = jit_oop(obj);
   Klass* k = o->klass();
   if (k->is_instance_klass()) {
@@ -114,6 +114,10 @@ static bool jit_as(WjitInline* out, int what, char t, uint32_t c, uint32_t d) {
 }
 static bool jit_as_leaf(WjitInline* out, JitLeaf f, uint32_t d) { return jit_as(out, WJIT_I_LEAF, 0, (uint32_t) (uintptr_t) f, d); }
 
+static double jit_fma(double a, double b, double c) { return fma(a, b, c); }
+static double jit_fmaf(double a, double b, double c) { return fmaf((float) a, (float) b, (float) c); }
+static double jit_nanos(double) { return jdouble_cast(os::javaTimeNanos()); }
+static double jit_millis(double) { return jdouble_cast(os::javaTimeMillis()); }
 template <typename F> static bool jit_as_math(WjitInline* out, F* f) { return jit_as(out, WJIT_I_MATH, 0, (uint32_t) (uintptr_t) f, 0); }
 
 // Loops over arrays, as HotSpot's stubs (jit_leaf.h). -Djit.loops=false: the Java code runs.
@@ -136,7 +140,7 @@ static bool jit_loop(Method* known, WjitInline* out) {
     case vmIntrinsics::_getCharsStringU: return jit_as_leaf(out, wjit_get_chars, WJIT_LEAF_DONE | WJIT_LEAF_WRITES | 9);
     case vmIntrinsics::_countPositives: return jit_as_leaf(out, wjit_count_positives, WJIT_LEAF_VALUE | 1);
     case vmIntrinsics::_vectorizedHashCode: return jit_as_leaf(out, wjit_hash_code, WJIT_LEAF_VALUE | 1);
-    case vmIntrinsics::_vectorizedMismatch: return jit_as_leaf(out, (JitLeaf) (void*) wjit_mismatch, WJIT_LEAF_VALUE | WJIT_LEAF_8);
+    case vmIntrinsics::_vectorizedMismatch: return jit_as_leaf(out, wjit_mismatch, WJIT_LEAF_VALUE);
     case vmIntrinsics::_updateCRC32: return jit_as_leaf(out, wjit_crc32, WJIT_LEAF_VALUE);
     case vmIntrinsics::_updateBytesCRC32: return jit_as_leaf(out, wjit_crc32_bytes, WJIT_LEAF_VALUE | 2);
     case vmIntrinsics::_updateByteBufferCRC32: return jit_as_leaf(out, wjit_crc32_memory, WJIT_LEAF_VALUE);
@@ -265,10 +269,10 @@ static bool jit_intrinsic(Method* known, WjitInline* out) {
     case vmIntrinsics::_dlog10: return jit_as_math(out, SharedRuntime::dlog10);
     case vmIntrinsics::_dexp: return jit_as_math(out, SharedRuntime::dexp);
     case vmIntrinsics::_dpow: return jit_as_math(out, SharedRuntime::dpow);
-    case vmIntrinsics::_fmaD: return jit_as_math(out, static_cast<double (*)(double, double, double)>(fma));
-    case vmIntrinsics::_fmaF: return jit_as_math(out, fmaf);
-    case vmIntrinsics::_nanoTime: return jit_as_math(out, os::javaTimeNanos);
-    case vmIntrinsics::_currentTimeMillis: return jit_as_math(out, os::javaTimeMillis);
+    case vmIntrinsics::_fmaD: return jit_as_math(out, jit_fma);
+    case vmIntrinsics::_fmaF: return jit_as_math(out, jit_fmaf);
+    case vmIntrinsics::_nanoTime: return jit_as_math(out, jit_nanos);
+    case vmIntrinsics::_currentTimeMillis: return jit_as_math(out, jit_millis);
     case vmIntrinsics::_scopedValueCache: return jit_as(out, WJIT_I_THREAD, 'L', (uint32_t) in_bytes(JavaThread::scopedValueCache_offset()), 0);
     case vmIntrinsics::_getCharStringU: return jit_as(out, WJIT_I_CHAR, 'C', 0, 0);
     case vmIntrinsics::_putCharStringU: return jit_as(out, WJIT_I_PUT_CHAR, 'C', 0, 0);
