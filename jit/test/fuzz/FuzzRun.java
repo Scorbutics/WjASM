@@ -71,7 +71,7 @@ public class FuzzRun {
 
   static Result host(Path classes, String how, String[] extra, String mode, List<String> progs) throws Exception {
     return exec(TIMEOUT, list(JAVA, words(how), "-Xmx256m", "-XX:+UseSerialGC", "-Xmn2m", "-XX:-OmitStackTraceInFastThrow",
-      "-XX:+UnlockDiagnosticVMOptions", "-XX:-UseLibmIntrinsic",  // Math.sin and the like: fdlibm's bits, as in WjASM
+      "-XX:+UnlockDiagnosticVMOptions", "-XX:-UseLibmIntrinsic", "-XX:DisableIntrinsic=_dsinh,_dtanh,_dcbrt",  // Math.sin and the like: fdlibm's bits, as in WjASM
       COMMON, extra, "-cp", classes.toString(), "Rt", mode, progs));
   }
   static Result wasm(Path classes, String config, String[] extra, List<String> progs) throws Exception {
@@ -189,7 +189,7 @@ public class FuzzRun {
     boolean anyRun = configs.stream().anyMatch(c -> !c.startsWith("snap")), anySnap = configs.stream().anyMatch(c -> c.startsWith("snap"));
     for (List<String> b : batches) {
       run.add(pool.submit(() -> anyRun ? steady(classes, "run", b, new String[0], flaky) : Map.<String, String>of()));
-      List<String> t = b.stream().filter(p -> gens.containsKey(p) && gens.get(p).mt).limit(4).toList(); snapProgs.add(t);
+      List<String> t = b.stream().filter(p -> gens.containsKey(p) && gens.get(p).mt).limit(6).toList(); snapProgs.add(t);
       snap.add(pool.submit(() -> anySnap && !t.isEmpty() ? steady(classes, "nosnap", t, new String[0], flaky) : Map.<String, String>of()));
     }
     List<Future<List<Failure>>> tests = new ArrayList<>(); Map<String, Integer> count = new ConcurrentHashMap<>();

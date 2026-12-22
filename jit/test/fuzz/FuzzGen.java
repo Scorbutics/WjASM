@@ -131,8 +131,8 @@ public class FuzzGen {
     static final int STATIC = 0, VIRTUAL = 1, INTERFACE = 2, SMALL = 3, RECURSIVE = 4, LONG = 5, PRIVATE = 6;
   }
   static final class Ctx {
-    final List<Var> vars = new ArrayList<>(); boolean lambda, small; char ret; int limit; M self; int size; boolean ownsLoop;
-    Ctx child() { Ctx c = new Ctx(); c.vars.addAll(vars); c.lambda = lambda; c.small = small; c.ret = ret; c.limit = limit; c.self = self; return c; }
+    final List<Var> vars = new ArrayList<>(); boolean lambda, small, closed; /* closed: no return from here */ char ret; int limit; M self; int size;
+    Ctx child() { Ctx c = new Ctx(); c.vars.addAll(vars); c.lambda = lambda; c.closed = closed; c.small = small; c.ret = ret; c.limit = limit; c.self = self; return c; }
   }
 
   final int seed; final SplittableRandom r; final boolean mt; final String P; final Set<String> focus;
@@ -187,7 +187,7 @@ public class FuzzGen {
   Node node(String alt) { return new Node(ids++, alt); }
   boolean allowed(T t, Ctx c) {
     if (c.small) return t.tag.equals("pure") && !t.text.contains("s.") && !t.text.contains("$=") || t.tag.equals("array") && !t.text.contains("=") && !t.text.contains("++") || t.tag.equals("field") && !t.text.contains("=") && !t.text.contains("++") && !t.text.contains("s.") || t.tag.equals("bits");
-    if (c.lambda && (t.text.contains("return $R") || t.text.contains("$S") && t.type != 'S')) return false;
+    if ((c.lambda || c.closed) && (t.text.contains("return $R") || t.text.contains("$S") && t.type != 'S')) return false;
     return true;
   }
   static final int CAP = 170;
@@ -264,7 +264,7 @@ public class FuzzGen {
         continue;
       }
       flush(n, b);
-      if (h == 'S') n.parts.add(block(depth - 1, c));
+      if (h == 'S') { Ctx d = c; if (text.contains("yield")) { d = c.child(); d.closed = true; } n.parts.add(block(depth - 1, d)); }
       else if (h == 'R') n.parts.add(expr(c.ret, 1, c));
       else {
         n.parts.add(expr(h, depth - 1, c));
@@ -318,7 +318,6 @@ public class FuzzGen {
 
   Object method(M m, int limit, String modifiers, boolean body, String in) {
     Ctx c = new Ctx(); c.ret = m.ret; c.limit = limit; c.self = m; c.small = m.kind == M.SMALL;
-    Node n = node("");
     StringBuilder b = new StringBuilder("  " + modifiers + type(m.ret) + " " + m.name + "(S s");
     if (m.kind == M.RECURSIVE) { b.append(", int dp"); c.vars.add(new Var('I', "dp", false, true)); }
     for (int i = 0; i < m.params.length; i++) { b.append(", " + type(m.params[i]) + " p" + i); c.vars.add(new Var(m.params[i], "p" + i, false, true)); }
@@ -337,6 +336,9 @@ public class FuzzGen {
       c.vars.add(new Var(t, v, true, false));
     }
     c.size = 0;
+    if (in != null && m.kind == M.VIRTUAL && !in.equals("A") && p(60)) {
+      Node n = node(""); n.parts.add("    s.t(super." + m.name + "(s"); for (char x : m.params) { n.parts.add(", "); n.parts.add(expr(x, 1, c)); } n.parts.add("));\n"); out.add(n);
+    }
     if (m.kind == M.LONG) {
       out.add("    for (int n = 0; n < " + pick("1500", "4000", "900") + "; n++) {\n if ((n & 31) == 0) { s.fuel = 2; s.rearm(); }\n try {\n");
       Ctx d = c.child(); d.vars.add(new Var('I', "n", false, false)); d.limit = Math.min(limit, 6);
@@ -352,7 +354,7 @@ public class FuzzGen {
     int n = 13 + r.nextInt(5);
     for (int i = 0; i < n; i++) {
       M m = new M(); m.name = "m" + i; m.ret = "IIIIJJDZTAON".charAt(r.nextInt(12));
-      m.params = new char[r.nextInt(4)];
+      m.params = new char[p(12) ? 5 + r.nextInt(5) : r.nextInt(4)];
       for (int k = 0; k < m.params.length; k++) m.params[k] = "IIIJDTAOiVFZcN".charAt(r.nextInt(14));
       m.kind = i < 3 ? M.SMALL : i == n - 1 ? M.LONG : new int[]{M.STATIC, M.STATIC, M.VIRTUAL, M.VIRTUAL, M.INTERFACE, M.INTERFACE, M.RECURSIVE, M.PRIVATE, M.SMALL}[r.nextInt(9)];
       m.sync = m.kind != M.SMALL && m.kind != M.INTERFACE && p(25);

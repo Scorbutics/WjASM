@@ -220,9 +220,28 @@ public class Rt {
     }
   }
 
+  /** Threads that never stop by themselves: a snapshot finds them anywhere in this. */
+  static final class Runner extends Thread {
+    static volatile boolean stop; final int k; long first, rounds; String bad = "steady"; final Object lk = new Object(); int count;
+    Runner(int k) { this.k = k; setDaemon(true); first = work(k); }
+    long work(int k) {
+      long x = k; double d = 1; Object[] keep = new Object[8]; count = 0;
+      for (int n = 0; n < 3000; n++) {
+        x = x * 31 + n; d = d * .75 + n; keep[n & 7] = new int[] {n, (int) x};
+        synchronized (lk) { count++; if ((n & 63) == 0) synchronized (lk) { x += deep(n & 15, keep); } }
+        if (keep[n * 3 & 7] instanceof int[] a) x ^= a[1] - a[0];
+        try { if (n % 700 == 5) ((int[]) keep[n & 7])[2]++; } catch (ArrayIndexOutOfBoundsException e) { x += e.getMessage().length(); }
+      }
+      return x + count + (long) d;
+    }
+    static synchronized long deep(int n, Object[] keep) { return n == 0 ? keep.length : deep(n - 1, new Object[] {keep, n}) * 3 + n; }
+    public void run() { while (!stop) { rounds++; if (work(k) != first) bad = "changed in round " + rounds; } }
+  }
+
   static final Object GATE = new Object();
   static void snap(Prog[] ps, boolean take) throws Exception {
     Worker[] all = new Worker[ps.length * THREADS]; Parking[] ks = new Parking[ps.length];
+    Runner[] run = {new Runner(1), new Runner(2)}; for (Runner r : run) r.start();
     synchronized (GATE) {
       for (int i = 0; i < all.length; i++) {
         int p = i / THREADS;
@@ -232,6 +251,8 @@ public class Rt {
       for (int still = 0; still < 3; ) { Thread.sleep(20); still = settled(all) ? still + 1 : 0; }
       if (take) { System.loadLibrary("snap"); line("restored " + Snap.take()); }
     }
+    Thread.sleep(50); Runner.stop = true;
+    for (Runner r : run) { r.join(); line(ps[0].getClass().getName() + ".runner" + r.k + " " + r.first + " " + r.bad); }
     for (Parking k : ks) synchronized (k) { k.open = true; k.notifyAll(); }
     for (Worker w : all) while (w.isAlive()) { LockSupport.unpark(w); w.join(5); }
     for (int i = 0; i < all.length; i++) {
