@@ -12,37 +12,65 @@
   const flags = (q.get("flags") || "-XX:+UseSerialGC -XX:+ReduceSignalUsage -XX:-UsePerfData -XX:ReservedCodeCacheSize=16m -XX:CompressedClassSpaceSize=64m -XX:MaxMetaspaceSize=128m -Xmx128m -Xms16m --enable-native-access=ALL-UNNAMED").split(" ").filter(Boolean);
   const classes = (q.get("classes") || "Snap SnapProbe SnapProbe$Loaded Steps Taker ThreadList").split(" ").filter(Boolean);
   // mode=restore with &snap=<url>: a snapshot file written by snap/jvm-node.js (gzip if it ends in .gz)
-  // instead of IndexedDB; &files=<url>: host files it needs (robo/pack-reads.js); &script=<url>: NRP
-  // messages fed to standard input after the restore, one per answer (as JVM_SCRIPT in jvm-node.js).
-  const snapUrl = q.get("snap"), filesUrl = q.get("files"), scriptUrl = q.get("script");
-  // ?bridge (with mode=restore): the renderer of the page that frames this one, as motu's lagoon speaks to
-  // its in-browser renderer (@motujs/native-islands FrameSocket): NRP messages posted in as
-  // { motuNrp: text }, every answer posted back the same way, and motuNrpReady / motuNrpCredit /
-  // motuNrpProgress / motuNrpFailed around them.
-  const BRIDGE = q.has("bridge") && window.parent !== window;
-  const toParent = (m, transfer) => { if (BRIDGE) window.parent.postMessage(m, "*", transfer || []); };
+  // instead of IndexedDB; &files=<url>: host files it needs (the pack of a recorded restore's reads).
+  // &snapsplit=<part>,<total>: that snapshot in parts (fetchSnapshot).
+  const snapUrl = q.get("snap"), filesUrl = q.get("files");
+  // &plugin=<url>: an ES module that drives the program (a renderer's protocol, a scripted session); its
+  // default export (api) => hooks is called before anything is loaded:
+  //   api   { q, mode, spike, mark, status, line, finish, push(text), Module (once made) }
+  //         push: bytes into live standard input (browser-jvm's stdin shim)
+  //   hooks { stdin: true for live standard input, progress(step, info) ("runtime", "jvm"), preRun(FS)
+  //         (devices, files), hide(text) (true keeps a line off this page's log), line(text) (each line the
+  //         program prints, once logged), restored() (the threads are back), finish(code, error) }
+  let hooks = {};
 
   const PAGE = 65536, WORK = "/work", APP = WORK + "/app", JAVA_HOME = "/jdk";
   const spike = (window.__spike = { mode, done: false, code: null, lines: [], marks: {}, info: {} });
   const mark = (name) => { spike.marks[name] = Math.round(performance.now()); };
   const status = (s) => { document.getElementById("status").textContent = s; };
   const outEl = document.getElementById("out");
-  let onNrp = null;
+  // The page shows the last OUT_LINES lines, written once a frame: appending each line to the element
+  // made the browser lay all of it out again, and every call a thread proxies to this thread (a file
+  // read, a write) waited behind that (60–90 ms). spike.lines keeps them all.
+  const OUT_LINES = 500, shown = [];
+  let outQueued = false;
+  const showLines = () => { outQueued = false; outEl.textContent = shown.join("\n") + "\n"; };
   const line = (s) => {
-    const nrp = s.startsWith("NRP ");
-    // A bridge's answers carry its frames (PNG in base64): not kept, not shown.
-    if (!(BRIDGE && nrp)) { spike.lines.push(s); outEl.textContent += s + "\n"; }
+    if (!(hooks.hide && hooks.hide(s))) {
+      spike.lines.push(s);
+      shown.push(s);
+      if (shown.length > OUT_LINES) shown.splice(0, shown.length - OUT_LINES);
+      if (!outQueued) { outQueued = true; requestAnimationFrame(showLines); }
+    }
     if (!spike.marks.firstLine) mark("firstLine");
-    if (onNrp && s.startsWith("NRP ")) { try { onNrp(JSON.parse(s.slice(4))); } catch (e) { console.error(e); } }
+    if (hooks.line) { try { hooks.line(s); } catch (e) { console.error(e); } }
   };
   const finish = (code, error) => {
     spike.code = code; spike.error = error || null; spike.done = true; mark("done");
-    toParent({ motuNrpFailed: error ? String(error).slice(0, 300) : `the JVM exited with ${code}` });
+    if (hooks.finish) { try { hooks.finish(code, error); } catch (e) { console.error(e); } }
     status(`${mode}: ${error ? "error: " + error : "exit " + code} — ` + Object.entries(spike.marks).map(([k, v]) => `${k} ${v} ms`).join(", "));
   };
   window.addEventListener("error", (e) => { if (!spike.done) finish(-1, String(e.message)); });
   window.addEventListener("unhandledrejection", (e) => { if (!spike.done) finish(-1, e.reason && e.reason.errno !== undefined ? `ErrnoError ${e.reason.errno}` : String(e.reason && e.reason.stack || e.reason)); });
 
+  const api = { q, mode, spike, mark, status, line, finish, Module: null };
+  api.push = (text) => {
+    const Module = api.Module, bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox() >>> 0; // pointers: unsigned (above 2 GB)
+    // The inbox holds jvm_stdin_inbox_size() bytes, and each push copies it out: a longer text goes in
+    // pieces, as the Node runner's push does (a 259 MB file picked in a lagoon overwrote the JVM's memory).
+    const size = Module._jvm_stdin_inbox_size();
+    for (let i = 0; i < bytes.length; i += size) {
+      const chunk = bytes.subarray(i, i + size);
+      new Uint8Array(Module.wasmMemory.buffer, inbox, chunk.length).set(chunk);
+      Module._jvm_stdin_push(chunk.length);
+    }
+  };
+  if (q.get("plugin")) {
+    try { hooks = (await import(new URL(q.get("plugin"), location.href))).default(api) || {}; }
+    catch (e) { finish(-1, "plugin " + q.get("plugin") + ": " + (e && e.message || e)); return; }
+  }
+  const progress = (step, info) => { if (hooks.progress) hooks.progress(step, info || {}); };
+  // After the plugin: a page that frames this one learns why it stopped.
   if (!crossOriginIsolated) { finish(-1, "page is not cross-origin isolated"); return; }
 
   // IndexedDB: one store, snapshot records by key.
@@ -59,59 +87,28 @@
     tx.onerror = () => rej(tx.error);
   });
 
-  // Raw frames by the renderer's sequence number (frames-device.js), and the PNG the lagoon is sent: the
-  // browser's own encoder, as CheerpJ's page does, not one in the JVM.
-  const rawFrames = new Map();
-  let canvas = null;
-  async function pngOf(f) {
-    const t = performance.now();
-    if (!canvas || canvas.width !== f.width || canvas.height !== f.height) canvas = new OffscreenCanvas(f.width, f.height);
-    canvas.getContext("2d").putImageData(new ImageData(WjasmFrames.toRgba(f.pixels), f.width, f.height), 0, 0);
-    const blob = await canvas.convertToBlob({ type: "image/png" });
-    const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
-    const out = { frame: "png", png: url.slice(url.indexOf(",") + 1), width: f.width, height: f.height };
-    if (crypto.subtle) out.pngSha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    spike.info.pngMs = (spike.info.pngMs || 0) + (performance.now() - t); spike.info.pngs = (spike.info.pngs || 0) + 1;
-    return out;
-  }
-
-  // The picture as decoded pixels, moved to the page that asked for them (motu's FrameSocket says so once
-  // it is ready): no PNG to encode here and decode there.
-  // Made in a worker: this thread answers the JVM's file system calls (PROXY_TO_PTHREAD), and the
-  // swizzle and the bitmap are some 12 ms a frame it would not answer them.
-  let bitmaps = false, bitmapWorker = null, bitmapNext = 0;
-  const bitmapWaiting = new Map();
-  const BITMAP_WORKER = `onmessage = async (e) => {
-    const { id, width, height, buffer, offset } = e.data;
-    const words = new Uint32Array(buffer, offset, width * height);
-    for (let i = 0; i < words.length; i++) { const v = words[i]; words[i] = (v & 0xff00ff00) | ((v >>> 16) & 0xff) | ((v & 0xff) << 16); }
-    const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(buffer, offset, width * height * 4), width, height));
-    postMessage({ id, bitmap }, [bitmap]);
-  };`;
-  function bitmapOf(f) {
-    const t = performance.now();
-    if (!bitmapWorker) {
-      bitmapWorker = new Worker(URL.createObjectURL(new Blob([BITMAP_WORKER], { type: "text/javascript" })));
-      bitmapWorker.onmessage = (e) => { const w = bitmapWaiting.get(e.data.id); bitmapWaiting.delete(e.data.id); w && w(e.data.bitmap); };
-    }
-    // The record's own copy goes to the worker whole when the pixels are all of it; else a copy of them.
-    const px = f.pixels.byteLength + 24 === f.pixels.buffer.byteLength && f.pixels.byteOffset === 24 ? f.pixels : f.pixels.slice();
-    const id = ++bitmapNext;
-    return new Promise((ok) => {
-      bitmapWaiting.set(id, (bitmap) => {
-        spike.info.bitmapMs = (spike.info.bitmapMs || 0) + (performance.now() - t); spike.info.bitmaps = (spike.info.bitmaps || 0) + 1;
-        ok(bitmap);
-      });
-      bitmapWorker.postMessage({ id, width: f.width, height: f.height, buffer: px.buffer, offset: px.byteOffset }, [px.buffer]);
-    });
-  }
-
   async function fetchBytes(url) {
     const r = await fetch(url);
     if (!r.ok) throw new Error(url + ": " + r.status);
     spike.info.downloaded = (spike.info.downloaded || 0) + Number(r.headers.get("content-length") || 0);
     const body = url.endsWith(".gz") ? r.body.pipeThrough(new DecompressionStream("gzip")) : r.body;
     return new Uint8Array(await new Response(body).arrayBuffer());
+  }
+  // &snapsplit=<part>,<total>: the snapshot as <snap>.0, <snap>.1, … of <part> bytes each (the last one
+  // shorter), fetched together, each written in place: a browser caches pieces of that size where it
+  // would not keep one file of hundreds of MB, and the whole is never held twice.
+  async function fetchSnapshot(url) {
+    const split = q.get("snapsplit");
+    if (!split) return fetchBytes(url);
+    const [part, total] = split.split(",").map(Number);
+    if (!(part > 0 && total > 0)) throw new Error("snapsplit: <part bytes>,<total bytes>, not " + split);
+    const whole = new Uint8Array(total);
+    await Promise.all(Array.from({ length: Math.ceil(total / part) }, async (_, i) => {
+      const b = await fetchBytes(url + "." + i), want = Math.min(part, total - i * part);
+      if (b.length !== want) throw new Error(url + "." + i + ": " + b.length + " bytes, not " + want);
+      whole.set(b, i * part);
+    }));
+    return whole;
   }
   function parseHead(bytes, magic) {
     const m = String.fromCharCode(...bytes.subarray(0, 4));
@@ -196,7 +193,7 @@
   // a lookup that finds nothing below a mounted directory asks the server (/host-stat/) and creates the
   // file (no pages yet) or the directory. Answers are remembered, absent ones too (class loaders probe
   // many paths that do not exist).
-  // A static host has no server to ask: `&hoststat=<url>` names host.json (tools/stage-web.js), the mounts
+  // A static host has no server to ask: `&hoststat=<url>` names host.json (motu wjasm/stage-web.js), the mounts
   // and the answers to every stat the page may ask, prepared when the renderer was staged.
   let creating = 0, hostMounts = [], hostTable = null;
   const statCache = new Map();
@@ -331,32 +328,29 @@
 
   try {
     mark("start");
-    toParent({ motuNrpCredit: { text: "WjASM: OpenJDK in WebAssembly", href: "https://github.com/Scorbutics/WjASM" } });
-    toParent({ motuNrpProgress: { step: "runtime", at: Math.round(performance.now()) } });
+    progress("runtime");
     let snap = null;
     const loads = [
       JvmHost.fetchBundle(site + "/jdk.bundle.gz"),
       WebAssembly.compileStreaming(fetch(site + "/java.wasm")),
       loadScript(site + "/java.js"),
     ];
-    if (mode === "restore") loads.push(snapUrl ? fetchBytes(snapUrl).then(fromNodeSnapshot) : idb("get", key));
+    if (mode === "restore") loads.push(snapUrl ? fetchSnapshot(snapUrl).then(fromNodeSnapshot) : idb("get", key));
     loads.push(filesUrl ? fetchBytes(filesUrl).then((b) => parseHead(b, "FILS")) : null);
     const hostUrl = q.get("hoststat");
     const mountsLoad = !filesUrl ? null : hostUrl
       ? fetch(hostUrl).then((r) => r.json()).then((h) => { hostMounts = h.mounts; hostTable = h.stats; })
       : fetch("/host-mounts").then((r) => r.json()).then((m) => { hostMounts = m; });
-    loads.push(scriptUrl ? fetch(scriptUrl).then((r) => r.text()) : null);
-    const [jdk, wasmModule, , stored, pack, scriptText] = await Promise.all(loads);
+    const [jdk, wasmModule, , stored, pack] = await Promise.all(loads);
     await mountsLoad;
     mark("loaded");
-    toParent({ motuNrpProgress: { step: "jvm", bytes: spike.info.downloaded || 0, at: Math.round(performance.now()) } });
+    progress("jvm", { bytes: spike.info.downloaded || 0 });
     if (mode === "restore") {
       if (!stored) throw new Error("no snapshot named " + key);
       snap = stored;
       spike.info.snapshotBytes = snap.data.byteLength;
       spike.info.memoryMB = Math.round(snap.byteLength / 1048576);
     }
-    const script = scriptText ? scriptText.split("\n").filter((l) => l.trim() && !l.startsWith("!")) : [];
     const appFiles = mode === "restore" || !classes.length || q.get("classes") === "" ? [] : await Promise.all(classes.map(async (c) => {
       const r = await fetch("../../probes/classes/" + encodeURIComponent(c) + ".class");
       if (!r.ok) throw new Error("class " + c + ": " + r.status);
@@ -382,17 +376,15 @@
         Object.assign(Module.ENV, { HOME: "/home/java", USER: "java", LANG: "C.UTF-8" });
         if (pack) { writePackedFiles(FS, pack); hookHostLookups(FS); }
         if (snap) { mkdirp(FS, snap.js.cwd); restoreJsState(FS, snap.js); }
-        // /dev/motu-frames: a renderer on the page transport (PAGE=1) writes its frames there, raw; the
-        // answer that names one follows (frame "rgba" / "raw"), and gets the picture made here.
-        WjasmFrames.frameDevice(FS, (f) => { rawFrames.set(f.seq, f); });
-        if (script.length || BRIDGE) {
+        if (hooks.preRun) hooks.preRun(FS);
+        if (hooks.stdin) {
           // Live standard input (browser-jvm's stdin shim), FIONREAD answered from it. The standard
           // streams exist once FS.init has run (default devices: print and printErr still apply).
           if (!FS.getStream(0)) FS.init();
           const s0 = FS.getStream(0), tty = s0.stream_ops;
           s0.stream_ops = Object.assign({}, tty, {
             ioctl(stream, cmd, argp) {
-              if (cmd === 0x541b) { new DataView(Module.wasmMemory.buffer).setInt32(argp, Module._jvm_stdin_available(), true); return 0; }
+              if (cmd === 0x541b) { new DataView(Module.wasmMemory.buffer).setInt32(argp >>> 0, Module._jvm_stdin_available(), true); return 0; }
               return tty.ioctl(stream, cmd, argp);
             },
           });
@@ -402,6 +394,7 @@
       onExit: (code) => finish(code),
       onAbort: (what) => finish(-1, "abort: " + what),
     };
+    api.Module = Module;
 
     if (mode === "snapshot") {
       Module.onSnapshot = async () => {
@@ -429,99 +422,22 @@
         snap.pages.forEach((p, i) => mem.set(snap.data.subarray(i * PAGE, (i + 1) * PAGE), p * PAGE));
         snap.data = null; // in linear memory now: let the copy go
         mark("memoryFilled");
-        WebAssembly.instantiate(wasmModule, imports).then((instance) => {
+        WebAssembly.instantiate(wasmModule, imports).then(async (instance) => {
+          // Separate modules the program had loaded (dlopen), compiled now: not synchronously at start.
+          if (instance.exports.snap_dsos_addr && Module.snapPrecompileDsos) {
+            const r = await Module.snapPrecompileDsos(instance.exports, memory);
+            if (r.count) { mark("modulesCompiled"); spike.info.modules = r; }
+          }
           done({ exports: Object.assign({}, instance.exports, { __wasm_call_ctors: () => Module.snapRestoreRuntime() }) }, wasmModule);
         });
         return {};
       };
-      Module.onRuntimeInitialized = () => {
+      Module.onRuntimeInitialized = async () => {
+        // The program's libraries on this thread, before the threads that call into them resume.
+        if (Module.snapDlsyncAsync && spike.info.modules?.count) { await Module.snapDlsyncAsync(); mark("modulesLoaded"); }
         spike.info.threads = Module.snapResumeThreads();
         mark("resumed");
-        if (BRIDGE) {
-          // Each request goes in under a sequence number of this page's (the renderer has answered the
-          // snapshot's own requests already), and its answers go back under the page's.
-          const push = (text) => {
-            const bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox();
-            new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
-            Module._jvm_stdin_push(bytes.length);
-          };
-          const theirs = new Map();
-          let ours = 1000;
-          // In order: an answer whose picture is being encoded holds back the ones after it.
-          let inOrder = Promise.resolve();
-          onNrp = (m) => {
-            if (!theirs.has(m.seq)) return;
-            const seq = theirs.get(m.seq);
-            if (m.type !== "event") theirs.delete(m.seq);
-            const raw = m.type !== "event" && (m.frame === "rgba" || m.frame === "raw") ? rawFrames.get(m.seq) : null;
-            if (raw) rawFrames.delete(m.seq);
-            inOrder = inOrder
-              .then(async () => {
-                if (raw && bitmaps) {
-                  const bitmap = await bitmapOf(raw);
-                  return toParent({ motuNrp: JSON.stringify({ ...m, frame: "bitmap", width: raw.width, height: raw.height, seq }), motuNrpBitmap: bitmap }, [bitmap]);
-                }
-                toParent({ motuNrp: JSON.stringify({ ...m, ...(raw ? await pngOf(raw) : {}), seq }) });
-              })
-              .catch((e) => toParent({ motuNrp: JSON.stringify({ type: "error", seq, code: 2, message: "WjASM: " + (e && e.message || e) }) }));
-          };
-          addEventListener("message", (e) => {
-            if (e.source === window.parent && e.data?.motuNrpBitmaps === true) { bitmaps = true; return; }
-            if (e.source !== window.parent || typeof e.data?.motuNrp !== "string") return;
-            const msg = JSON.parse(e.data.motuNrp);
-            const s = ++ours;
-            theirs.set(s, msg.seq);
-            push(JSON.stringify({ ...msg, seq: s }) + "\n");
-          });
-          toParent({ motuNrpProgress: { step: "screen", at: Math.round(performance.now()) } });
-          toParent({ motuNrpReady: true });
-          status("bridge: answering the page that framed this one");
-          return;
-        }
-        if (script.length) {
-          // One message at a time: the next once the renderer has answered (mark "seq<n>").
-          let at = 0, waiting = null;
-          spike.answers = [];
-          const push = (text) => {
-            const bytes = new TextEncoder().encode(text), inbox = Module._jvm_stdin_inbox();
-            new Uint8Array(Module.wasmMemory.buffer, inbox, bytes.length).set(bytes);
-            Module._jvm_stdin_push(bytes.length);
-          };
-          const next = () => {
-            if (at >= script.length) return;
-            const l = script[at++];
-            waiting = JSON.parse(l).seq;
-            push(l + "\n");
-          };
-          onNrp = (m) => {
-            if (m.seq !== waiting) return;
-            mark("seq" + m.seq);
-            spike.answers.push(m);
-            waiting = null;
-            if (m.semantics) line("SEMANTICS seq " + m.seq + ": " + m.semantics.text.replace(/\n/g, " | "));
-            if (m.png) {
-              // Phase 4: the frame Skia drew (CPU raster, PNG in the reply) onto the page's canvas; mark
-              // "frame<n>" once it is on screen, and hash the canvas pixels so restores compare by what shows.
-              const seq = m.seq, png = m.png;
-              delete m.png;
-              (async () => {
-                const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
-                const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
-                const canvas = document.getElementById("frame");
-                canvas.width = bmp.width; canvas.height = bmp.height;
-                const ctx = canvas.getContext("2d", { willReadFrequently: true });
-                ctx.drawImage(bmp, 0, 0);
-                await new Promise(requestAnimationFrame);
-                mark("frame" + seq);
-                const px = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
-                const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", px)), (b) => b.toString(16).padStart(2, "0")).join("");
-                (spike.frames = spike.frames || []).push({ seq, width: bmp.width, height: bmp.height, pngSha256: m.pngSha256, canvasSha256: sha });
-              })().catch((e) => console.error(e));
-            }
-            next();
-          };
-          next();
-        }
+        if (hooks.restored) hooks.restored();
       };
     } else {
       Module.instantiateWasm = (imports, done) => {

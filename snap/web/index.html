@@ -13,6 +13,7 @@
 <!--
   ?mode=run|snapshot|restore &site=/out/snap &key=<snapshot name>
   &main=<class> &args=<space separated> &flags=<space separated JVM flags>
+  &plugin=<url>: an ES module that drives the program (see snap-web.js)
   The snapshot is kept in IndexedDB under key, so another tab can restore it.
   Results: window.__spike = { done, code, lines, marks }.
 -->
@@ -20,7 +21,6 @@
 <canvas id="frame" width="1" height="1" style="display:block;margin:8px 0;border:1px solid #ccc"></canvas>
 <pre id="out"></pre>
 <script src="../../browser-jvm/web/jvm-host.js"></script>
-<script src="../frames-device.js"></script>
 <script src="snap-web.js"></script>
 </body>
 </html>

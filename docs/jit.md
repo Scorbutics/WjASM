@@ -1,7 +1,9 @@
 # A JIT tier for WjASM: Java bytecode to wasm, at run time
 
-Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/snap-jit`, snapshot
-`out/aot/snaps/direct-snap-jit-walk.snap`).
+Status (2026-12-21): the default tier. motu's lagoons run on it with AOT off (published on `snap-gl21`;
+`snap-gl22` adds the fix for pointers above 2 GB, below). Against CheerpJ, frames take 35–55% less time
+and a first visit's first frame comes 1.9 to 8.6 times sooner
+(README, "Where it stands"). The sections below are dated: the later ones change what the earlier say.
 - **Coverage**: every bytecode but `jsr`/`ret`; every method but native, abstract and synchronized
   ones. References live in the interpreter frame (bytecode_jit.hpp), so a GC needs no spill code.
   What touches the VM goes through `jit_op`; arrays, arithmetic, floats and branches are inline.
@@ -12,16 +14,19 @@ Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/sn
   compiles all 13,764 methods of a run, the JDK's startup included, and the answers are the same.
 - **Snapshots**: `jit/test/snap.sh` parks threads with compiled frames on their stacks (up to 40
   calls deep), snapshots, and goes on in a new process with the same answers.
-- **Policy** (default): a method is compiled after 1,000 entries plus back-edges
-  (`-Djit.threshold`); `-Djit.eager=true` compiles at link time (the tests). No OSR yet: a running
+- **Policy** (default): a method is compiled after 4,000 entries plus back-edges
+  (`-Djit.threshold`; it was 1,000 until "AOT off with the JIT on", below); `-Djit.eager=true` compiles at link time (the tests). No OSR yet: a running
   activation stays interpreted.
-- **Numbers** (android-hello, Node): the snapshot's warm tour (boot plus 155 answers) takes 109 s on
+- **Numbers** (android-hello, Node, 2026-12-19): the snapshot's warm tour (boot plus 155 answers) takes 109 s on
   the JIT against 242 s on `snap-r` (boot 79 s against 148 s). Replaying the 445-answer lagoon session
   from each snapshot takes 44.6 s against 47.3 s. `snap-r`'s AOT list was profiled on that same
   session, so the JIT matches a per-app AOT build without one, and beats it slightly. `sumTo`: 30x.
-- **Browser** (Chrome, a quiet machine, dragging the expense list): the JIT lagoon and the `snap-r`
-  one are alike: 14 ms against 12 ms per answer, 7 ms of drawing, frames as fast as the pointer
-  moves (one every 47 against 44 ms). Drawing is 15% of a frame: GPU drawing is not worth it.
+- **Browser** (Chrome, a quiet machine, dragging the expense list, 2026-12-19): the JIT lagoon and the
+  `snap-r` one were alike: 14 ms against 12 ms per answer, 7 ms of drawing. On a phone drawing
+  weighed more, and the lagoon now draws on the GPU (docs/gl.md).
+- **Pointers above 2 GB** (2026-12-21): memory grows to 4 GB, and a pointer reaches JavaScript as a
+  signed int. `jitInstance` read a module placed above 2 GB from the wrong end of memory ("expected
+  magic word"), in long sessions. jit_install.js and snap.js now read every pointer unsigned.
 - **Snapshot details**: a method with exception handlers writes its locals to the frame where it
   throws, so the handler lookup may park too. Each call that may park costs about 15 bytes (its site
   index; the spill code is shared, and jit_resume reads the site's bci and top of stack from the
@@ -31,10 +36,31 @@ Status (2026-12-19): milestones 1 to 5 done. The lagoon runs on it (site `out/sn
 ## Next (not started)
 
 - **On-stack replacement**: a method already running (a long loop entered once) stays interpreted.
-- **Calls between compiled methods**: every call goes through `jit_op` and the interpreter's
-  `invoke_method`. A direct call when the callee is compiled, as the AOT tier's `aot_invoke_k` does,
-  is the biggest remaining gain.
-- **Fields inline** when their entry is resolved at compile time (with the policy, it mostly is).
+- **Calls from compiled code without a helper**: a resolved call goes to `jit_invoke_k` (below), which
+  builds the callee's frame; emitting that in the caller's own code would save the helper.
+
+## Fields inline (2026-12-20)
+
+An instance field's `getfield` / `putfield` whose entry is resolved (and not volatile) when the method
+is compiled is a load or store at its offset, after a null check; a reference store still goes through
+the helper for its card mark. `-Djit.fields=false` turns it off. Checked: jit/test/check.sh validates
+58,495 Compose methods plus the app's 1,489 in V8 (0 rejected); jit/test/jvm.sh gives the host JVM's
+answers; the lagoon's 155 answers replay. A loop of field reads and writes in compiled methods goes from
+~950 to ~265 ms (3.6x). The lagoon's frames do not change on the laptop (4.2 ms of Java per frame either
+way: a frame waits on drawing, and its Java is mostly calls).
+
+What the cold start is, measured on the laptop (Chromium, android-hello's lagoon):
+- The app's first `launch` is 4-5.5 s of Java on the JVM's main thread: Robolectric's launch and the
+  first composition, mostly calls (method handles, the AOT'd JDK, `jit_op` invokes). Class loading is
+  ~250 ms of it, invokedynamic bootstraps ~250 ms. Likely most of the 10-15 s a phone takes to the first
+  drawing (not profiled there).
+- Compiling more during the snapshot's tour does not help: with `-Djit.threshold=2` the launch takes as
+  long, and the page is ready 5 s later (every thread instantiates the extra modules at restore, and the
+  snapshot is 46 MB bigger).
+- At restore, each of the 5-6 threads that enter compiled code instantiates every module itself (one
+  per method): 0.3-0.8 s of CPU per thread on the laptop. All modules have the same imports and one
+  function, and their code is position-independent: they can be merged into one module per thread
+  (tried in Node: 2,000 modules, 84 ms one by one, 6 ms merged).
 
 ## Why
 
@@ -130,3 +156,182 @@ For that, a snapshot must be possible with JIT'd frames on a stack: see part 2 b
 
 Milestones 2 to 5 change HotSpot (`deps/jdksrc`), which other builds share. Edit it only when no build
 runs there (see `aot/app-site.sh`'s check).
+
+## Modules merged at restore, direct calls (2026-12-20)
+
+- **Merged modules** (`wjit_merge_modules`, `jit_catch_up_slow`). A thread at least 64 modules behind (a
+  new one, or any of a restored snapshot) takes them as one module, made once by the first thread that
+  needs it and kept in memory. The module fills the thread's table through its own element segments.
+  Checked: `jit/test/merge.cpp` and `merge.mjs` merge the 58,495 modules of jit/test/check.sh, every
+  function at its index.
+- **Direct calls** (`jit_call`). A callee the JIT compiled is run from the caller's helper, its frame built
+  from the sizes in its entry, not through `invoke_method`, its ZeroEntry and the generic frame build.
+
+Against the build before both (laptop, a quiet machine, alternating runs; medians):
+
+| | before | after |
+|---|---|---|
+| Page load to ready (3 runs) | 3.10 s | 2.86 s |
+| The app's first launch (3 runs) | 3.49 s | 2.89 s |
+| jit/test/bench/CallBench, a round | 278 ms | 200 ms |
+| Field loop, a round | 260 ms | 212 ms |
+| Pictures per second, a 30 s drag (6 runs) | 46.6 | 47.4 |
+
+The first drag's first picture did not change (0.75-0.94 s). Both builds pause once for 145-250 ms in some
+30 s drags (2 runs of 6 before, 5 of 6 after); the cause is not known. No gap over 350 ms in either.
+
+## Resolved bytecodes in place (2026-12-20)
+
+`jit_op` looked everything up again at each run: the bytecode's operand, the resolved entry, the class.
+When a method is compiled, the VM has mostly resolved those already, so `jit_resolved` hands them to the
+translator (`WjitInline`, jit_module.h), which compiles the common case in place and keeps the helper for
+the rest. `-Djit.inline=false` turns it off.
+
+- **Calls** (static, special, virtual): `jit_invoke_k`, given the `Method*` or the vtable entry's offset.
+  A call to a getter is the field's load (behind a check of the vtable entry when it is virtual), and
+  `Object.<init>` is skipped for a class without a finalizer. Interface calls keep `jit_op`.
+- **Method handles**: `invokeBasic`, `linkToStatic`, `linkToSpecial` and `linkToVirtual` go to their
+  target, not through Zero's entry for them.
+- **Casts, `instanceof`**: two loads decide for a class; for an interface they only find a hit, in
+  `_secondary_super_cache`, which this JDK's C++ never writes: `jit_op` does.
+- **Static fields, string and class constants** (through their oop handles, which do not move),
+  **reference stores** with Serial's card mark, **`new`** in the thread's buffer up to 128 bytes,
+  `getClass`, `floatToRawIntBits` and the like.
+
+Checked: 13,082 Compose methods validated in V8, none rejected; jit/test/jvm.sh, now with JitProbeHot (20
+cases of 400 rounds, compiled once resolved, with and without this, objects moving under collections);
+jit/test/snap.sh; the lagoon's 155 answers replay.
+
+In two drags of the lagoon, `jit_op` runs far fewer bytecodes: checkcast 957,000 to 26,000, getstatic
+660,000 to 32,000, invokevirtual 2,051,000 to 331,000, new 91,000 to 400. Time in calls and helpers goes
+from 1,685 to 1,327 ms (one profile each), and a first drag draws about 6% more pictures (161 against 151,
+five runs each, alternating). The launch does not change (2.5 s).
+
+Tried and left out: the JDK's method handle customisation and branch profiling turned off
+(`MethodHandle.CUSTOMIZE_THRESHOLD=-1`, `PROFILE_GWT=false`): the launch is 0.2 s slower.
+
+Profiling: `-Djit.names=true` names compiled methods in wasm profiles, `-Djit.stats=true` counts what
+compiled code asks of the VM (`jit_stats_text`). Link with `SNAP_EXTRA_LDFLAGS=--profiling-funcs` for the
+VM's own names.
+
+## AOT off with the JIT on: the first launch (2026-12-20)
+
+V8 compiles wasm twice: quickly (Liftoff), then each function that runs enough again, optimised
+(TurboFan), on background threads. On a first visit that second pass falls on the app's launch, and takes
+the processor from it. Laptop (6 cores, 12 threads), android-hello's lagoon, launch time:
+
+| | Launch |
+|---|---|
+| first visit | 2.6 s |
+| `--wasm-num-compilation-tasks=4`, `2`, `1` | 2.1, 1.7, 1.5 s |
+| `--liftoff-only` | 1.3 s |
+| return visit (Chrome keeps the optimised code of a streamed module) | 0.8 s |
+
+A page cannot set those flags, but it decides how much there is to optimise. In a trace
+(`--trace-wasm-compilation-times`), TurboFan spends 21.8 s of CPU on java.wasm in the first 10 s: 14.6 s on
+430 AOT methods (up to 250 KB of wasm each) and 4.9 s on `main_loop`. The JIT compiles the same methods
+much smaller, and they come in the snapshot. So a snapshot taken with **`-Daot.off=true`**, same java.wasm
+(3 rounds, alternating):
+
+| | AOT on | AOT off |
+|---|---|---|
+| first launch | 2.41 s | 1.37 s |
+| pictures in the first drag | 157 | 185 |
+| page ready | 2.64 s | 2.75 s |
+| launch, return visit | 0.81 s | 0.89 s |
+
+The property is read in the snapshot's run: give it when taking the snapshot. Also compiling after 200
+entries instead of 1,000 (`-Djit.threshold=200`) makes the launch slower (1.81 s) and the snapshot bigger.
+
+**A call's frame from its entry.** `JitEntry` now holds what the frame names (the constant pool cache, the
+holder's mirror, the code's address) and its sizes, and `jit_enter` writes the frame in one pass. CallBench
+goes from 185 to 166 ms a round (twelve rounds each, alternating); the lagoon's launch and drags do not
+change (four runs each). Calls stay the first cost: `jit_invoke_k` is a quarter of the launch and a third of
+a drag's Java time.
+
+**One interpreter in `main_loop`.** HotSpot picks one of four `BytecodeInterpreter::run` variants at each
+entry (JVMTI events or not, bytecodes rewritten or not) and only `<false, true>` runs here. `wasm-opt` merged
+all four into `main_loop`, as functions with one caller (clang's `noinline` does not reach it). The other three
+now go through a volatile pointer: `main_loop` is 52 KB of wasm instead of 338. Over the traced session,
+TurboFan's time on `java.wasm` goes from 5.8 to 2.2 s of CPU. The lagoon on the laptop, first visit, five
+alternating rounds, means: launch 1.51 to 1.34 s, pictures in the first drag 171 to 175 (within the noise).
+The page was ready 0.16 s sooner too, but mostly for another reason: its snapshot's pages happened to be
+aligned (below).
+
+**Small callees in their caller's code.** 60-65 % of the calls between compiled methods (1.8 million in a
+launch, 3.7 million in a drag) are to methods of at most 24 bytes: `ArrayList.get`, `checkIndex`,
+`String.charAt`. A callee of at most 48 bytes that only reads and computes, with what it calls (5 deep, 160
+bytes a call site), is compiled in its caller without a frame. What it cannot do there (null, bounds, a throw, another
+class than expected, a bytecode not run yet) abandons it and makes the real call from the start: nothing was
+written, so exceptions, stack traces and snapshots are the real call's. `-Djit.callees=false` turns it off.
+Checked: `jit/test/check.sh`'s classes and java.base (74,497 methods, all accepted by V8), JitProbeHot's
+`small`, `leaves`, `around` and `library` (compiled three ways). Laptop, first visit, nine alternating
+rounds against the build before, both snapshots aligned (below), means:
+
+| | Before | Small callees in place |
+|---|---|---|
+| compiled calls, launch / first drag | 1.84 / 3.73 million | 0.82 / 2.12 million |
+| page ready | 2.53 s | 2.58 s |
+| launch | 1.15 s | 1.11 s |
+| pictures in the first drag | 190 | 194 |
+
+Less than the calls suggest: ready and launch together are the same (3.68 and 3.69 s), and the pictures are
+2 % more (197 against 190 in two earlier series).
+
+**The snapshot's pages start on a multiple of 8 bytes.** V8 copies into shared memory by words only from an
+aligned source, else byte by byte: 100 MB in 12 ms or in 34. The pages came right after the header, whose
+length changes with every build, so a restore took 0.15 or 0.29 s to fill the memory, by luck. The writer
+(`snap/jvm-node.js`) now pads the header with spaces. Found with the page's own marks (`__spike.marks`):
+`memoryFilled` was the one step that differed.
+
+**A call's rare paths out of line.** `jit_invoke_k` was 2,220 wasm instructions: loading new modules, method
+handles, stack overflow and lock slots were inlined in it, and Asyncify checks its state around each call in
+a function it instruments, reached or not (124 checks). They are functions of their own now: 4,440 bytes to
+1,946. Laptop, first visit, nine rounds in rotating order, means; "published" is the build of the AOT-off
+section above (its snapshot's pages not aligned):
+
+| | Published | Small callees, aligned | And rare paths out of line |
+|---|---|---|---|
+| page ready | 2.70 s | 2.56 s | 2.56 s |
+| launch | 1.34 s | 1.12 s | 1.09 s |
+| pictures in the first drag | 186 | 196 | 197 |
+
+The last build is better than the published one in all nine rounds, on each line; the last step alone is
+small (launch better in seven rounds of nine). What is left of a call is the frame: a quarter of a launch's
+busy time is still `jit_invoke_k` and `jit_entry`.
+
+**The threshold: 4,000 calls.** It was 1,000. Same java.wasm, only the snapshot's `-Djit.threshold` differs.
+Laptop, first visit, nine rounds in rotating order for the times (500 to 2,000 in one series, 2,000 to
+8,000 in another: compare within a series), six for the renderer process's CPU time:
+
+| | 500 | 1,000 | 2,000 | 2,000 | 4,000 | 8,000 |
+|---|---|---|---|---|---|---|
+| ready + launch | 3.74 s | 3.60 s | 3.56 s | 3.61 s | 3.50 s | 3.50 s |
+| pictures in the first drag | 189 | 195 | 200 | 201 | 201 | 201 |
+| CPU, load and launch | | 13.1 s | 12.7 s | | 12.3 s | 11.9 s |
+| CPU, first drag | | 9.1 s | 8.7 s | | 8.6 s | 8.4 s |
+| CPU, each of the next four | | 8.2 s | 7.8 s | | 7.8 s | 7.8 s |
+| snapshot | 328 MB | 322 MB | 311 MB | | 306 MB | 302 MB |
+
+Pictures stop at what the laptop can show (about 209 a drag), so the CPU time is what tells them apart.
+Drags six to nine are too noisy to (6.0 to 6.8 s, deviation 0.8).
+
+**One function kept a core busy for 24 s after every first load.** Those CPU times are far more than the Java
+thread's 2 s a drag: a background thread of Chrome's was at 100 %, the app idle or not. In a trace that
+waits for it to finish (`--trace-wasm-compilation-times`), one function takes 23.9 of TurboFan's 26.3 s:
+`try_call`, 614 KB, the native-call bridge (`snap/gen_ffi.py`) with its 4,105 signatures. They were in
+functions of their own, but `wasm-opt` merges functions with one caller (as it did `main_loop`'s), and
+traces that stop before the function is done do not show it. Each signature is now a function reached
+through a table. `snap/test-ffi.py` calls every one and checks its arguments and result.
+
+Both together (nine rounds in rotating order, laptop, first visit; the middle column is the old bridge):
+
+| | 1,000, old bridge | 4,000, old bridge | 4,000, new bridge |
+|---|---|---|---|
+| page ready | 2.48 s | 2.43 s | 2.30 s |
+| launch | 1.06 s | 1.02 s | 0.90 s |
+| pictures in the first drag | 197 | 198 | 203 |
+| TurboFan, in all | 26.3 s | | 1.9 s |
+
+Open: with the new bridge there are more short pauses in mid-drag (gaps of 42 ms or more in twelve drags:
+9.5 a run against 4.5; two snapshots of each, two runs each, from 4 to 17 a run). Not explained, and few runs.

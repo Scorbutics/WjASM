@@ -43,32 +43,43 @@ def key(args, ret):
 
 
 def main():
-    # One function per (argument count, return type), each a switch over its argument types, and a
-    # dispatcher: a single switch over every shape was one 600 KB function (Asyncify instruments each
-    # call site), and Chrome's optimizing tier ran out of compiler memory on it ("V8 process OOM (Zone)").
+    # One function per shape, reached through a table. One switch over every shape is a 600 KB function
+    # (Asyncify instruments each call site), and any hot native makes Chrome optimise all of it: 24 s of a
+    # core after each first load, or no compiler memory left ("V8 process OOM (Zone)"). Splitting the switch
+    # is not enough: wasm-opt merges functions with one caller again. It leaves those in a table alone.
     out = [HEADER]
-    groups = {}
+    shapes = []
     for args in sigs():
         for ret in RET:
-            groups.setdefault((len(args), ret), []).append(args)
-    for (n, ret), argsets in sorted(groups.items()):
-        out.append(f"__attribute__((target(\"gc\"), noinline)) static int call_{n}{ret}(unsigned key, void (*fn)(void), void* rvalue) {{\n  switch (key) {{\n")
-        for args in argsets:
             params = ", ".join(CT[a] for a in args) or "void"
             call_args = ", ".join(f"a{a}[{i}]" for i, a in enumerate(args))
             fp = f"(({RCT[ret]} (*)({params}))fn)"
             if ret == "v":
                 body = f"{fp}({call_args});"
             elif ret == "i":
-                body = f"{{ int32_t r = {fp}({call_args}); if (rvalue) *(int32_t*)rvalue = r; }}"
+                body = f"int32_t r = {fp}({call_args}); if (rvalue) *(int32_t*)rvalue = r;"
             else:
-                body = f"{{ {RCT[ret]} r = {fp}({call_args}); if (rvalue) memcpy(rvalue, &r, sizeof r); }}"
-            out.append(f"    case {key(args, ret)}u: if (!__builtin_wasm_test_function_pointer_signature({fp})) return 0; {body} return 1;\n")
-        out.append("  }\n  return 0;\n}\n")
-    out.append("static int call_wasm(unsigned key, unsigned nargs, void (*fn)(void), void* rvalue) {\n  switch ((nargs << 3) | (key & 7)) {\n")
-    for (n, ret) in sorted(groups):
-        out.append(f"    case {(n << 3) | RET[ret]}u: return call_{n}{ret}(key, fn, rvalue);\n")
-    out.append("  }\n  return 0;\n}\n")
+                body = f"{RCT[ret]} r = {fp}({call_args}); if (rvalue) memcpy(rvalue, &r, sizeof r);"
+            k = key(args, ret)
+            shapes.append(k)
+            out.append(f"SHAPE(c{k}) {{ if (!__builtin_wasm_test_function_pointer_signature({fp})) return 0; {body} return 1; }}\n")
+    # Open addressing, at most half full.
+    bits = (2 * len(shapes) - 1).bit_length()
+    slots = [0] * (1 << bits)
+    for k in shapes:
+        h = (k * 2654435761 & 0xFFFFFFFF) >> (32 - bits)
+        while slots[h]:
+            h = (h + 1) % len(slots)
+        slots[h] = k
+    out.append(f"static const struct {{ unsigned key; int (*call)(void (*fn)(void), void* rvalue); }} shapes[{len(slots)}] = {{\n")
+    out.extend(f"  [{h}] = {{{k}u, c{k}}},\n" for h, k in enumerate(slots) if k)
+    out.append("};\n")
+    out.append(f"""static int call_wasm(unsigned key, void (*fn)(void), void* rvalue) {{
+  for (unsigned h = key * 2654435761u >> {32 - bits}; shapes[h].key != 0; h = (h + 1) % {len(slots)}u)
+    if (shapes[h].key == key) return shapes[h].call(fn, rvalue);
+  return 0;
+}}
+""")
     out.append(FOOTER)
     open(sys.argv[1], "w").write("".join(out))
 
@@ -87,6 +98,8 @@ static _Thread_local int32_t ai[8];
 static _Thread_local int64_t aj[8];
 static _Thread_local float af[8];
 static _Thread_local double ad[8];
+
+#define SHAPE(name) __attribute__((target("gc"), noinline)) static int name(void (*fn)(void), void* rvalue)
 
 '''
 
@@ -137,8 +150,8 @@ static int try_call(ffi_cif* cif, int r, void (*fn)(void), void* rvalue, void** 
   snap_ffi_last[0] = (int32_t)(uintptr_t)fn;
   snap_ffi_last[1] = (int32_t)((k << 3) | (unsigned)r);
   // The slots are thread-local, but the call may re-enter ffi_call (a native calling back into Java),
-  // so they are consumed by the switch before the call: each case reads them as its arguments.
-  return call_wasm((k << 3) | (unsigned)r, cif->nargs - skip, fn, rvalue);
+  // so they are consumed before the call: the shape's function reads them as its arguments.
+  return call_wasm((k << 3) | (unsigned)r, fn, rvalue);
 }
 
 void __wrap_ffi_call(ffi_cif* cif, void (*fn)(void), void* rvalue, void** avalue) {

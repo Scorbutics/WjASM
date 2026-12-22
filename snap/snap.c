@@ -16,9 +16,26 @@
 
 EMSCRIPTEN_KEEPALIVE snap_registry snap_reg = {.magic = SNAP_MAGIC};
 
+// The libraries loaded as separate modules (dlopen; Emscripten's struct dso, whose list is private to
+// its dynlink.c): a restored page compiles them before the runtime starts (snapPrecompileDsos, snap.js),
+// as a page's main thread may not compile one over 8 MB synchronously.
+#define SNAP_DSOS 16
+EMSCRIPTEN_KEEPALIVE void* snap_dsos[SNAP_DSOS + 1];  // [0]: count
+EMSCRIPTEN_KEEPALIVE void snap_dso_note(void* dso) {
+  for (uintptr_t i = 0; i < (uintptr_t)snap_dsos[0]; i++) if (snap_dsos[1 + i] == dso) return;  // every thread loads it
+  if ((uintptr_t)snap_dsos[0] < SNAP_DSOS) { snap_dsos[1 + (uintptr_t)snap_dsos[0]] = dso; snap_dsos[0] = (void*)((uintptr_t)snap_dsos[0] + 1); }
+}
+EMSCRIPTEN_KEEPALIVE void** snap_dsos_addr(void) { return snap_dsos; }
+
 // Frames of a call that went through JavaScript (libffi's JS ffi_call, see
 // gen_ffi.py) on this thread's stack: Asyncify cannot unwind through them.
 _Thread_local int snap_js_ffi_depth;
+
+// A thread that parks only while it is idle (hwui's render thread, see its host RenderThread.cpp): what
+// only that thread runs (Skia's GPU backend: -sASYNCIFY_REMOVE in its link, motu wjasm/link) is left out of Asyncify, so it
+// must never park with such code on its stack. Not idle: it waits as usual, and parks at its next idle wait.
+static _Thread_local int snap_only_idle, snap_idle_now;
+EMSCRIPTEN_KEEPALIVE void snap_park_only_idle(void) { snap_only_idle = 1; }
 
 // Set by the host (SNAP_DEBUG): log each thread as it comes back.
 EMSCRIPTEN_KEEPALIVE int snap_debug;
@@ -26,6 +43,8 @@ EMSCRIPTEN_KEEPALIVE int* snap_debug_addr(void) { return &snap_debug; }
 
 // JS (snap.js): starts the unwind, or ends the rewind it is part of.
 extern void snap_unwind(snap_thread* e);
+// JS: the unwind that follows is a breath (below), not a snapshot's.
+extern void snap_breath(void);
 
 // Point this worker's thread-locals back at the block a parked thread used.
 // Setting __tls_base is not enough: code reaches some thread-locals through
@@ -111,18 +130,47 @@ static void park_self(snap_thread* e) {
   }
 }
 
+// A thread that never returns to its worker's event loop holds what the browser gives back through it: every
+// picture moved off a WebGL canvas (transferToImageBitmap) kept its GPU memory, 3 to 4 MB a frame, until
+// the page was killed. So a thread that marks itself idle between tasks (hwui's render thread) returns to
+// the loop now and then: it unwinds as for a snapshot, and rewinds in the loop's next task.
+#define SNAP_BREATH_EVERY 8
+static _Thread_local int snap_since_breath;
+
+EMSCRIPTEN_KEEPALIVE void snap_set_idle(int idle) {
+  snap_idle_now = idle;
+  if (!idle || ++snap_since_breath < SNAP_BREATH_EVERY) return;
+  // A snapshot asked for parks it at the wait that follows.
+  if (snap_js_ffi_depth || atomic_load(&snap_reg.requested)) return;
+  snap_thread* e = snap_entry_self();
+  if (!e) return;
+  snap_since_breath = 0;
+  snap_breath();
+  park_self(e);
+}
+
 int __real_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms);
+
+// A library that must do work on a thread while it waits (sowasm runs the WebGL calls other threads
+// queue for the thread owning their context) defines this; each wait below goes through it, which calls
+// `next` to wait. Not linked in: a null weak reference, and the waits are the real one.
+int ecv_futex_wait(volatile void* addr, uint32_t val, double ms, int (*next)(volatile void*, uint32_t, double)) __attribute__((weak));
+static int snap_next_wait(volatile void* addr, uint32_t val, double ms) {
+  return ecv_futex_wait ? ecv_futex_wait(addr, val, ms, __real_emscripten_futex_wait) : __real_emscripten_futex_wait(addr, val, ms);
+}
 
 // Every blocking wait ends here. A snapshot request wakes it, the thread
 // parks, and on restore the wait returns 0: a spurious wake-up, which every
 // caller of a futex wait must already handle.
 int __wrap_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms) {
   snap_thread* e = snap_entry_self();
-  if (!e) return __real_emscripten_futex_wait(addr, val, ms);
+  if (!e) return snap_next_wait(addr, val, ms);
   // Inside a JS call (a call proxied to the main runtime thread, see proxyToMainThread in snap.js, or
   // libffi's JS fallback): JS frames on the stack, which Asyncify cannot unwind. Not a place to park:
   // the call completes, and the thread parks at its next wait.
-  if (snap_js_ffi_depth) return __real_emscripten_futex_wait(addr, val, ms);
+  if (snap_js_ffi_depth) return snap_next_wait(addr, val, ms);
+  // Busy on what Asyncify cannot unwind (see snap_park_only_idle): its next idle wait parks it.
+  if (snap_only_idle && !snap_idle_now) return snap_next_wait(addr, val, ms);
   if (atomic_load(&snap_reg.requested)) {
     park_self(e);
     return 0;
@@ -133,7 +181,7 @@ int __wrap_emscripten_futex_wait(volatile void* addr, uint32_t val, double ms) {
   e->wait_addr = addr;
   for (;;) {
     double slice = left < 50 ? left : 50;
-    r = __real_emscripten_futex_wait(addr, val, slice);
+    r = snap_next_wait(addr, val, slice);
     if (r != -ETIMEDOUT || atomic_load(&snap_reg.requested)) break;
     if (!isinf(ms) && (left -= slice) <= 0) break;
   }

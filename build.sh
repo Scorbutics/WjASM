@@ -20,21 +20,39 @@ SHIM="$S/browser-jvm/port/shim"
 if [[ "${SNAP:-0}" == 1 ]]; then
   # The snapshot runtime, as shims: compiled and scanned for JNI names like
   # browser-jvm's own.
-  cp "$S/snap/snap.c" "$S/snap/snap_jni.c" "$S/snap/snap.h" "$SHIM/"
+  cp "$S/snap/snap.c" "$S/snap/snap_jni.c" "$S/snap/snap.h" "$S/snap/net.c" "$SHIM/"
   python3 "$S/snap/gen_ffi.py" "$SHIM/snap_ffi.c"
   cp "$S/deps/libffi-wasm/include/ffi.h" "$S/deps/libffi-wasm/include/ffitarget.h" "$S/browser-jvm/port/include/"
-  export JVM_PORT_LDFLAGS="$BASE_LDFLAGS ${SNAP_EXTRA_LDFLAGS:-} -sASYNCIFY=1 -sASYNCIFY_IMPORTS=snap_unwind -Wl,--wrap=emscripten_futex_wait -Wl,--wrap=ffi_call --js-library $S/snap/snap.js -sALLOW_TABLE_GROWTH --js-library $S/jit/jit_install.js $S/build/jit/bytecode_jit.o $S/build/jit/jit_module.o -sEXPORTED_RUNTIME_METHODS=$RUNTIME_METHODS,snapRestoreRuntime,snapResumeThreads,snapContinue,snapRequest,snapCounts,snapFfiLast,wasmTable"
+  export JVM_PORT_LDFLAGS="$BASE_LDFLAGS ${SNAP_EXTRA_LDFLAGS:-} -sASYNCIFY=1 -sASYNCIFY_IMPORTS=snap_unwind -Wl,--wrap=emscripten_futex_wait -Wl,--wrap=ffi_call --js-library $S/snap/snap.js --js-library $S/snap/exit.js -sALLOW_TABLE_GROWTH --js-library $S/jit/jit_install.js $S/build/jit/bytecode_jit.o $S/build/jit/jit_module.o -sEXPORTED_RUNTIME_METHODS=$RUNTIME_METHODS,snapRestoreRuntime,snapResumeThreads,snapContinue,snapRequest,snapCounts,snapFfiLast,wasmTable"
 else
-  rm -f "$SHIM/snap.c" "$SHIM/snap_jni.c" "$SHIM/snap.h" "$SHIM/snap_ffi.c" "$S/browser-jvm/port/include/ffi.h" "$S/browser-jvm/port/include/ffitarget.h"
+  rm -f "$SHIM/net.c" "$SHIM/snap.c" "$SHIM/snap_jni.c" "$SHIM/snap.h" "$SHIM/snap_ffi.c" "$S/browser-jvm/port/include/ffi.h" "$S/browser-jvm/port/include/ffitarget.h"
   export JVM_PORT_LDFLAGS="$BASE_LDFLAGS -sEXPORTED_RUNTIME_METHODS=$RUNTIME_METHODS"
 fi
-# AOSP_LIBS=<dir> (with SNAP=1): Robolectric's native runtime, built by aosp/build.py into <dir>/lib,
-# linked into java.wasm; snap/android_onload.c makes it the built-in library "android_runtime".
-if [[ -n "${AOSP_LIBS:-}" ]]; then
-  cp "$S/snap/android_onload.c" "$SHIM/"
-  OTHER=$(ls "$AOSP_LIBS"/lib/*.a | grep -v '/libandroid_runtime\.a$' | tr '\n' ' ')
-  export JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS -fexceptions -Wl,--whole-archive $AOSP_LIBS/lib/libandroid_runtime.a -Wl,--no-whole-archive -Wl,--start-group $OTHER -Wl,--end-group"
-else
-  rm -f "$SHIM/android_onload.c"
+# Extensions from outside this tree (a platform's own libraries; WjASM is only the JVM):
+#   SHIMS="a.c b.c"   C files built into the JVM as its own natives are (compiled, scanned for JNI names:
+#                     a JNI_OnLoad_<name> there makes <name> a library built into the program)
+#   EXTRA_LINK=FILE   one entry a line, in order: objects and archives (*.o, *.a) linked in, anything else a
+#                     link option (-Wl,--whole-archive before an archive applies to it); # starts a comment
+for f in $(cat "$SHIM/.extra-shims" 2>/dev/null); do rm -f "$SHIM/$f"; done
+: > "$SHIM/.extra-shims"
+for f in ${SHIMS:-}; do cp "$f" "$SHIM/"; basename "$f" >> "$SHIM/.extra-shims"; done
+if [[ -n "${EXTRA_LINK:-}" ]]; then
+  while IFS= read -r e || [[ -n $e ]]; do
+    e="${e%%#*}"; e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"
+    [[ -n $e ]] && JVM_PORT_LDFLAGS="$JVM_PORT_LDFLAGS $e"
+  done < "$EXTRA_LINK"
+  export JVM_PORT_LDFLAGS
 fi
+# Dynamic linking (EXTRA_LINK with -sMAIN_MODULE: a JNI library as a separate wasm module): the table of
+# the JDK's built-in natives keeps answering dlopen(NULL), and Emscripten's dlopen the rest (snap/dlfcn_dylink.py).
+DLFCN_MODE=static
+if [[ " ${JVM_PORT_LDFLAGS:-} " == *" -sMAIN_MODULE"* ]]; then
+  DLFCN_MODE=dylink
+  export WJASM_PYTHON="$EMSDK_PYTHON" EMSDK_PYTHON="$S/snap/dlfcn-python.sh"
+  # Its modules compiled before a restored page starts (snap.js snapPrecompileDsos).
+  export JVM_PORT_LDFLAGS="${JVM_PORT_LDFLAGS/snapRestoreRuntime,/snapRestoreRuntime,snapPrecompileDsos,snapDlsyncAsync,}"
+fi
+DLFCN="$BUILDDIR/support/static-native/launcher/emscripten/static_dlfcn"
+if [[ "$(cat "$DLFCN.mode" 2>/dev/null || echo static)" != "$DLFCN_MODE" ]]; then rm -f "$DLFCN.c" "$DLFCN.o"; fi
+if [[ -d "$(dirname "$DLFCN")" ]]; then echo "$DLFCN_MODE" > "$DLFCN.mode"; fi
 exec bash "$S/browser-jvm/port/build.sh" "$@"

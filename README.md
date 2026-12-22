@@ -1,35 +1,76 @@
-# WjASM
+# WjASM: run Java in WebAssembly, a real OpenJDK with a JIT
 
-OpenJDK in WebAssembly that starts from a snapshot: a warm JVM, saved and restored, threads and all, in
-Node or the browser. It is built to run Android UI code (Robolectric, Jetpack Compose) in a page, as
-the in-browser renderer of [motu](https://github.com/Scorbutics/motu).
+WjASM is OpenJDK in WebAssembly that starts from a snapshot: a warm JVM, saved and restored, threads and
+all, in Node or the browser, with a JIT that compiles Java bytecode to wasm as it runs. It runs the full
+JDK, not a subset: reflection, class loading, threads, `java.nio`, the class library as OpenJDK ships it.
+
+**See it run:** [an Android app (Jetpack Compose, through Robolectric) in a browser
+tab](https://motu.bulgarelli.dev/Scorbutics/motu/latest/wasm), restored from a snapshot and drawn
+live. [motu](https://github.com/Scorbutics/motu) holds everything Android; WjASM is only the JVM.
+
+What it does that the [related projects](#related-projects) do not, together:
+- **HotSpot itself** (OpenJDK 27, its Zero interpreter), so Java behaves as on a desktop JVM;
+- **snapshots**: a JVM that has started, loaded its classes and compiled its hot code is saved and
+  restored in seconds, in another process or another browser;
+- **a JIT to wasm**: hot methods become wasm modules at run time, with no per-app build step;
+- **faster than CheerpJ** on the same Android screens, and first drawn up to 8 times sooner (below).
 
 - **Base:** [browser-jvm](https://github.com/uhvesta/browser-jvm), which is OpenJDK 27's Zero
   interpreter built with Emscripten.
 - **Snapshots:** Asyncify parks every thread, then linear memory and the JS-side state are saved.
-- **AOT compiler:** Java methods are compiled to C++ ahead of time, after Shark's design, with an
-  app-independent hot list.
-- **Native graphics:** AOSP's own natives are compiled to wasm.
+- **JIT** ([docs/jit.md](docs/jit.md)): a method run 4,000 times is compiled to a wasm module and
+  instantiated next to `java.wasm`, sharing its memory and table. The compiled code is part of the
+  snapshot. It is the default tier, and needs no per-app list.
+- **AOT compiler** ([AOT.md](AOT.md)): Java methods compiled to C++ ahead of time, after Shark's design.
+  It came first; with the JIT on it is kept off (`-Daot.off=true`).
+- **Extensions:** a platform's own natives are linked in from outside (`SHIMS`, `EXTRA_LINK`) or
+  loaded as wasm modules of their own (`-sMAIN_MODULE`, `dlopen`), snapshots included, and what runs
+  on it drives it through plugins of the Node runner and of the page (below).
 
-## Where it stands (2026-12-19)
+## Where it stands (2026-12-21)
 
 | | WjASM | CheerpJ |
 | :-- | --: | --: |
-| Draw, steady state (people list, Chrome 158, quiet machine) | 7.2 ms | 8.1 ms |
-| Recompose (people list, Chrome 158, quiet machine) | 10.9 ms | 17.1 ms |
-| First frame, first visit, localhost | 5.4 s | 30.8 s |
-| First frame, first visit, 100 Mbps | 13.3 s | 37.2 s |
-| First frame, first visit, 25 Mbps | 39.0 s | 76.7 s |
-| First-visit download (brotli) | 91.9 MB | 93.5 MB |
+| Draw, second pass (people list) | 6.2 ms | 9.7 ms |
+| Recompose (people list) | 9.4 ms | 19.4 ms |
+| Steady draw (people list) | 5.3 ms | 8.7 ms |
+| Draw, second pass (expense form) | 6.5 ms | 11.4 ms |
+| Recompose (expense form) | 9.7 ms | 21.8 ms |
+| Steady draw (expense form) | 5.2 ms | 8.7 ms |
+| First frame, first visit, localhost | 3.6 s | 30.8 s |
+| First frame, first visit, 100 Mbps / 20 ms | 14.0 s | 37.2 s |
+| First frame, first visit, 25 Mbps / 40 ms | 40.4 s | 76.7 s |
+| First-visit download (brotli) | 101 MB | 93.5 MB |
 
-- Frame times are medians of 5 runs, and startup times medians of 3.
-- The snapshot is 250 MB, 60 MB compressed.
-- The hot list carries over to a screen it was never profiled on.
-- Machine, method and every intermediate result are in the two documents below.
+- **Ours:** site `snap-gl22` (the JIT, AOT off), Chrome 158 on an i7-9750H pinned to cores 6–11, load
+  2–3.5. Frames are medians of 5 runs, a fresh browser each, people and expense alternating
+  (motu's `wjasm/bench/chrome-bench.js`); first visits are medians of 3 (`startup-bench.js`).
+- **CheerpJ:** the figures measured on 2026-12-19 on the same machine and Chrome, with the same scripts
+  and screens ([AOT.md](AOT.md), step 6). They were not measured again.
+- **The snapshot** holds the people list, mounted: 270 MB, 64.5 MB with brotli. The download is 9 MB
+  more than on 2026-12-19 (the AOT site): the JIT's engine and its compiled code.
+- Frames are drawn on the CPU here, as on CheerpJ's page. motu's lagoon draws on the GPU when it can
+  ([docs/gl.md](docs/gl.md)).
 
-- [SPIKE.md](SPIKE.md): phases 0–5, from building the base to the decision.
-- [AOT.md](AOT.md): the compiler, the fence fix that matched CheerpJ, and the follow-ups (step 6:
-  restore integrity, a second screen, startup, the snapshot shrink).
+Earlier figures, from the AOT tier to the decision, are in [SPIKE.md](SPIKE.md) (phases 0–5) and
+[AOT.md](AOT.md) (the compiler, the fence fix that matched CheerpJ, startup, the snapshot shrink).
+
+## Related projects
+
+Running the JVM, or Java, on the web has been done many ways; pick the one that fits.
+
+| Project | What it is | Compared with WjASM |
+| :-- | :-- | :-- |
+| [browser-jvm](https://github.com/uhvesta/browser-jvm) | OpenJDK's Zero interpreter built with Emscripten | WjASM's base: WjASM adds the snapshots, the JIT, plugins, and the fixes it needed |
+| [CheerpJ](https://cheerpj.com/) | A JVM for the browser by Leaning Technologies, with its own JIT | Commercial and closed source; WjASM is open and is HotSpot itself. Measured against it below |
+| [TeaVM](https://teavm.org/) | Ahead-of-time compiler from bytecode to JavaScript and wasm | Compiles one application ahead of time, with a class library of its own; WjASM runs bytecode as it is, on OpenJDK's library |
+| [GraalVM Web Image](https://www.graalvm.org/) | Native Image compiling a closed-world Java application to wasm | Same trade as TeaVM: small and fast, but closed-world; WjASM loads classes at run time |
+| [JWebAssembly](https://github.com/i-net-software/JWebAssembly), [Bytecoder](https://github.com/mirkosertic/Bytecoder) | Ahead-of-time compilers from bytecode to wasm | As above |
+| [DoppioJVM](https://github.com/plasma-umass/doppio) | A JVM interpreter written in TypeScript | Interprets in JavaScript; WjASM is HotSpot compiled to wasm |
+
+Building on WjASM rather than starting over: a host drives it through a plugin of the Node runner or
+of the page (below), with no fork; fixes that are not about snapshots or the JIT belong upstream in
+browser-jvm.
 
 ## Layout
 
@@ -37,122 +78,56 @@ the in-browser renderer of [motu](https://github.com/Scorbutics/motu).
 | :-- | :-- |
 | `build.sh`, `package.sh` | Build the JDK for wasm, and package a site: `java.js`, `java.wasm`, `jdk.bundle.gz`, `SHA256SUMS` |
 | `snap/` | The snapshot runtime (C, JS); `jvm-node.js` (Node) and `web/` (the page and its server); `integrity.js` |
-| `aot/` | The compiler (`compiler/AotCompiler.java`), the HotSpot patch (`hotspot-aot.patch`), `install-gen.sh`, the hot list (`lists/`), benches, `tools/` |
+| `aot/` | The compiler (`compiler/AotCompiler.java`), the HotSpot patch (`hotspot-aot.patch`), `install-gen.sh`, `compress-site.js`, `tools/` |
 | `jit/` | The JIT tier (`docs/jit.md`): bytecode to wasm at run time, its HotSpot side (`hotspot/`, put in by `install-hotspot.sh`, which `build.sh`'s link then needs), tests (`test/`) |
-| `aosp/` | AOSP's graphics natives compiled to wasm |
-| `robo/` | Running Robolectric with motu's renderer: `run-node.sh`, the scripts (`*.nrp`), the direct-call patches |
 | `probes/` | Small Java programs used by the phases |
 
 `deps/`, `build/`, `browser-jvm/` and `out/` are fetched or generated, and not committed.
 
 ## Setting up a machine
 
-Copy `local.env.example` to `local.env` (not committed). Set:
-- `APP`: an Android app with motu's unit-test classpath (`motu/android/build/classpath.txt`);
-- `PLAYWRIGHT`, if Playwright is not installed here.
-
-Everything else has a default:
-- `tools/env.js` serves the Node scripts, and `env.sh` the shell scripts;
-- the host directories mounted into the JVM are this repository, the app's repository, `~/.gradle`,
-  `~/.m2`, and the directory of any classpath entry outside those.
-
-`robo/direct-patches` holds copies of motu's Robolectric patches (`packages/android-browser`, MIT).
+Copy `local.env.example` to `local.env` (not committed), and set `PLAYWRIGHT` if Playwright is not
+installed here. `tools/env.js` reads it, for the Node scripts and the shell ones (`node tools/env.js <key>`).
+The host directories mounted into the JVM are this repository, `~/.gradle` and `~/.m2`, unless
+`JVM_MOUNTS` names others.
 
 The JDK build trees (`build/host`, `build/wasm`) hold the absolute path they were configured in. After
 moving a checkout, run `./build.sh host` and `./build.sh configure` again before the next HotSpot build.
 Running needs neither: the sites in `out/` and the host JDK image are self-contained.
 
-## In a motu lagoon
+## Android, in motu
 
-`snap/web/index.html?mode=restore&…&bridge` answers a lagoon the way motu's in-browser renderer does
-(`@motujs/native-islands`, FrameSocket). Point the lagoon at it with `VITE_MOTU_NATIVE_URL` at build
-time, or with `window.__MOTU_NATIVE_URL__`.
+WjASM is only the JVM. Everything Android lives in motu
+([`packages/android-browser`](https://github.com/Scorbutics/motu/tree/main/packages/android-browser)):
+AOSP's graphics natives (`aosp-wasm/`, built with `--jvm` for this JVM) and, in `wjasm/`, Robolectric with
+motu's renderer (`robo/`), the links that make those natives a module `java.wasm` loads (`link/`), the staging of a
+lagoon's build (`stage-web.js`) and the app benches (`bench/`). Its README says how to take a lagoon's
+snapshot and publish it.
 
-In Chrome the page isolates itself (`Document-Isolation-Policy`), so its threads get
-SharedArrayBuffer inside a lagoon that is not cross-origin isolated. Other browsers need the lagoon
-page itself to send COOP and COEP.
+They reach this JVM through two extension points of `build.sh`:
 
-A lagoon wants a snapshot warmed on what the lagoon itself asks: its app screen sends
-`launch fresh`, which a snapshot that only mounted one island answers cold (18 s in Chrome).
-`robo/warm-lagoon.nrp` is android-hello's lagoon recorded (launch, then People, Balances and Add
-expense, each with Back), ending in `!snapshot`. With it, launch takes 6.8 s and the first People tap
-3.2 s, down from 17.9 s and 6.9 s, on a loaded machine. Every screen then renders as on a phone.
+- `SHIMS="a.c b.c"`: C files built into the JVM as its own natives are (compiled, and scanned for JNI
+  names: a `JNI_OnLoad_<name>` there makes `<name>` a library built into the program);
+- `EXTRA_LINK=FILE`: one entry a line, in order: objects and archives (`*.o`, `*.a`) linked in, anything
+  else a link option; `#` starts a comment.
 
-```sh
-# take it (about 2.5 min), compress it, then pack the host files a replay reads
-DIRECT=1 NATIVE=1 bash robo/run-node.sh snapshot out/snap-q robo/warm-lagoon.nrp $PWD/out/aot/snaps/direct-snap-q-lagoon.snap
-node aot/compress-site.js out/aot/snaps/direct-snap-q-lagoon.snap
-grep -v '^!snapshot' robo/warm-lagoon.nrp > out/aot/lagoon-replay.nrp; echo '{"type":"shutdown","seq":156}' >> out/aot/lagoon-replay.nrp
-JVM_READS=$PWD/out/aot/lagoon-reads.json DIRECT=1 NATIVE=1 bash robo/run-node.sh restore out/snap-q out/aot/lagoon-replay.nrp $PWD/out/aot/snaps/direct-snap-q-lagoon.snap
-node robo/pack-reads.js out/aot/lagoon-reads.json out/aot/snaps/direct-snap-q-lagoon.snap out/aot/direct-snap-q-lagoon.files
+With `-sMAIN_MODULE=2` among those options, `java.wasm` can `dlopen` a module built with
+`-sSIDE_MODULE=1` (and, built on its own, `-sASYNCIFY=1 "-sASYNCIFY_IMPORTS=env.*"`, so it can park in
+a snapshot). A snapshot keeps the modules loaded: a restore instantiates them again from memory, and the
+page compiles them before the restored program starts. `snap/test-dylink/run.sh` is the smallest case.
 
-# serve it, and build the lagoon against it (from the app's motu folder)
-node snap/web/serve.js &
-VITE_MOTU_NATIVE_URL='http://127.0.0.1:8870/snap/web/index.html?mode=restore&site=../../out/snap-q&snap=../../out/aot/snaps/direct-snap-q-lagoon.snap&files=../../out/aot/direct-snap-q-lagoon.files&bridge' \
-  motu lagoon serve --port 8851 --no-renderer
-```
+And what runs on it drives it through two plugins:
 
-The snapshot is 363 MB stored and 64 MB with brotli; the People-only snapshot is 250 MB and 60 MB.
-To publish it with the lagoon, stage it as one directory and hand that to motu. This needs motu's
-`native-web-tree/1` support (branch `feat/native-web-tree`).
-
-```sh
-node tools/stage-web.js out/web-lagoon out/aot/snaps/direct-snap-q-lagoon.snap out/aot/direct-snap-q-lagoon.files
-motu lagoon publish --remote <host> --native-web /path/to/WjASM/out/web-lagoon   # from the app's motu folder
-```
-
-The staged directory holds:
-- the page, the runtime, the snapshot and its pack, at the paths the page uses;
-- `host.json`, which answers ahead what the page asked `/host-mounts` and `/host-stat/` for;
-- `motu-web.json`, which tells motu which page is the renderer, which files go brotli-compressed, and
-  which page needs its own isolation.
-
-android-hello's lagoon sends 96 MB to the host this way. Published, it launches in 7 s and navigates
-like the local one.
-
-`host.json` and the snapshot name host paths of the machine that took it: the mounts and the
-classpath directories.
-
-Take the lagoon's snapshot with `PAGE=1` (with `DIRECT=1 NATIVE=1`; build `robo/build-page.sh` first).
-It runs motu's page transport, as CheerpJ's page does: frames leave the JVM raw through
-`/dev/motu-frames`, and the page encodes the PNGs with the browser's own encoder. The stdio transport
-encodes, hashes and base64s every frame in Java and prints it on stdout: about 350 ms a frame. Page
-transport: 40–80 ms (22 ms in the renderer).
-
-The staged build links every host file the snapshot may read under `host/`. The page reads a 4 KB
-page its pack lacks from there by byte range, for a tap on something the replay never touched.
-
-A motu page that says so (`motuNrpBitmaps`, motu's FrameSocket once the page is ready) gets each
-picture as an `ImageBitmap` moved to it beside the answer, not as a PNG: nothing to encode here and
-decode there. A page that does not say so keeps getting PNGs.
-
-A release or state answer took 0.9 s, most of it motu's renderer reading the app's composition
-through Compose's tooling tree (`asTree()`), which parses every group's source information on every
-request. It now names the groups it needs and parses each call site once: 0.1 s, same answers
-(`robo/lagoon-session.nrp` replayed in Node, motu branch `feat/native-web-tree`).
-
-### A site compiled for one app (a stopgap)
-
-Superseded by the JIT (`docs/jit.md`, site `out/snap-jit`): code compiled while the snapshot's tour
-runs, kept in the snapshot, one `java.wasm` for every app. The lagoon runs on it. What follows is kept
-for comparison:
-
-The base hot list holds what every app runs: the JDK, Robolectric, Compose and motu's renderer. An
-app's own methods run interpreted unless its session is profiled into the list.
-`aot/app-site.sh` does that from the two recordings a lagoon has anyway: the tour its snapshot is
-taken on, and a session recorded from its page.
-
-```sh
-aot/app-site.sh hello robo/warm-lagoon.nrp robo/lagoon-session.nrp   # -> out/snap-hello
-```
-
-It profiles both on the base site, keeps the methods covering 95% (`SHARE`) of the session's
-interpreted work beyond the tour, appends them to the base list, compiles them and builds the site.
-The build rewrites `deps/jdksrc`'s `cpu/zero`, which other builds share, so it refuses to start
-while one runs.
+- Node, `JVM_PLUGIN=<module>` (`snap/jvm-node.js`): `(api) => hooks`, with `api.push(text)` (standard
+  input), `snapshot()`, `resume()`, `exit(code)`; hooks `stdin` (live standard input), `preRun(FS)`,
+  `line(text)` (each line printed), `start()` (the program started, or the snapshot was restored).
+- Page, `&plugin=<url>` (`snap/web/snap-web.js`): an ES module, `export default (api) => hooks`, with
+  `api.push(text)`, `api.Module`, `line`, `status`, `mark`, `finish`; hooks `stdin`, `progress(step,
+  info)`, `preRun(FS)` (its devices), `hide(text)`, `line(text)`, `restored()`, `finish(code, error)`.
+  `snap/web/serve.js` serves a plugin kept elsewhere: `SERVE_ALSO=/prefix=dir,…`.
 
 ## License
 
 WjASM's own code is MIT. The parts from OpenJDK (GPL-2.0-only), AOSP and Robolectric (Apache-2.0)
 keep their licenses, and a built `java.wasm` is GPL-2.0-only as a whole. See
-[LICENSES.md](LICENSES.md), including the open point about native graphics.
+[LICENSES.md](LICENSES.md), including why native libraries under other licenses are modules of their own.
