@@ -406,6 +406,12 @@ gives the same program. Exit 0: the same; 1: different; 2: could not run.
   (`Rt.SB.tick`, `nz`, `ix`), quiet rounds first, so compiled code meets what it was not compiled with.
   Young collections are frequent, and some objects are old before compiled code stores into them.
   Odd seeds also run in three threads that share a lock and counters.
+- **Shapes of their own** (`FUZZ_ONLY="null leave loop"`: short programs of little else), which a review found missing:
+  - `null`: methods and constructors of a few bytecodes that read, write and call through what a field, an assignment, an
+    array, an argument or another of them gave, several deep; called on a ring of objects, from round 30 with a null in it.
+  - `leave`: one to five calls with locks held (synchronized methods, blocks, recursion, two objects, the class), left by an
+    exception from the bottom. With `snap` a thread is parked there; afterwards another thread must get each lock.
+  - `loop`: a loop entered in the interpreter that holds locks and ends by an exception after some thousand rounds.
 - **Program 0** (`F0.java`) is written by hand: stack overflows, contended locks, wait and notify, memory
   ordering, unbalanced monitors, tables of edge values, class initialisation, loops entered once.
 - **Property sets** (`FuzzRun.CONFIGS`): compiled early, late, at link time, without `jit.inline`, without
@@ -416,18 +422,25 @@ gives the same program. Exit 0: the same; 1: different; 2: could not run.
   keeps the source; `FUZZ_REDUCE=300` makes the program small.
 - **HotSpot runs three ways** (interpreter, C1, C2); an answer that they do not agree on is left out and said.
 - **That it can fail** was checked by breaking the engine's code on its way to V8 (a patched `java.js`):
-  `lushr` as `lshr`, a bounds check off by one, and no card marks are each reported within 8 programs.
+  `lushr` as `lshr`, a bounds check off by one, and no card marks are each reported within 8 programs. An engine
+  that left out the null check of `this.next.val` in a small callee, and kept a lock when an exception left a method parked
+  by a snapshot, was reported within 12 programs for each. Of 40 short programs with one node replaced, HotSpot alone tells 27.
 
 It uses `-XX:+UseSerialGC`, as `bench/` and the page do. JDK 27 picks G1 by default, and with G1 the JIT puts
 no reference store in place: `jvm.sh` and `snap.sh` had never run that code; they use Serial now too.
 
-`jit/test/fuzz-merge.sh <site>` is the set for a merge: five runs, 60 programs, each mixing what different parts of
+`jit/test/fuzz-merge.sh <site>` is the set for a merge: seven runs, 83 programs, each mixing what different parts of
 the tier compile.
 
 Known differences, reported only with `FUZZ_STRICT=1` (a small program for each in `jit/test/known/`):
 - Zero's interpreter says "/ by long zero" where HotSpot says "/ by zero", and gives no message to an
   `ArrayStoreException` from `aastore`.
-- What a random program cannot see: a fault that only costs time. An interface call cache read at the wrong address
+- Zero's interpreter gives no message to the `NullPointerException` of a field read from local 0 (`static int f(Q p) {
+  return p.i; }`) once the bytecode is rewritten: it throws at the `aload_0` of the pair.
+
+What a random program cannot see:
+- A missing fence: x86 orders too much. Two threads compiling one method at once are met only by chance.
+- A fault that only costs time. An interface call cache read at the wrong address
   answers every call rightly, by the lookup it should have saved; that needs a count (`JitProbeFirst`).
 
 ## Allocation, reference stores, monitors and fences (2026-12-22)

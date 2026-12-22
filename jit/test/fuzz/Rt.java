@@ -1,3 +1,4 @@
+import java.util.*;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.*;
 
@@ -51,6 +52,8 @@ public class Rt {
     static String known(Throwable t, String m) {
       if (t instanceof ArithmeticException && "/ by long zero".equals(m)) return "/ by zero";
       if (t instanceof ArrayStoreException && m != null && !m.startsWith("arraycopy")) return "";
+      // Zero's interpreter throws for `aload_0; getfield`, once rewritten to one bytecode, at the aload_0: no message.
+      if (t instanceof NullPointerException && (m == null || m.matches("Cannot read field \"\\w+\" because \"p\" is null"))) return "";
       // The site's JDK has no names of local variables, HotSpot's has.
       if (t instanceof NullPointerException && m != null && t.getStackTrace().length > 0 && !t.getStackTrace()[0].getClassName().matches("F.*|Rt.*")) return "in the JDK";
       return m;
@@ -106,6 +109,13 @@ public class Rt {
     public <T> T nz(T t) { if (--fuse != 0) return t; rearm(); return null; }
     public int ix(int i) { if (--fuse != 0) return i; rearm(); return (salt >>> 20 & 1) == 0 ? -1 - (i & 15) : i + 100; }
     public int dz(int i) { if (--fuse != 0) return i | 1; rearm(); return 0; }
+    boolean parked;
+    /** Where a snapshot finds a thread with locks held (FuzzGen.leaves); most then leave by an exception. */
+    public int stop(int i) {
+      if (parkIn > 0) { parkIn = 0; parked = true; if (gate == GATE) synchronized (gate) { h.v(1); } else { parking.park(this); h.v(1); } }
+      if (i % 3 != 1) { if ((i & 4) == 0) throw new IllegalStateException("stop" + i); throw new ArithmeticException("stop" + i); }
+      return i;
+    }
     public void t(long x) { h.v(x); }
     public void t(Object x) { h.o(x, 1); }
     public void ex(Throwable t) { h.ex(t); }
@@ -115,6 +125,13 @@ public class Rt {
     long[] sink;
   }
 
+  /** Whether another thread gets the lock. */
+  public static int free(Object lock) {
+    Thread t = new Thread(() -> { synchronized (lock) { lock.notifyAll(); } }); t.setDaemon(true); t.start();
+    try { t.join(FREE); } catch (InterruptedException e) {}
+    return t.isAlive() ? 0 : 1;
+  }
+  static final int FREE = 20000;
   static int same(Object o) { return System.identityHashCode(o) == System.identityHashCode(o) ? 1 : 0; }
   static String cut(String s) { return s.length() > 40 ? s.substring(s.length() - 20) : s; }
   static int ap(IntUnaryOperator f, int x) { return f.applyAsInt(x); }
@@ -191,12 +208,16 @@ public class Rt {
       int n = p.cases().length;
       if ((p.getClass().getName() + ".thread" + k).equals(VERBOSE)) h.text = new StringBuilder();
       String only = ONLY == null ? null : ONLY.substring(ONLY.indexOf('.') + 1);
+      // Three times of four a thread of a snapshot stops where it holds locks, in a case of its own, which it runs first.
+      List<Integer> leaves = new ArrayList<>(); for (int m = 0; m < n; m++) if (p.cases()[m].startsWith("l")) leaves.add(m);
+      int stops = parking == null ? -1 : leaves.isEmpty() || parking.at % 4 == 0 ? ((parking.at - k) % n + n) % n : leaves.get((parking.at + k) % leaves.size());
+      int from = leaves.contains(stops) ? stops : k;
       for (int j = 0; j < n; j++) {
-        int m = (j + k) % n;  // in a different order each: they meet compiled and interpreted code
+        int m = (j + from) % n;  // in a different order each: they meet compiled and interpreted code
         if (only != null && !only.startsWith("thread") && !only.equals("shared") && !only.equals(p.cases()[m])) continue;
         int rounds = p.rounds(m) > 0 ? 1 : ROUNDS / 2;
-        boolean parks = parking != null && (m + k) % n == parking.at % n;
-  SB s = null;
+        boolean parks = m == stops;
+        SB s = null;
         for (int i = 0; i < rounds; i++) {
           if (i % 6 == 0) { s = p.fresh(i); s.h = h; }
           if (parks && i == Math.max(0, rounds - 6)) {  // compiled by now: this round stops somewhere in it
@@ -264,7 +285,10 @@ public class Rt {
     Thread.sleep(50); Runner.stop = true;
     for (Runner r : run) { r.join(); line(ps[0].getClass().getName() + ".runner" + r.k + " " + r.first + " " + r.bad); }
     for (Parking k : ks) synchronized (k) { k.open = true; k.notifyAll(); }
-    for (Worker w : all) while (w.isAlive()) { LockSupport.unpark(w); w.join(5); }
+    // A thread that a lock never let go of keeps: said, and the others' answers too.
+    long end = System.currentTimeMillis() + 60000;
+    for (Worker w : all) while (w.isAlive() && System.currentTimeMillis() < end) { for (Worker x : all) LockSupport.unpark(x); w.join(5); }  // all: one may hold what the first needs
+    for (Worker w : all) if (w.isAlive()) w.h.v("stuck");
     for (int i = 0; i < all.length; i++) {
       String c = all[i].p.getClass().getName();
       line(c + ".thread" + all[i].k + " " + Long.toHexString(all[i].h.h));
