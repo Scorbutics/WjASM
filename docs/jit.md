@@ -381,4 +381,5 @@ of what is called through it; modules merged into a group share them.
 
 Tried and dropped: callees with exception handlers in their caller's code (no program gained, xml-dom took 10% less
 without); a faster way to the natives that are left (javac makes 91 thousand such calls where it made 1.76 million,
-serialization 41 thousand, collections and threads none); C2's stubs for digests and BigInteger.
+serialization 41 thousand, collections and threads none). C2's stubs for digests and BigInteger were written in C and
+left out before any timing in the engine: C1 has none.
