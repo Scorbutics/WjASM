@@ -142,6 +142,26 @@ public class JitProbeOsr {
     synchronized (L) { for (int i = 0; i < N; i++) { synchronized (M) { s += i; } if (i % 5_000 == 0) synchronized (L) { s ^= i; } } }
     return s;
   }
+  // Deeper than ever before the switch: the frame, the interpreter's, has no slot for these locks yet. Nested, the
+  // same one again, and thrown out of; then left by an exception with all of them held.
+  static int deeper(int throwAt) {
+    int s = 0; int[] a = {0};
+    synchronized (L) {
+      for (int i = 0; i < N; i++) {
+        s += i ^ s;
+        if (i < N / 2) continue;
+        try {
+          synchronized (M) { synchronized (L) { synchronized (a) { synchronized (M) {
+            s ^= i;
+            if (i == throwAt) a[1] = i;
+            if (i % 100 == 7) s += bad(i / 100 * 1000 + 999);
+          } } } }
+        } catch (IllegalStateException e) { s += e.getMessage().length(); }
+        s += Thread.holdsLock(M) || Thread.holdsLock(a) ? 1_000_000 : 1;
+      }
+    }
+    return s;
+  }
   static synchronized int method() { int s = 0; for (int i = 0; i < N; i++) s += i ^ s; return s; }
   synchronized int instance() { int s = 0; for (int i = 0; i < N; i++) { s += i ^ s; if (s == 77) return 1; } return s; }
   static int leaves() { synchronized (L) { int s = 0; for (int i = 0; ; i++) synchronized (M) { s += bad(i / 20) ; } } }
@@ -186,14 +206,18 @@ public class JitProbeOsr {
   static final Object GATE = new Object();
   static boolean open;
   static String waits() throws InterruptedException {  // parks in Object.wait, in a loop it entered long before
-    long sum = 0; double part = 0.5; Object mine = new String("mine"); String log = "";
+    long sum = 0; double part = 0.5; Object mine = new String("mine"); String log = ""; long[] sums = {0};
     synchronized (GATE) {
       for (int i = 0; i < 3 * N; i++) {
         sum += i; part += i / 7.0;
-        if (i == 2 * N) { at++; while (!open) GATE.wait(); log += i; }
+        // Its locks: held when the snapshot is taken, and more of them than the frame had room for at the switch.
+        if (i == N) synchronized (mine) { synchronized (GATE) { synchronized (sums) { sums[0] = sum; } } }
+        if (i == 2 * N) synchronized (mine) { synchronized (GATE) { synchronized (sums) {
+          at++; while (!open) GATE.wait(); log += i + (Thread.holdsLock(mine) && Thread.holdsLock(sums) ? " held " : " lost ") + sums[0];
+        } } }
       }
     }
-    return sum + " " + part + " " + mine + " " + log;
+    return sum + " " + part + " " + mine + " " + log + " " + Thread.holdsLock(mine) + Thread.holdsLock(sums) + Thread.holdsLock(GATE);
   }
   static String spins() {  // is stopped wherever it is
     long n = 0, odd = 0; int[] a = {1, 2, 3}; float f = 2;
@@ -234,6 +258,7 @@ public class JitProbeOsr {
     run("cast", () -> cast(5)); run("overflow", () -> overflow());
     run("nest", () -> nest()); run("dispatch", () -> dispatch()); run("again", () -> again(0));
     run("held", () -> held() + " " + free(L)); run("taken", () -> taken() + " " + free(L, M)); run("both", () -> both() + " " + free(L, M));
+    run("deeper", () -> deeper(-1) + " " + free(L, M)); run("deeper leaves", () -> deeper(N - 5)); run("deeper freed", () -> free(L, M));
     run("method", () -> method() + " " + free(JitProbeOsr.class));
     JitProbeOsr o = new JitProbeOsr();
     run("instance", () -> o.instance() + " " + free(o));
