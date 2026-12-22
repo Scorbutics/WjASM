@@ -6,8 +6,13 @@ set -euo pipefail
 S="$(cd "$(dirname "$0")/../.." && pwd)"
 B="$S/build/jit-check"
 mkdir -p "$B"
-clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -o "$B/translate_all" \
-  "$S/jit/test/translate_all.cpp" "$S/jit/bytecode_jit.cpp" "$S/jit/jit_module.cpp"
+rm -f "$B"/list.* "$B"/modules.* "$B"/check.*
+pids=()
+for f in jit/test/translate_all jit/bytecode_jit jit/jit_module; do
+  clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -c -o "$B/${f##*/}.o" "$S/$f.cpp" & pids+=($!)
+done
+for p in "${pids[@]}"; do wait "$p"; done
+clang++ -fsanitize=address,undefined -o "$B/translate_all" "$B"/translate_all.o "$B"/bytecode_jit.o "$B"/jit_module.o
 rm -rf "$B/classes" && mkdir -p "$B/classes"
 n=0
 for a in "$@"; do
@@ -16,5 +21,18 @@ for a in "$@"; do
   fi
 done > "$B/list.txt"
 echo "$(wc -l < "$B/list.txt") classes"
-"$B/translate_all" "$B/modules.bin" < "$B/list.txt"
-node "$S/jit/test/validate.mjs" "$B/modules.bin"
+# Shared out between JOBS processes, each with its own callees to put in place: so the bytes of wasm depend a
+# little on JOBS. Always 4 unless told, to be compared (111,752,313 for java.base; 112,465,292 with 1).
+JOBS="${JOBS:-4}"
+awk -v n="$JOBS" -v b="$B/list." '{ print > (b (NR - 1) % n) }' "$B/list.txt"
+pids=()
+for ((k = 0; k < JOBS; k++)); do
+  [ -s "$B/list.$k" ] || continue
+  { "$B/translate_all" "$B/modules.$k.bin" < "$B/list.$k" && node "$S/jit/test/validate.mjs" "$B/modules.$k.bin"; } > "$B/check.$k.txt" 2>&1 &
+  pids+=($!)
+done
+fail=0
+for p in "${pids[@]}"; do wait "$p" || fail=1; done
+awk '/methods translated/ { ok += $1; all += $3; bytes += $6; next } /modules compiled/ { v += $1; bad += $4; next } { print }
+  END { printf "%d of %d methods translated, %d bytes of wasm\n%d modules compiled, %d rejected\n", ok, all, bytes, v, bad }' "$B"/check.[0-9]*.txt
+exit $fail
