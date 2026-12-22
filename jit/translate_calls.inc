@@ -31,13 +31,21 @@
     const WjitCalls& c = m_.calls;
     zero_ = new_local(I32); sp_ = new_local(I32);
     thr_ = new_local(I32); ist_ = new_local(I32); fn_ = new_local(I32); r64_ = new_local(I64); args_at_ = new_local(I32); spill_id_ = new_local(I32);
+    slots_ = c.is_sync;
+    for (const Insn& i : insns_) slots_ += i.op == MONITORENTER;
+    one_base_ = (c.compact & WJIT_ONE_BASE) != 0;
+    sb_at_ = 4 * c.stack_words; ist_at_ = sb_at_ + slots_ * c.monitor_size; frame_at_ = ist_at_ + c.frame_at;
+    zero_at_ = ist_at_ + 4 + c.istate_size; locals_at_ = zero_at_ + 4 * (m_.max_locals - 1) + c.extra_size + 4;
     get(P_FRAME); set(thr_);
+    if (one_base_) {
+      get(P_LOCALS); i32c(locals_at_); u8(op::i32_sub); u8(op::local_tee); body_.u32(sp_);
+      i32c(frame_at_); u8(op::i32_add); set(P_FRAME);
+      return;
+    }
     get(P_LOCALS); i32c(4 * (m_.max_locals - 1) + c.extra_size + 4); u8(op::i32_sub); set(zero_);
     get(zero_); i32c(4 + c.istate_size); u8(op::i32_sub); set(ist_);
     get(ist_); i32c(c.frame_at); u8(op::i32_add); set(P_FRAME);
     get(ist_);
-    slots_ = c.is_sync;
-    for (const Insn& i : insns_) slots_ += i.op == MONITORENTER;
     if (slots_) { i32c(slots_ * c.monitor_size); u8(op::i32_sub); }
     u8(op::local_tee); body_.u32(P_SB); i32c(4 * c.stack_words); u8(op::i32_sub); set(sp_);
   }
@@ -50,35 +58,47 @@
       open_if(); i64c(0); u8(op::return_); close();
       return;
     }
-    if (!m_.is_static) { get(P_LOCALS); load(0); u8(op::i32_eqz); open_if(); set_how(WJIT_NULL); i64c(0); u8(op::return_); close(); }
-    get(sp_); get(P_ASYNC); load((uint32_t) c.a_limit); u8(op::i32_lt_u);
-    open_if(); set_how(WJIT_FULL); i64c(0); u8(op::return_); close();
-    auto put = [&](uint32_t base, int offset, auto value) { get(base); value(); store((uint32_t) offset); };
-    auto constant = [&](uint32_t v) { return [this, v] { i32c((int32_t) v); }; };
-    auto local = [&](uint32_t l) { return [this, l] { get(l); }; };
-    for (int n = c.param_words; n < m_.max_locals; n++) {
-      if (n + 1 < m_.max_locals) { addr_local(n, 'J'); i64c(0); mem(op::i64_store, 2, 0); n++; }
-      else { addr_local(n, 'A'); i32c(0); store(0); }
+    auto full = [&] { get(sp_); get(P_ASYNC); load((uint32_t) c.a_limit); u8(op::i32_lt_u); };
+    auto null = [&] { get(P_LOCALS); load(0); u8(op::i32_eqz); };
+    if (one_base_ && !m_.is_static) {
+      full(); null(); u8(op::i32_or);
+      open_if(); get(P_ASYNC); i32c(WJIT_NULL); i32c(WJIT_FULL); null(); u8(op::select); store((uint32_t) c.a_how); i64c(0); u8(op::return_); close();
+    } else {
+      if (!m_.is_static) { null(); open_if(); set_how(WJIT_NULL); i64c(0); u8(op::return_); close(); }
+      full(); open_if(); set_how(WJIT_FULL); i64c(0); u8(op::return_); close();
     }
-    put(P_FRAME, 0, local(thr_));  // the istate's thread
-    put(P_FRAME, c.f_stack, [&] { get(thr_); i32c(c.t_stack); u8(op::i32_add); });
-    put(P_FRAME, c.f_max_locals, constant((uint32_t) m_.max_locals));
+    auto put = [&](uint32_t base, int at, int offset, auto value) {
+      if (one_base_) { get(sp_); offset += at; } else get(base);
+      value(); store((uint32_t) offset);
+    };
+    auto frame = [&](int offset, auto value) { put(P_FRAME, frame_at_, offset, value); };
+    auto istate = [&](int offset, auto value) { put(ist_, ist_at_, offset, value); };
+    auto constant = [&](uint32_t v) { return [this, v] { i32c((int32_t) v); }; };
+    auto address = [&](uint32_t base, int at, int off) { return [this, base, at, off] { below(base, at, off); }; };
+    for (int n = c.param_words; n < m_.max_locals; n++) {
+      if (n + 1 < m_.max_locals) { uint32_t a = at_local(n, 'J'); i64c(0); mem(op::i64_store, 2, a); n++; }
+      else { uint32_t a = at_local(n, 'A'); i32c(0); store(a); }
+    }
+    frame(0, [&] { get(thr_); });  // the istate's thread
+    frame(c.f_stack, [&] { get(thr_); i32c(c.t_stack); u8(op::i32_add); });
+    frame(c.f_max_locals, constant((uint32_t) m_.max_locals));
     int zf = c.istate_size + 4;  // the ZeroFrame: its type below its link
-    put(ist_, zf, [&] { get(thr_); load((uint32_t) c.t_top_frame); });
-    put(ist_, zf - 4, constant(2));
-    put(ist_, c.i_locals, local(P_LOCALS));
-    put(ist_, c.i_method, constant(c.method));
-    put(ist_, c.i_mirror, [&] { oop_at(c.mirror); });
-    put(ist_, c.i_self, local(ist_));
-    put(ist_, c.i_bcp, constant(c.code));
-    put(ist_, c.i_constants, constant(c.cache));
-    put(ist_, c.i_oop_temp, constant(0));
-    put(ist_, c.i_monitor_base, local(ist_));
-    put(ist_, c.i_stack_base, local(P_SB));
-    put(ist_, c.i_stack, [&] { get(P_SB); i32c(4); u8(op::i32_sub); });
-    put(ist_, c.i_stack_limit, [&] { get(sp_); i32c(4); u8(op::i32_sub); });
-    for (int n = 0; n < slots_; n++) put(P_SB, n * c.monitor_size + c.o_obj, constant(0));
-    if (c.is_sync) put(P_SB, (slots_ - 1) * c.monitor_size + c.o_obj, [&] { if (m_.is_static) oop_at(c.mirror); else { get(P_LOCALS); load(0); } });
+    istate(zf, [&] { get(thr_); load((uint32_t) c.t_top_frame); });
+    istate(zf - 4, constant(2));
+    istate(c.i_locals, [&] { get(P_LOCALS); });
+    istate(c.i_method, constant(c.method));
+    istate(c.i_mirror, [&] { oop_at(c.mirror); });
+    istate(c.i_self, address(ist_, ist_at_, 0));
+    // One base: no bcp and no stack yet. Each call here and each helper sets them, before anything looks at the frame.
+    if (!one_base_) istate(c.i_bcp, constant(c.code));
+    istate(c.i_constants, constant(c.cache));
+    istate(c.i_oop_temp, constant(0));
+    istate(c.i_monitor_base, address(ist_, ist_at_, 0));
+    istate(c.i_stack_base, address(P_SB, sb_at_, 0));
+    if (!one_base_) istate(c.i_stack, address(P_SB, sb_at_, 4));
+    istate(c.i_stack_limit, [&] { get(sp_); i32c(4); u8(op::i32_sub); });
+    for (int n = 0; n < slots_; n++) put(P_SB, sb_at_, n * c.monitor_size + c.o_obj, constant(0));
+    if (c.is_sync) put(P_SB, sb_at_, (slots_ - 1) * c.monitor_size + c.o_obj, [&] { if (m_.is_static) oop_at(c.mirror); else { get(P_LOCALS); load(0); } });
     top_frame();
   }
   // A synchronized method's lock, once its frame is there. It parks or throws as if before the first bytecode, where
@@ -95,7 +115,7 @@
   bool locks() const { return m_.calls.on && slots_ > 0; }
   void if_locked() {
     if (m_.calls.is_sync) { i32c(1); open_if(); return; }
-    for (int n = 0; n < slots_; n++) { get(P_SB); load((uint32_t) (n * m_.calls.monitor_size + m_.calls.o_obj)); if (n) u8(op::i32_or); }
+    for (int n = 0; n < slots_; n++) { uint32_t a = at_below(P_SB, sb_at_, 0); load(a + (uint32_t) (n * m_.calls.monitor_size + m_.calls.o_obj)); if (n) u8(op::i32_or); }
     open_if();
   }
   // Let go before a return: the result stays on the stack s, for a thread that parks there.
@@ -109,7 +129,7 @@
   // This frame is the thread's top one: on entry, and after a call.
   void top_frame() {
     const WjitCalls& c = m_.calls;
-    get(thr_); get(zero_); store((uint32_t) c.t_top_frame);
+    get(thr_); below(zero_, zero_at_, 0); store((uint32_t) c.t_top_frame);
     get(thr_); get(sp_); store((uint32_t) c.t_sp);
   }
   // An int result as the interpreter returns a narrower one.
@@ -161,12 +181,12 @@
     size_t base = pre.stack.size() - i.pops.size();
     spill(pre.stack, base);
     int first = 4 * (words(pre.stack, base) + 1);  // the first argument, the callee's local 0, is there below P_SB
-    auto locals = [&] { get(P_SB); i32c(first); u8(op::i32_sub); };
-    get(ist_); i32c((int32_t) c.code + i.bci); store((uint32_t) c.i_bcp);
-    if (r.kind == WJIT_ADAPTER && r.c != 0) { St s = pre; s.stack.push_back('A'); addr_stack(s.stack, (int) s.stack.size() - 1); oop_at(r.c); load(r.b); store(0); }
-    get(ist_);
-    if (r.kind == WJIT_ADAPTER && r.c != 0) { get(P_SB); i32c(4 * (words(pre.stack, pre.stack.size()) + 2)); u8(op::i32_sub); } else tos(pre.stack);
-    store((uint32_t) c.i_stack);
+    auto locals = [&] { below(P_SB, sb_at_, first); };
+    { uint32_t a = at_below(ist_, ist_at_, 0); i32c((int32_t) c.code + i.bci); store(a + (uint32_t) c.i_bcp); }
+    if (r.kind == WJIT_ADAPTER && r.c != 0) { St s = pre; s.stack.push_back('A'); uint32_t a = at_stack(s.stack, (int) s.stack.size() - 1); oop_at(r.c); load(r.b); store(a); }
+    { uint32_t a = at_below(ist_, ist_at_, 0);
+      below(P_SB, sb_at_, 4 * (words(pre.stack, pre.stack.size()) + (r.kind == WJIT_ADAPTER && r.c != 0 ? 2 : 1)));
+      store(a + (uint32_t) c.i_stack); }
     bool known = r.kind != WJIT_INTERFACE && r.kind != WJIT_LINK && (r.a & 1) == 0;
     if (known) {
       i32c((int32_t) r.a); set(ti_);

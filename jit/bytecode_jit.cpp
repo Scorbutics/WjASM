@@ -417,29 +417,38 @@ class Translator {
   static uint8_t store_op(char k) { return k == 'J' ? op::i64_store : k == 'F' ? op::f32_store : k == 'D' ? op::f64_store : op::i32_store; }
 
   static int words(const std::vector<char>& s, size_t n) { int w = 0; for (size_t x = 0; x < n; x++) w += size_of(s[x]); return w; }
-  // Frame addresses: a stack entry, the next free stack word (tos), a local.
-  void addr_stack(const std::vector<char>& s, int idx) { get(P_SB); i32c(4 * (words(s, idx) + size_of(s[idx]))); u8(op::i32_sub); }
-  void tos(const std::vector<char>& s) { get(P_SB); i32c(4 * (words(s, s.size()) + 1)); u8(op::i32_sub); }
-  void addr_local(int n, char k) {
-    get(P_LOCALS);
-    int off = 4 * (n + size_of(k) - 1);
+  // Frame addresses: a stack entry, the next free stack word (tos), a local. The frame is of one piece, so with one_base_
+  // all are the lowest address, sp_, and a constant. at_*: the address but for the offset returned, for a load or a store.
+  bool one_base_ = false;
+  int sb_at_ = 0, ist_at_ = 0, frame_at_ = 0, zero_at_ = 0, locals_at_ = 0;
+  void below(uint32_t base, int at, int off) {  // the address off bytes below base, which is `at` above sp_
+    if (one_base_) { get(sp_); i32c(at - off); u8(op::i32_add); return; }
+    get(base);
     if (off) { i32c(off); u8(op::i32_sub); }
   }
+  uint32_t at_below(uint32_t base, int at, int off) {
+    if (one_base_) { get(sp_); return (uint32_t) (at - off); }
+    below(base, at, off);
+    return 0;
+  }
+  uint32_t at_stack(const std::vector<char>& s, int idx) { return at_below(P_SB, sb_at_, 4 * (words(s, idx) + size_of(s[idx]))); }
+  void tos(const std::vector<char>& s) { below(P_SB, sb_at_, 4 * (words(s, s.size()) + 1)); }
+  uint32_t at_local(int n, char k) { return at_below(P_LOCALS, locals_at_, 4 * (n + size_of(k) - 1)); }
 
   // Stack entry idx of state s onto the wasm stack; and the wasm stack's top into entry idx.
   void read(const std::vector<char>& s, int idx) {
-    if (s[idx] == 'A' && !pure_) { addr_stack(s, idx); mem(op::i32_load, 2, 0); }
+    if (s[idx] == 'A' && !pure_) { uint32_t a = at_stack(s, idx); mem(op::i32_load, 2, a); }
     else get(slot(idx, s[idx]));
   }
   void write(const std::vector<char>& s, int idx) {
-    if (s[idx] == 'A' && !pure_) { set(tw_); addr_stack(s, idx); get(tw_); mem(op::i32_store, 2, 0); }
+    if (s[idx] == 'A' && !pure_) { set(tw_); uint32_t a = at_stack(s, idx); get(tw_); mem(op::i32_store, 2, a); }
     else set(slot(idx, s[idx]));
   }
   void spill(const std::vector<char>& s, size_t from) {
-    for (size_t x = from; x < s.size(); x++) if (s[x] != 'A') { addr_stack(s, (int) x); get(slot((int) x, s[x])); mem(store_op(s[x]), 2, 0); }
+    for (size_t x = from; x < s.size(); x++) if (s[x] != 'A') { uint32_t a = at_stack(s, (int) x); get(slot((int) x, s[x])); mem(store_op(s[x]), 2, a); }
   }
   void reload(const std::vector<char>& s, size_t from) {
-    for (size_t x = from; x < s.size(); x++) if (s[x] != 'A') { addr_stack(s, (int) x); mem(load_op(s[x]), 2, 0); set(slot((int) x, s[x])); }
+    for (size_t x = from; x < s.size(); x++) if (s[x] != 'A') { uint32_t a = at_stack(s, (int) x); mem(load_op(s[x]), 2, a); set(slot((int) x, s[x])); }
   }
 
   // Control: the dispatch loop holds one block per leader and the exception block; code nests ifs.
@@ -526,7 +535,7 @@ class Translator {
     for (size_t n = 0; n < locals.size(); n++) {
       char k = locals[n];
       if (k == 'A' || k == 'T') continue;
-      addr_local((int) n, k); get(local((int) n, k)); mem(store_op(k), 2, 0);
+      uint32_t a = at_local((int) n, k); get(local((int) n, k)); mem(store_op(k), 2, a);
     }
   }
   // Called again while rewinding: the helper it was in (Asyncify restores it, arguments included), then
@@ -740,7 +749,7 @@ class Translator {
     // The primitive arguments into wasm locals; references stay in the frame.
     int n = 0;
     for (char k : args_) {
-      if (k != 'A') { addr_local(n, k); mem(load_op(k), 2, 0); set(local(n, k)); }
+      if (k != 'A') { uint32_t a = at_local(n, k); mem(load_op(k), 2, a); set(local(n, k)); }
       n += size_of(k);
     }
     // block $spill { loop { block_{n-1} { ... block_0 { br_table pc } code_0 } ... code_{n-1} } } spills
@@ -787,7 +796,7 @@ class Translator {
       u8(op::end);
       spill_locals(spills_[k].first);
       const std::vector<char>& st = spills_[k].second;
-      for (size_t x = 0; x < st.size(); x++) if (st[x] != 'A') { addr_stack(st, (int) x); get(slot((int) x, st[x])); mem(store_op(st[x]), 2, 0); }
+      for (size_t x = 0; x < st.size(); x++) if (st[x] != 'A') { uint32_t a = at_stack(st, (int) x); get(slot((int) x, st[x])); mem(store_op(st[x]), 2, a); }
       i64c(0); u8(op::return_);
     }
     u8(op::unreachable);
@@ -847,9 +856,9 @@ class Translator {
         return true;
       }
       case ILOAD: case LLOAD: case FLOAD: case DLOAD: get(local(i.a, p[d])); write(p, d); return true;
-      case ALOAD: if (pure_) { get(local(i.a, 'A')); write(p, d); return true; } addr_local(i.a, 'A'); mem(op::i32_load, 2, 0); write(p, d); return true;
+      case ALOAD: if (pure_) { get(local(i.a, 'A')); write(p, d); return true; } mem(op::i32_load, 2, at_local(i.a, 'A')); write(p, d); return true;
       case ISTORE: case LSTORE: case FSTORE: case DSTORE: read(s, d - 1); set(local(i.a, s[d - 1])); return true;
-      case ASTORE: if (pure_) { read(s, d - 1); set(local(i.a, 'A')); return true; } read(s, d - 1); set(tw_); addr_local(i.a, 'A'); get(tw_); mem(op::i32_store, 2, 0); return true;
+      case ASTORE: if (pure_) { read(s, d - 1); set(local(i.a, 'A')); return true; } read(s, d - 1); { set(tw_); uint32_t a = at_local(i.a, 'A'); get(tw_); mem(op::i32_store, 2, a); } return true;
       case IINC: get(local(i.a, 'I')); i32c(i.b); u8(op::i32_add); set(local(i.a, 'I')); return true;
       case POP: case POP2: case DUP: case DUP_X1: case DUP_X2: case DUP2: case DUP2_X1: case DUP2_X2: case SWAP: {
         Shuffle sh;

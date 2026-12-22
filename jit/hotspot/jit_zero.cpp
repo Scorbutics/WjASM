@@ -419,7 +419,7 @@ static int jit_entry(Method* m, intptr_t base, JavaThread* thread) { return jit_
 
 static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
-static int jit_compact = WJIT_COMPACT_FRAME | WJIT_COMPACT_VIRTUAL | WJIT_COMPACT_INTERFACE;  // -Djit.compact=<bits>: what is out of line (jit_module.h)
+static int jit_compact = WJIT_ONE_BASE | WJIT_COMPACT_FRAME;  // -Djit.compact=<bits>: what is out of line (jit_module.h)
 static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_interfaces_in = true, jit_handles_in = true, jit_sync = true, jit_names = false;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
 static volatile int jit_compiled = 0;
