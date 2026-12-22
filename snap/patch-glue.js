@@ -20,7 +20,9 @@ const patches = [
   {
     // A side module already compiled (sharedModules), loaded asynchronously, was instantiated SYNCHRONOUSLY,
     // which a page's main thread may not do over 8 MB: the main thread had to compile it again from its bytes
-    // instead (snap.js, snapDlsyncAsync; ~0.5 s of a restore). Asynchronously, as asked.
+    // instead (snap.js, snapDlsyncAsync; ~0.5 s of a restore). Asynchronously, as asked. Only a link with
+    // MAIN_MODULE has the loader: a plain one has nothing to fix.
+    when: /\bloadWebAssemblyModule\b/,
     name: "a compiled side module instantiated asynchronously",
     from: "if(binary instanceof WebAssembly.Module){var instance=new WebAssembly.Instance(binary,info);return Promise.resolve(postInstantiation(binary,instance))}",
     to: "if(binary instanceof WebAssembly.Module){return WebAssembly.instantiate(binary,info).then(instance=>postInstantiation(binary,instance))}",
@@ -67,6 +69,7 @@ if (!file) { console.error("usage: node snap/patch-glue.js <java.js>"); process.
 let text = fs.readFileSync(file, "utf8");
 const count = (re) => (text.match(new RegExp(re.source ?? re.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) || []).length;
 for (const p of patches) {
+  if (p.when && !p.when.test(text)) continue;
   const n = count(p.from);
   if (n === 1) {
     text = typeof p.from === "string" ? text.replace(p.from, () => p.to) : text.replace(p.from, (...m) => p.to(m));
