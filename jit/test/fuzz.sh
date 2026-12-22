@@ -9,7 +9,7 @@
 #                                 lambda handle alloc control copy except lock (other programs than without it)
 #   FUZZ_REDUCE=300               make each failing program small, for at most so many seconds each
 #   FUZZ_SHOW=4                   how many failing programs to look into
-#   FUZZ_SELFTEST=1               give the site programs with one node replaced: they must be reported
+#   FUZZ_SELFTEST=1               give the site programs with one node replaced: most must be reported (host: by HotSpot alone)
 #   FUZZ_STRICT=1                 also report what is known to differ (Rt.H.known, F0.CASES)
 #   FUZZ_JOBS=3 FUZZ_BATCH=12 FUZZ_TIMEOUT=240 (seconds a process) FUZZ_BUILD=build/jit-fuzz
 set -uo pipefail

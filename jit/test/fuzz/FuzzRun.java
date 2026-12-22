@@ -172,7 +172,8 @@ public class FuzzRun {
       for (var e : bad.entrySet()) { say("not a Java program (the generator's fault, left out): " + e.getKey() + " " + e.getValue()); sources.remove(e.getKey()); gens.remove(e.getKey()); }
       if (sources.isEmpty()) return 2;
     }
-    // FUZZ_SELFTEST=1: the site gets each program with one node replaced; that must be reported.
+    // FUZZ_SELFTEST=1: the site gets each program with one node replaced; that must be reported. host: HotSpot
+    // stands for the site, which tells quickly how much of what programs compute is seen.
     boolean self = !env("FUZZ_SELFTEST", "").isEmpty(); Path theirs = classes;
     if (self) {
       theirs = B.resolve("mutants"); delete(theirs); support(theirs); Map<String, String> m = new LinkedHashMap<>();
@@ -197,7 +198,7 @@ public class FuzzRun {
       boolean s = c.startsWith("snap"); List<String> progs = s ? snapProgs.get(i) : batches.get(i); if (progs.isEmpty()) continue;
       Future<Map<String, String>> want = (s ? snap : run).get(i);
       tests.add(pool.submit(() -> {
-        Map<String, String> w = want.get(); Result r = wasm(wasmClasses, c, new String[0], progs);
+        Map<String, String> w = want.get(); Result r = env("FUZZ_SELFTEST", "").equals("host") ? host(wasmClasses, "-XX:TieredStopAtLevel=1", new String[0], s ? "nosnap" : "run", progs) : wasm(wasmClasses, c, new String[0], progs);
         List<Failure> l = compare(w, c, progs, r);
         int same = 0; Map<String, String> got = r.lines(); for (var e : w.entrySet()) if (e.getValue().equals(got.get(e.getKey()))) same++;
         count.merge(c, same, Integer::sum);
@@ -219,7 +220,7 @@ public class FuzzRun {
     if (count.values().stream().mapToInt(x -> x).sum() == 0 && !self) { say("nothing ran on " + site + ":"); if (!all.isEmpty()) say(tail(all.get(0).result.err)); pool.shutdownNow(); return 2; }
     if (self) {
       Set<String> seen = all.stream().map(f -> f.prog).collect(Collectors.toSet());
-      say("self test: " + seen.size() + " of " + sources.size() + " programs with a replaced node reported"); pool.shutdownNow(); return seen.isEmpty() ? 1 : 0;
+      say("self test: " + seen.size() + " of " + sources.size() + " programs with a replaced node reported; not: " + sources.keySet().stream().filter(x -> !seen.contains(x)).toList()); pool.shutdownNow(); return seen.isEmpty() ? 1 : 0;
     }
     if (all.isEmpty()) { say("all HotSpot's"); pool.shutdownNow(); return 0; }
 
