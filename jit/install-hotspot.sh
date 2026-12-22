@@ -8,7 +8,7 @@ S="$(cd "$(dirname "$0")/.." && pwd)"
 Z="$S/deps/jdksrc/src/hotspot/cpu/zero"
 # In HotSpot: the tier (no C++ library: HotSpot's objects may not use the global operator new) and the
 # translator's C interface.
-cp "$S/jit/hotspot/jit_zero.hpp" "$S/jit/hotspot/jit_zero.cpp" "$S/jit/jit_module.h" "$Z/"
+for f in "$S"/jit/hotspot/* "$S/jit/jit_module.h"; do cmp -s "$f" "$Z/${f##*/}" || cp "$f" "$Z/"; done  # what did not change is not rebuilt
 # The translator itself (it uses the C++ library): objects of their own, handed to the final link.
 source "$HOME/emsdk/emsdk_env.sh" > /dev/null 2>&1
 mkdir -p "$S/build/jit"

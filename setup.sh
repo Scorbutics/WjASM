@@ -12,7 +12,7 @@ WHAT="${1:-build}"
 EMSDK="$HOME/emsdk" EMSDK_VERSION=7.0.1
 BROWSER_JVM=f04b2d4380f0c2717126c6e5dfabe7b03d3b9aa5
 RELEASE="${RELEASE:-v0.1.0}"
-PACKAGES="clang autoconf m4 make zip unzip file python3 patch curl git xz-utils libasound2-dev libcups2-dev
+PACKAGES="clang libclang-rt-dev autoconf m4 make zip unzip file python3 patch curl git xz-utils libasound2-dev libcups2-dev
   libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libxi-dev"
 D="$S/deps"; mkdir -p "$D"
 say() { echo "setup: $*"; }
