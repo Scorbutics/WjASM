@@ -234,7 +234,7 @@ public class FuzzRun {
     List<Failure> all = new ArrayList<>();
     try { for (var f : tests) all.addAll(f.get()); } catch (ExecutionException e) { say("could not run: " + e.getCause()); pool.shutdownNow(); return 2; }
     if (!flaky.isEmpty()) say("left out, HotSpot does not answer the same twice: " + flaky);
-    say((sources.size() + (fixed ? 1 : 0)) + " programs, " + gens.values().stream().mapToInt(g -> g.methods.size()).sum() + " methods, " + count.values().stream().mapToInt(x -> x).sum() + " answers the same: " + new TreeMap<>(count));
+    say((sources.size() + (fixed ? 1 : 0)) + " programs, " + gens.values().stream().mapToInt(g -> g.methods.size() + g.cases.size()).sum() + " methods, " + count.values().stream().mapToInt(x -> x).sum() + " answers the same: " + new TreeMap<>(count));
     if (count.values().stream().mapToInt(x -> x).sum() == 0 && !self) { say("nothing ran on " + site + ":"); if (!all.isEmpty()) say(tail(all.get(0).result.err)); pool.shutdownNow(); return 2; }
     if (self) {
       Set<String> seen = all.stream().map(f -> f.prog).collect(Collectors.toSet());

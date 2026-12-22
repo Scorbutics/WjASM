@@ -351,7 +351,7 @@ public class FuzzGen {
   // ---- the program
 
   void program() {
-    int n = 13 + r.nextInt(5);
+    int n = !focus.isEmpty() && OWN.containsAll(focus) ? 4 : 13 + r.nextInt(5);
     for (int i = 0; i < n; i++) {
       M m = new M(); m.name = "m" + i; m.ret = "IIIIJJDZTAON".charAt(r.nextInt(12));
       m.params = new char[p(12) ? 5 + r.nextInt(5) : r.nextInt(4)];
@@ -370,6 +370,7 @@ public class FuzzGen {
     bodies("C"); out.add("  }\n  static final class D0 implements N0, Rt.Desc {\n    int x; long y;\n    D0(int x) { this.x = x; }\n    public int g0() { return x * 2; }\n    public void d(Rt.H h, int depth) { h.v(x); h.v(y); }\n");
     bodies("D0"); out.add("  }\n");
     for (int i = 0; i < n; i++) { M m = methods.get(i); if (m.kind == M.STATIC || m.kind == M.SMALL || m.kind == M.RECURSIVE || m.kind == M.LONG) method(m, i, (m.sync ? "static synchronized " : "static "), true, null); }
+    nulls(); leaves(); loops();
     state(); support(n);
     out.add("}\n");
     for (int i = 0; i < out.size(); i++) if (out.get(i) instanceof String s) out.set(i, fix(s)); else fix((Node) out.get(i));
@@ -387,6 +388,202 @@ public class FuzzGen {
         if (in.equals("N0")) { m.rounds = p(50); if (m.rounds) method(m, i, "default ", true, "N0"); else method(m, i, "", false, null); }
         else if (in.equals("A") || in.equals("B") && p(40) || in.equals("D0") && (!m.rounds || p(50))) method(m, i, "public " + (p(25) ? "synchronized " : ""), true, in);
       }
+    }
+  }
+
+  // ---- shapes of their own, from a stream of their own (the methods above stay a seed's when these change)
+
+  /** For FUZZ_ONLY: with nothing but these, a program is little else. */
+  static final Set<String> OWN = Set.of("null", "leave", "loop");
+  final List<String[]> cases = new ArrayList<>();  // name, call
+  SplittableRandom q;
+  int q(int n) { return q.nextInt(n); }
+  Node of(String alt, Object... parts) { Node n = node(alt); n.parts.addAll(Arrays.asList(parts)); return n; }
+
+  // Small methods (class Q), few enough bytecodes to be compiled in their caller, that read, write and call through what a
+  // field, an assignment, an array, an argument or another of them gave. A ring of four objects first; later with a null in it.
+  record U(String name, char ret, boolean stat, boolean face) {}
+  final List<U> small = new ArrayList<>(); int room; boolean making;
+
+  Object ref(int depth, boolean stat) {
+    String self = stat ? "p" : "this";
+    if (depth <= 0 || --room < 0) { String[] a = stat ? new String[]{"p", "p", "p.next"} : new String[]{"next", "next", "next", "this.next", "p", "p", "there", "this", "fin"}; return a[q(a.length)]; }
+    Object x = ref(depth - 1, stat);
+    switch (q(making ? 9 : 16)) {
+      case 0: case 1: return of(self, "", x, ".next");
+      case 2: return of(self, "", x, ".there");
+      case 3: return stat ? of(self, "(p = ", x, ")") : of(self, q(2) == 0 ? "(next = " : "(there = ", x, ")");
+      case 4: return of(self, "(", x, ".next = ", ref(depth - 1, stat), ")");
+      case 5: return of(self, "", x, ".all[k & 3]");
+      case 6: return of(self, "((Q) ", x, ".o)");
+      case 7: return of(self, "(k > 2 ? ", x, " : ", ref(depth - 1, stat), ")");
+      case 8: return of(self, "", x, ".fin");
+      case 9: case 10: return of(self, "", x, ".next()");
+      case 11: return of(self, "same(", x, ")");
+      case 12: if (!mt) return of(self, "(root = ", x, ")");
+      case 13: return of(self, "new Q", q(3) == 0 ? "2(" : "(", x, ", ", val(0, stat), ")");
+      default: Object c = small('Q', x, depth, stat); return c != null ? c : of(self, "", x, ".next()");
+    }
+  }
+  Object small(char ret, Object x, int depth, boolean stat) {
+    List<U> l = new ArrayList<>(); for (U u : small) if (u.ret == ret) l.add(u);
+    if (l.isEmpty() || making) return null;
+    U u = l.get(q(l.size())); Object p = ref(depth - 1, stat), v = val(depth - 1, stat); String alt = ret == 'Q' ? "p" : ret == 'V' ? "" : "k";
+    if (u.stat) return of(alt, "Q." + u.name + "(", x, ", ", v, ")");
+    return of(alt, u.face && q(2) == 0 ? "((QI) " : "(", x, ")." + u.name + "(", p, ", ", v, ")");
+  }
+  Object val(int depth, boolean stat) {
+    if (depth <= 0 || --room < 0) { String[] a = stat ? new String[]{"k", "3", "p.i"} : new String[]{"k", "k", "i", "this.i", "i++", "next.i", "7"}; return a[q(a.length)]; }
+    Object x = ref(depth, stat);
+    switch (q(making ? 17 : 25)) {
+      case 0: case 1: return of("k", "", x, ".i");
+      case 2: return of("k", "", x, ".a[k & 3]");
+      case 3: return of("k", "", x, ".a.length");
+      case 4: return of("k", "", x, ".all.length");
+      case 5: return of("k", "(int) ", x, ".j");
+      case 6: return of("k", "", x, ".i++");
+      case 7: return of("k", "(", x, ".i = ", val(depth - 1, stat), ")");
+      case 8: return of("k", "(", x, ".i += ", val(depth - 1, stat), ")");
+      case 9: return of("k", "(", val(depth - 1, stat), " + ", val(depth - 1, stat), ")");
+      case 10: return of("k", "(int) ", x, ".d");
+      case 11: return of("k", "", x, ".b");
+      case 12: return of("k", "", x, ".v");
+      case 13: return of("k", "(", x, " == ", ref(depth - 1, stat), " ? 1 : 2)");
+      case 14: return of("k", "(", x, " instanceof Q2 ? 1 : 2)");
+      case 15: return of("k", "", x, ".t.length()");
+      case 16: return of("k", "(", x, ".a[k & 3] += ", val(depth - 1, stat), ")");
+      case 17: case 18: return of("k", "", x, ".num()");
+      case 19: return of("k", "", x, ".far()");
+      default: Object c = small('I', x, depth, stat); return c != null ? c : of("k", "", x, ".num()");
+    }
+  }
+  Object does(int depth, boolean stat) {
+    Object x = ref(depth, stat);
+    switch (q(making ? 14 : 18)) {
+      case 0: case 1: return of("", x, ".i = ", val(1, stat), "; ");
+      case 2: return of("", x, ".j ", q(2) == 0 ? "= " : "+= ", val(1, stat), "; ");
+      case 3: return of("", x, ".d = ", val(1, stat), "; ");
+      case 4: return of("", x, ".b = (byte) ", val(1, stat), "; ");
+      case 5: return of("", x, ".next = ", ref(1, stat), "; ");
+      case 6: return of("", x, ".o = ", ref(1, stat), "; ");
+      case 7: return of("", x, ".all[k & 3] = ", ref(1, stat), "; ");
+      case 8: return of("", x, ".a[k & 3] = ", val(1, stat), "; ");
+      case 9: return of("", x, ".there = ", ref(1, stat), "; ");
+      case 10: return of("", x, ".v = ", val(1, stat), "; ");
+      case 11: case 12: return stat ? of("", "p.i = ", val(1, true), "; ") : of("", q(2) == 0 ? "i = " : "j = ", val(1, false), "; ");
+      case 13: return of("", x, ".t = null; ");
+      case 14: return of("", x, ".put(", val(1, stat), "); ");
+      case 15: return of("", "if (k > 2) ", x, ".i = ", val(1, stat), "; ");
+      default: Object c = small('V', x, depth, stat); return c != null ? of("", c, "; ") : of("", x, ".put(k); ");
+    }
+  }
+  void body(U u) {
+    room = 5 + q(4);
+    if (u.ret == 'V' || q(4) == 0) out.add(does(2, u.stat));
+    if (u.ret == 'V') { if (q(3) == 0) out.add(does(1, u.stat)); return; }
+    out.add("return "); out.add(u.ret == 'Q' ? ref(2, u.stat) : val(2, u.stat)); out.add("; ");
+  }
+
+  void nulls() {
+    q = new SplittableRandom(new Random(seed * 7000003L + 1).nextLong()); small.clear();
+    List<String> face = new ArrayList<>(); int n = 6 + q(4);
+    out.add("  static class Q implements QI {\n    final int id; final Q fin; int i; long j = 5; double d = .5; byte b; volatile int v; Object o; int[] a; Q next, all[]; volatile Q there; String t = \"t\"; static Q root;\n"
+      + "    Q(int id) { this.id = id; fin = this; i = id * 3; a = new int[]{id, 2, 3, 4}; all = new Q[4]; }\n    Q next() { return next; }\n    int num() { return i; }\n    int far() { return next.num(); }\n    static Q same(Q p) { return p; }\n    void put(int k) { i = k; }\n    Q(Q p, int k) { id = 100 + k; fin = p; ");
+    // Constructors: fields written, final ones too, then what may throw.
+    making = true; room = 6; out.add(does(1, false)); out.add(does(2, false)); out.add("}\n"); making = false;
+    int over = out.size();
+    for (int k = 0; k < n; k++) {
+      boolean stat = q(5) == 0; U u = new U("w" + k, k < 3 ? "QIV".charAt(k) : "QIIIVV".charAt(q(6)), stat, !stat && q(3) == 0); String kind = u.stat ? "static " : u.face ? "public " : q(5) == 0 ? "final " : q(12) == 0 ? "synchronized " : "";
+      String head = (u.ret == 'Q' ? "Q " : u.ret == 'I' ? "int " : "void ") + u.name + "(Q p, int k)";
+      out.add("    " + kind + head + " { "); body(u); out.add("}\n"); small.add(u);
+      if (u.face) face.add(head);
+    }
+    out.add("    static Q[] ring(int i, int k, boolean two) {\n      Q[] n = new Q[4]; for (int x = 0; x < 4; x++) n[x] = two && (x + i & 1) == 0 ? new Q2(x) : new Q(x);\n"
+      + "      for (int x = 0; x < 4; x++) { Q m = n[x]; m.next = n[x + 1 & 3]; m.there = n[x + 2 & 3]; m.o = n[x + 3 & 3]; for (int y = 0; y < 4; y++) m.all[y] = n[x + y & 3]; }\n"
+      + "      if (i >= 30 && k % 3 != 1) { Q m = n[i + k & 3]; switch ((i * 5 + k) % 9) { case 0: case 1: case 2: m.next = null; break; case 3: m.there = null; break; case 4: m.o = i % 2 == 0 ? null : \"no\"; break; case 5: m.all = null; break; case 6: m.a = null; break; case 7: m.all[k & 3] = null; break; default: for (Q z : n) z.next = null; } }\n"
+      + "      " + (mt ? "" : "root = n[3]; ") + "return n;\n    }\n    static int id(Object q) { return q == null ? -1 : q instanceof Q z ? z.id : -2; }\n"
+      + "    static void fold(S s, Q[] n) { for (Q m : n) { s.t(m.i * 31L + m.j); s.t(id(m.next) * 7 + id(m.there) * 77 + id(m.o) * 777 + m.b); s.t((long) (m.d * 4) + m.v); if (m.a != null) for (int x : m.a) s.t(x); if (m.all != null) for (Q x : m.all) s.t(id(x)); } " + (mt ? "" : "s.t(id(root)); ") + "}\n  }\n");
+    out.add("  static class Q2 extends Q {\n    Q2(int id) { super(id); }\n    Q next() { return there; }\n    int num() { return -i; }\n    Q2(Q p, int k) { super(p, k + 1); ");
+    making = true; room = 5; out.add(does(2, false)); out.add("}\n"); making = false;
+    List<U> all = new ArrayList<>(small); small.clear();
+    for (int k = 0; k < n; k++) {
+      U u = all.get(k); boolean fin = false; for (Object o : out.subList(over, out.size())) if (o instanceof String x && x.startsWith("    final ") && x.contains(" " + u.name + "(")) fin = true;
+      if (!u.stat && !fin && q(3) == 0) { out.add("    public " + (u.ret == 'Q' ? "Q " : u.ret == 'I' ? "int " : "void ") + u.name + "(Q p, int k) { "); body(u); out.add("}\n"); }
+      small.add(u);
+    }
+    out.add("  }\n  interface QI { "); for (String f : face) out.add(f + "; "); out.add("}\n");
+    int count = focus.contains("null") ? 6 : 2;
+    for (int c = 0; c < count; c++) {
+      int late = q(3) * 20;  // when the second class is first seen
+      StringBuilder b = new StringBuilder(); List<Object> calls = new ArrayList<>();
+      for (int x = 0; x < 3; x++) {
+        U u = small.get(Math.max(0, n - 1 - q(4))); String on = u.stat ? "Q." + u.name + "(g, k)" : (u.face && q(2) == 0 ? "((QI) g)." : "g.") + u.name + "(p, k)", d = "d" + c + "_" + x; boolean direct = q(3) == 0;
+        String type = u.ret == 'Q' ? "Q" : u.ret == 'I' ? "int" : "void";
+        if (!direct) b.append("  static " + type + " " + d + "(Q g, Q p, int k) { " + (u.ret == 'V' ? "" : "return ") + on + "; }\n");
+        String call = direct ? on : d + "(g, p, k)";
+        calls.add(of("", "      n = Q.ring(i, k, i >= " + late + "); g = i >= 30 && (i + k) % 11 == 0 ? null : n[0]; p = i >= 30 && (i + k) % 4 == 0 ? null : n[k & 3];\n      try { " + (u.ret == 'V' ? call + ";" : u.ret == 'I' ? "s.t(" + call + ");" : "s.t(Q.id(" + call + "));") + " } catch (RuntimeException e) { s.ex(e); }\n      Q.fold(s, n);\n"));
+      }
+      out.add(b + "  static int u" + c + "(S s, int i) {\n    Q[] n; Q g, p;\n    for (int k = 0; k < 6; k++) {\n"); out.addAll(calls); out.add("    }\n    return i;\n  }\n");
+      cases.add(new String[]{"u" + c, "u" + c + "(s, i)"});
+    }
+  }
+
+  // Calls with locks held, several deep, left by an exception; in a snapshot run a thread is parked at their bottom.
+  void leaves() {
+    q = new SplittableRandom(new Random(seed * 7000003L + 2).nextLong()); int count = focus.contains("leave") ? 6 : 3;
+    for (int c = 0; c < count; c++) {
+      String K = "K" + c; int deep = 1 + q(4);
+      out.add("  static class " + K + " {\n    final int id; " + K + " other; int n;\n    " + K + "(int id) { this.id = id; }\n");
+      boolean below = false;  // whether the level below is static
+      for (int l = 0; l <= deep; l++) {
+        Object in = l == 0 ? of("s.stop(i)", pickQ("s.stop(i)", "s.stop(i)", "(s.stop(1) + bad(i))", "(s.stop(1) + (i % 3 == 1 ? 4 : other.none.length))", "(s.stop(1) + new int[2][i % 3 == 1 ? 0 : 2 + i].length + new int[1][i % 3 == 1 ? 0 : 1 + i])".replace("new int[2][i % 3 == 1 ? 0 : 2 + i].length + new int[1][i % 3 == 1 ? 0 : 1 + i]", "new int[1][1][i % 3 == 1 ? 0 : i + 1].length")))
+          : of("s.stop(i)", below ? K + "." : pickQ("this.", "o.", "other.", "this.", ""), "l" + (l - 1) + "(s, i, " + pickQ("o", "this", "other", "o") + ", 3)");
+        boolean stat = l > 0 && l < deep && q(7) == 0;  // one lock for all threads
+        String me = "l" + l, head = "int " + me + "(S s, int i, " + K + " o, int dp) { "; Object[] b;
+        if (stat) { in = of("s.stop(i)", l - 1 >= 0 && below ? K + "." : "o.", "l" + (l - 1) + "(s, i, o.other, 3)"); b = new Object[]{"static synchronized " + head + "return ", in, " + 1; }"}; }
+        else switch (q(17)) {
+          case 0: case 1: b = new Object[]{"synchronized " + head + "return ", in, " + id; }"}; break;
+          case 2: b = new Object[]{"synchronized " + head + "double z = i * .5; long w = i; int r = ", in, "; n++; return r + (int) z + (int) w; }"}; break;
+          case 3: b = new Object[]{head + "synchronized (this) { return ", in, " + id; } }"}; break;
+          case 4: b = new Object[]{head + "synchronized (o) { n++; return ", in, "; } }"}; break;
+          case 5: b = new Object[]{head + "int r; synchronized (this) { synchronized (o) { r = ", in, "; } n++; } return r; }"}; break;
+          case 6: case 7: b = new Object[]{"synchronized " + head + "return dp > 0 ? " + me + "(s, i, o, dp - 1) + 1 : ", in, "; }"}; break;
+          case 8: b = new Object[]{head + "return ", in, " * 2; }"}; break;
+          case 9: b = new Object[]{"synchronized " + head + "try { return ", in, "; } finally { n += 2; s.t(n); } }"}; break;
+          case 10: b = new Object[]{"synchronized " + head + "try { return ", in, "; } catch (ArithmeticException e) { return -1; } }"}; break;
+          case 11: b = new Object[]{"synchronized " + head + "try { synchronized (o) { return ", in, "; } } catch (IllegalStateException e) { n++; throw new RuntimeException(\"w\" + n, e); } }"}; break;
+          case 12: b = new Object[]{head + "Object x = new Object(), y = new int[1]; synchronized (this) { synchronized (o) { synchronized (x) { synchronized (y) { synchronized (this) { synchronized (x) { return ", in, "; } } } } } } }"}; break;
+          case 13: b = new Object[]{head + "int r = 0; for (int k = 0; k < 3; k++) synchronized (o) { if (k < 2) { n++; continue; } r = ", in, "; } return r; }"}; break;
+          case 14: b = new Object[]{"synchronized " + head + "synchronized (s.gate) { return ", in, " + n; } }"}; break;
+          case 15: b = new Object[]{head + "try { synchronized (this) { return ", in, "; } } catch (IllegalStateException | NullPointerException e) { s.ex(e); s.t(Thread.holdsLock(this) ? 1 : 0); throw e; } }"}; break;
+          default: b = new Object[]{"synchronized " + head + "synchronized (this) { n++; } int r = dp > 1 ? " + me + "(s, i, o, 1) : ", in, "; synchronized (o) { n--; } return r; }"};
+        }
+        out.add("    "); for (Object x : b) out.add(x); out.add("\n"); below = stat;
+      }
+      out.add("    int[] none;\n    static int bad(int i) { if (i % 3 != 1) throw new IllegalStateException(\"bad\" + i); return i; }\n  }\n"
+        + "  static Object l" + c + "x(S s, int i) {\n    " + K + " a = new " + K + "(1), b = new " + K + "(2); a.other = b; b.other = a; Object r = null;\n    for (int k = 0; k < 4; k++) {\n"
+        + "      try { r = a.l" + deep + "(s, i, b, 3); } catch (RuntimeException e) { s.ex(e); r = \"threw\"; }\n      s.t(Thread.holdsLock(a) || Thread.holdsLock(b) || Thread.holdsLock(" + K + ".class) || Thread.holdsLock(s.gate) ? 1 : 0);\n"
+        + "      if (s.parked) { s.parked = false; s.t(Rt.free(a)); s.t(Rt.free(b)); s.t(Rt.free(" + K + ".class)); }\n    }\n    s.t(a.n * 100 + b.n);\n    return r;\n  }\n");
+      cases.add(new String[]{"l" + c + "x", "l" + c + "x(s, i)"});
+    }
+  }
+  String pickQ(String... x) { return x[q(x.length)]; }
+
+  // Loops entered in the interpreter, once or nearly, that hold locks and end by an exception, or catch some.
+  void loops() {
+    q = new SplittableRandom(new Random(seed * 7000003L + 3).nextLong()); int count = focus.contains("loop") ? 4 : 1;
+    for (int c = 0; c < count; c++) {
+      int at = 3000 + q(3000); boolean outer = q(2) == 0, own = q(3) == 0, sync = q(3) == 0;
+      Object bad = of("throw new IllegalStateException(\"at\" + n);", pickQ("throw new IllegalStateException(\"at\" + n);", "arr[n]++;", "x += none.next.i;", "x += step(o, n, true);", "x += ((int[]) keep)[0];", "x /= n - n;", "arr = null;", "o.put(none, n);"));
+      Object work = of("", pickQ("", "x += step(o, n, false); ", "if ((n & 1023) == 7) s.churn(2000); ", "if (n % 3 == 0) continue; ", "synchronized (o) { lk[0]++; } ", "for (int m = 0; m < 3; m++) x += m; ", "keep = (n & 1) == 0 ? \"e\" + n : keep; "));
+      Object caught = q(3) == 0 ? of("", "if (n % 1000 == 9) try { synchronized (o) { step(o, n, true); } } catch (RuntimeException e) { x += 5; lk[0]++; } ") : "";
+      out.add("  static class Y" + c + " {\n    int i; Y" + c + " next;\n    void put(Y" + c + " p, int k) { i = k; p.i = k + 1; }\n    static long step(Y" + c + " o, int n, boolean bad) { o.i += n; if (bad) throw new ArithmeticException(\"step\" + n); return o.i; }\n"
+        + "    " + (sync ? "synchronized " : "") + "long run(S s, int i, Y" + c + " o, int[] lk) {\n      long x = i; double d = 1; float f = 2; Object keep = \"k\" + i; int[] arr = new int[16]; Y" + c + " none = null; int end = " + at + " + i;\n      "
+        + (outer ? "synchronized (this) { " : "") + "for (int n = 0; n < 9000; n++) {\n        " + (own ? "Object z = new int[]{n}; synchronized (z) { " : "") + "synchronized (o) {\n          x = x * 31 + n; d += .5; f = f * .5f + n; arr[n & 15] += n; ");
+      out.add(work); out.add(caught); out.add("\n          if (n == end && i != 1) { lk[1] = (int) x; "); out.add(bad); out.add(" }\n        }" + (own ? " }" : "") + "\n      }" + (outer ? " }" : "") + "\n      return x + (long) d + (long) f + arr[3] + keep.hashCode() * 0;\n    }\n  }\n"
+        + "  static Object o" + c + "x(S s, int i) {\n    Y" + c + " a = new Y" + c + "(), b = new Y" + c + "(); int[] lk = new int[2]; Object r;\n    try { r = a.run(s, i, b, lk); } catch (RuntimeException e) { s.ex(e); r = \"threw\"; }\n"
+        + "    s.t(Thread.holdsLock(a) || Thread.holdsLock(b) ? 1 : 0); s.t(lk[0]); s.t(lk[1]); s.t(a.i * 7L + b.i); s.t(Rt.free(a)); s.t(Rt.free(b));\n    return r;\n  }\n");
+      cases.add(new String[]{"o" + c + "x", "o" + c + "x(s, i)"});
     }
   }
 
@@ -422,13 +619,15 @@ public class FuzzGen {
       + "  static int mhVirt(A a, int k) { if (a == null && !Rt.STRICT) throw new NullPointerException(\"handle\"); /* JitProbeHandleGc */ try { return (int) MV.invokeExact(a, k); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new Error(t); } }\n  static int mhGet(A a) { try { return (int) MG.invokeExact(a); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new Error(t); } }\n"
       + "  Rt.SB fresh(int k) { return new S(k); }\n  boolean threads() { return " + mt + "; }\n  void reset() { S q = new S(5); " + reset + "sh = 0; shv = 0; SHI.set(0); SHJ.set(0); }\n  void statics(Rt.H h) { " + fold + "shared(h); }\n  void shared(Rt.H h) { h.v(sh); h.v(shv); h.v(SHI.get()); h.v(SHJ.get()); }\n  String[] cases() { return new String[]{");
     for (M m : methods) b.append("\"" + m.name + "\", ");
-    b.append("}; }\n  int rounds(int m) { return m == " + (n - 1) + " ? 3 : 0; }\n  Object call(int m, Rt.SB sb, int i) {\n    S s = (S) sb;\n    switch (m) {\n");
+    for (String[] x : cases) b.append("\"" + x[0] + "\", ");
+    b.append("}; }\n  int rounds(int m) { return m == " + (n - 1) + " ? 3 : m >= " + (n + cases.stream().filter(x -> !x[0].startsWith("o")).count()) + " ? 4 : 0; }\n  Object call(int m, Rt.SB sb, int i) {\n    S s = (S) sb;\n    switch (m) {\n");
     for (int i = 0; i < n; i++) {
       M m = methods.get(i); StringBuilder a = new StringBuilder("s"); if (m.kind == M.RECURSIVE) a.append(", i % 7");
       for (char x : m.params) a.append(", " + (x == 'I' ? "i" : "s." + FIELDS.get(x)[0]));
       String on = m.kind == M.VIRTUAL || m.kind == M.PRIVATE ? "(i % 3 == 0 ? s.a0 : i % 3 == 1 ? s.a1 : (A) s.c1)." : m.kind == M.INTERFACE ? "(i % 2 == 0 ? s.n0 : s.n1)." : "";
       b.append("      case " + i + ": return " + on + m.name + "(" + a + ");\n");
     }
+    for (int i = 0; i < cases.size(); i++) b.append("      case " + (n + i) + ": return " + cases.get(i)[1] + ";\n");
     b.append("    }\n    return null;\n  }\n");
     out.add(b.toString());
   }
