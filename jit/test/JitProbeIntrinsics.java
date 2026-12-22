@@ -397,7 +397,7 @@ public class JitProbeIntrinsics {
     return r + ((Pen) kept).n;
   }
 
-  // ---- small callees with handlers: in place without them, so the real call must do what throws
+  // ---- small callees with handlers
   static int caught, finals;
   static int tried(int[] a, int k) { try { return a[k]; } catch (ArrayIndexOutOfBoundsException e) { caught++; return -k; } }
   static int atLast(Pen p) { try { return p.n; } finally { finals++; } }
@@ -410,6 +410,15 @@ public class JitProbeIntrinsics {
     ByteBuffer b = ByteBuffer.allocateDirect(8); b.putInt(0, i); r += b.getInt(0) + b.get(3) + b.getShort(2);
     if (i % 7 == 6) return r + b.get(8);
     return r;
+  }
+
+  // ---- a recursion that writes, tried in its own code and given up at every depth: what it leaves must not make
+  // the frame bigger, or V8's stack ends before Zero's and the JVM with it
+  static int deepest;
+  static long down(long a, long b, double c, double e, int n, int stop) { deepest = n; return n == stop ? a : 1 + down(b, a + 1, e, c * 2, n + 1, stop); }
+  static Object overflow(int i) {
+    if (i % 40 != 39) return down(i, 2, 3, 4, 0, 30);
+    try { return down(0, 1, 2, 3, 0, -1); } catch (StackOverflowError e) { return deepest > 200; }
   }
 
   public static void main(String[] args) throws Exception {
@@ -437,5 +446,6 @@ public class JitProbeIntrinsics {
     run("atomics", i -> atomics(i));
     run("writers", i -> writers(i));
     run("guarded", i -> guarded(i));
+    run("overflow", i -> overflow(i));
   }
 }

@@ -373,7 +373,7 @@ static int jit_entry(Method* m, intptr_t base, JavaThread* thread) { return jit_
 static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
 static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
-static bool jit_intrinsics = true, jit_arraycopy = true, jit_loops = true, jit_volatile = true, jit_writes = true, jit_handlers = true;
+static bool jit_intrinsics = true, jit_arraycopy = true, jit_loops = true, jit_volatile = true, jit_writes = true;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
 static volatile int jit_compiled = 0, jit_bytes = 0;
 volatile int jit_counting = 0;  // aot_profile counts for the JIT (aot_zero.hpp)
@@ -404,8 +404,6 @@ static void jit_settings() {
   jit_volatile = volatiles == nullptr || strcmp(volatiles, "false") != 0;
   const char* writes = Arguments::get_property("jit.writes");         // -Djit.writes=false: a small callee that writes is called
   jit_writes = writes == nullptr || strcmp(writes, "false") != 0;
-  const char* handlers = Arguments::get_property("jit.handlers");     // -Djit.handlers=false: so is one with exception handlers
-  jit_handlers = handlers == nullptr || strcmp(handlers, "false") != 0;
   const char* names = Arguments::get_property("jit.names");    // -Djit.names=true: Java names in wasm profiles
   jit_names = names != nullptr && strcmp(names, "true") == 0;
   const char* stats = Arguments::get_property("jit.stats");    // -Djit.stats=true: counts for jit_stats_text
@@ -672,9 +670,7 @@ static uint8_t* jit_java_code(Method* m) {
 static const int jit_small = 48;
 static int jit_callee(void* ctx, uint32_t id, WjitMethod* out) {
   Method* m = (Method*) (uintptr_t) id;
-  if (m->is_native() || m->is_abstract() || m->is_synchronized()) return 0;
-  // One with handlers comes without them: whatever may throw leaves it to the real call before anything is thrown.
-  if (m->has_exception_handler() && !jit_handlers) return 0;
+  if (m->is_native() || m->is_abstract() || m->is_synchronized() || m->has_exception_handler()) return 0;
   if (m->code_size() > jit_small || !m->method_holder()->is_linked()) return 0;
   uint8_t* code = jit_java_code(m);
   if (code == nullptr) return 0;

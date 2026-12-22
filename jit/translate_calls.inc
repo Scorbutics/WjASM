@@ -45,19 +45,19 @@
   // The call i, its target r.m's own code in place; false: nothing emitted.
   bool in_caller(const Insn& i, const St& pre, const std::vector<char>& post, const WjitInline& r) {
     if (!m_.callee || r.m == 0 || root_->refused_.count(r.m)) return false;
-    size_t mark = body_.b.size();
+    size_t mark = body_.b.size(), locals = root_->locals_.size();
     uint32_t res = 0;
     if (pure_) {
       u8(op::block); u8(op::void_);
       int level = base_ + open_ + nest_ + 1;
-      if (!callee(i, pre, r, level, fail_level_, level, res)) { body_.b.resize(mark); return false; }
+      if (!callee(i, pre, r, level, fail_level_, level, res)) { body_.b.resize(mark); root_->forget_locals(locals); return false; }
       u8(op::end);
       if (i.push) { get(res); write(post, (int) post.size() - 1); }
       return true;
     }
     site_bytes_ = 0;
     for (int k = 0; k < 3; k++) { u8(op::block); u8(op::void_); }  // 1 the end, 2 returned, 3 the real call
-    if (!callee(i, pre, r, 3, 3, 2, res)) { body_.b.resize(mark); return false; }
+    if (!callee(i, pre, r, 3, 3, 2, res)) { body_.b.resize(mark); forget_locals(locals); return false; }
     inlined_bytes_ += site_bytes_;
     u8(op::end);
     nest_ += 2;
@@ -68,6 +68,12 @@
     if (i.push) { get(res); write(post, (int) post.size() - 1); }
     u8(op::end);
     return true;
+  }
+  // The root's locals from the nth on, made for a callee given up. V8's baseline compiler keeps every local in
+  // the machine frame, used or not: left there, a deep recursion ends at V8's limit before it does at Zero's.
+  void forget_locals(size_t n) {
+    locals_.resize(n);
+    for (auto it = pool_.begin(); it != pool_.end();) it = it->second >= type_.params.size() + n ? pool_.erase(it) : std::next(it);
   }
   bool callee(const Insn& i, const St& pre, const WjitInline& r, int base, int fail, int done, uint32_t& res) {
     std::shared_ptr<MethodIn> in = m_.callee(r.m);

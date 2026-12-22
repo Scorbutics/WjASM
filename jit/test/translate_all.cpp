@@ -59,7 +59,7 @@ static std::deque<Small> small;
 static std::map<std::string, std::vector<uint32_t>> small_of;  // "s" or "v" and the descriptor -> index + 1
 static int small_asked = 0;
 
-// WJIT_OFF: what to do without, as the switches of the same names ("intrinsics volatile writes handlers"), to see
+// WJIT_OFF: what to do without, as the switches of the same names ("intrinsics volatile writes"), to see
 // what each costs in bytes.
 static bool off(const char* what) { const char* o = getenv("WJIT_OFF"); return o != nullptr && strstr(o, what) != nullptr; }
 static const bool no_intrinsics = off("intrinsics"), no_volatile = off("volatile");
@@ -273,7 +273,7 @@ int main(int argc, char** argv) {
               out.write((const char*) &l, 4);
               out.write((const char*) w, mlen);
               free(w);
-              if (m.code_length <= 48 && (nh == 0 || !off("handlers"))) {
+              if (m.code_length <= 48 && nh == 0) {
                 small.push_back({cp, {m.code, m.code + m.code_length}, desc, m.max_locals, m.is_static != 0, {}});
                 Small& s = small.back();
                 s.ctx = {&s.cp, s.code.data()};
