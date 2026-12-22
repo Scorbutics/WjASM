@@ -15,6 +15,7 @@ const path = require("path");
 const zlib = require("zlib");
 const { parseBundle } = require("../browser-jvm/web/jvm-host.js");
 const integrity = require("./integrity.js");
+const { pipeState, restorePipes } = require("./web/pipes.js");
 const VERIFY = process.env.SNAP_CHECK !== "0"; // SNAP_CHECK=0: skip the integrity checks (snap/integrity.js)
 
 const JAVA_HOME = "/jdk", WORK = "/work";
@@ -45,7 +46,8 @@ function readTree(FS, dir, skip) {
       if (name === "." || name === "..") continue;
       const full = p + "/" + name, sub = rel ? rel + "/" + name : name;
       if (skip && full === skip) continue;
-      const mode = FS.stat(full).mode;
+      let mode;
+      try { mode = FS.stat(full).mode; } catch (e) { console.error(`[jvm-node] cannot stat ${full}: ${e.name} ${e.errno}`); throw e; }
       if (FS.isDir(mode)) walk(full, sub);
       else if (FS.isFile(mode)) files.push([sub, FS.readFile(full)]);
     }
@@ -72,19 +74,27 @@ function loadSite(site) {
   };
 }
 
+function statOpen(FS, s) {
+  try { return FS.stat(s.path); }
+  catch (e) { throw new Error(`snapshot: descriptor ${s.fd} is open on ${s.path}, which has no file behind it (errno ${e && e.errno}): it cannot be opened again`); }
+}
+
 // The JS-side state a snapshot needs, read on the runtime thread.
 function captureJsState(Module) {
   const FS = Module.FS;
   const streams = [];
+  const pipes = pipeState();
   for (const s of FS.streams) {
     if (!s || s.fd <= 2) continue;
-    let st = hostFile(s.path) ? FS.stat(s.path) : null;
+    if (pipes.takes(s)) continue;
+    let st = hostFile(s.path) ? statOpen(FS, s) : null;
     if (st && !FS.isFile(st.mode)) st = null; // devices (/dev/urandom): nothing to compare
     streams.push({ fd: s.fd, path: s.path, flags: s.flags, position: s.position, size: st ? st.size : undefined, mtime: st ? +st.mtime : undefined });
   }
   const enc = (files) => files.map(([p, d]) => [p, Buffer.from(d).toString("base64")]);
   return {
     streams,
+    pipes: pipes.taken((d) => Buffer.from(d).toString("base64")),
     work: enc(readTree(FS, WORK, WORK + "/host")),
     tmp: enc(readTree(FS, "/tmp")),
     cwd: FS.cwd(),
@@ -120,6 +130,7 @@ function restoreJsState(Module, js) {
     }
     s.position = position;
   }
+  restorePipes(Module, js.pipes, (d) => new Uint8Array(Buffer.from(d, "base64")));
   FS.chdir(js.cwd);
 }
 
@@ -390,6 +401,7 @@ async function main() {
     const wasmModule = new WebAssembly.Module(fs.readFileSync(wasmFile));
     Module.noInitialRun = true;
     Module.instantiateWasm = (imports, done) => {
+      Module.snapImports = imports; // restorePipes
       const memory = Object.values(imports).flatMap((m) => Object.values(m)).find((v) => v instanceof WebAssembly.Memory);
       const grow = pages - memory.buffer.byteLength / 65536;
       if (grow > 0) memory.grow(grow);
