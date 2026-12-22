@@ -101,6 +101,20 @@ of the VM's (`jit_stub`), so a caller never has to be compiled again when its ca
 The last was tried and left out (commit d05db85 has both): on programs, once warm, code that builds its frame itself took 13% (collections) to 43% (regex) less
 time. Finding a virtual or interface method through a function of the VM's saved 1.9 MB, and was left out too.
 
+Against main's build (`bench/run.js --vs`, five rounds, every answer HotSpot's), geometric means:
+
+| | once warm | first run |
+|---|---|---|
+| 16 programs | 34% less time (n-queens 63%, garbage 51%, regex and streams 48%; threads and gzip the same) | 5% less, within the noise of each |
+| 43 operations (the machine's speed was not steady: three tries) | 28 to 30% less (calls 45 to 76%) | -5 to +7%: noise |
+| 16 programs, `-Djit.direct=false` (not steady: three tries) | 3 to 6% **more** (garbage 9 to 16%) | 0 to 4% more |
+
+So the switch gives the old way of calling and its answers, not quite its speed; the cause was not looked for. An empty loop is
+slower with the calls on: 2.9 ns a round against 2.4 (medians of eight processes).
+
+A compiled method's frame is two words longer, and has room for each `monitorenter` of its method: a method that calls itself goes
+7,814 deep where it went 8,596 (with many locals 3,183, was 3,305). HotSpot's C1 gets to 23,610 and 4,216 with its default stack.
+
 Switches: `-Djit.direct=false` (all of it), `-Djit.interfaces=false`, `-Djit.handles=false`, `-Djit.sync=false`.
 Tests: JitProbeCalls, JitProbeFirst (the interface table answers), JitProbeUnresolved (a collection and a stack trace under a
 call not resolved yet), JitProbeOverflow, and JitSnapCalls in jit/test/snap.sh.
