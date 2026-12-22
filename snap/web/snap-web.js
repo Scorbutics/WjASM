@@ -441,10 +441,12 @@
   // What Emscripten keeps in JS that the snapshot needs (see jvm-node.js).
   function captureJsState(FS) {
     const streams = [];
-    for (const s of FS.streams) if (s && s.fd > 2) streams.push({ fd: s.fd, path: s.path, flags: s.flags, position: s.position });
-    return { streams, work: readTree(FS, WORK), tmp: readTree(FS, "/tmp"), cwd: FS.cwd() };
+    const pipes = SnapPipes.pipeState();
+    for (const s of FS.streams) if (s && s.fd > 2 && !pipes.takes(s)) streams.push({ fd: s.fd, path: s.path, flags: s.flags, position: s.position });
+    return { streams, pipes: pipes.taken((d) => btoa(Array.from(d, (c) => String.fromCharCode(c)).join(""))), work: readTree(FS, WORK), tmp: readTree(FS, "/tmp"), cwd: FS.cwd() };
   }
-  function restoreJsState(FS, js) {
+  function restoreJsState(Module, js) {
+    const FS = Module.FS;
     writeTree(FS, WORK, js.work);
     writeTree(FS, "/tmp", js.tmp);
     for (const { fd, path, flags, position } of js.streams) {
@@ -454,6 +456,7 @@
       if (s.fd !== fd) { FS.closeStream(s.fd); s.fd = fd; FS.streams[fd] = s; }
       s.position = position;
     }
+    SnapPipes.restorePipes(Module, js.pipes, (d) => Uint8Array.from(atob(d), (c) => c.charCodeAt(0)));
     try { FS.chdir(js.cwd); }
     catch (e) { throw new Error(`the snapshot ran in ${js.cwd}, which this page does not have (errno ${e && e.errno}): is its folder served?`); }
   }
@@ -539,7 +542,7 @@
         const packAt = performance.now();
         if (pack) { writePackedFiles(FS, pack); hookHostLookups(FS); }
         const jsAt = performance.now();
-        if (snap) { mkdirp(FS, snap.js.cwd); restoreJsState(FS, snap.js); }
+        if (snap) { mkdirp(FS, snap.js.cwd); restoreJsState(Module, snap.js); }
         // The trees above, written: the JDK's, the host files packed, what the snapshot kept in JS.
         spike.info.filesMs = [jdkAt - preRunAt, jsAt - packAt, performance.now() - jsAt].map(Math.round);
         dirNodes.clear();
@@ -582,6 +585,7 @@
     if (mode === "restore") {
       Module.noInitialRun = true;
       Module.instantiateWasm = (imports, done) => {
+        Module.snapImports = imports; // restorePipes
         loaded.then(() => instantiate(imports, done)).catch((e) => { console.error(e); finish(-1, String(e && e.stack || e)); });
         return {};
       };
