@@ -129,7 +129,7 @@ function restoreJsState(Module, js) {
 const PAGE = 65536;
 const ZERO_PAGE = Buffer.alloc(PAGE);
 
-function writeSnapshot(file, memory, js, siteId) {
+function writeSnapshot(file, memory, js, siteId, threads, jitGroups = []) {
   const t = performance.now();
   const mem = new Uint8Array(memory.buffer);
   // memcmp against a zero page: a JS word loop over 3.8 GB takes seconds.
@@ -141,7 +141,8 @@ function writeSnapshot(file, memory, js, siteId) {
   const scanMs = performance.now() - t;
   // Spaces after the JSON, so that the pages start on a multiple of 8 bytes: V8 copies into shared memory by
   // words only from an aligned source, else byte by byte (the page's restore: 0.29 s instead of 0.15).
-  const json = Buffer.from(JSON.stringify({ byteLength: mem.length, pages, siteId, js }));
+  // threads: how many it resumes, so that a page has that many workers ready (snap-web.js, pthreadPoolSize).
+  const json = Buffer.from(JSON.stringify({ byteLength: mem.length, pages, siteId, threads, jitGroups, js }));
   const header = Buffer.concat([json, Buffer.alloc(-json.length & 7, " ")]);
   const head = Buffer.alloc(8);
   head.write("SNAP", 0);
@@ -267,7 +268,12 @@ async function main() {
     }
     return "?";
   };
+  // The JIT's merged modules its threads instantiated, [address, length] (jit_install.js, SNAP_JIT_GROUPS):
+  // in the snapshot's header, for a page to compile them before its threads need them (snap.js).
+  const jitGroups = new Map();
+  if (mode === "snapshot") process.env.SNAP_JIT_GROUPS = "1";
   const Module = {
+    snapJitGroup: (ptr, len) => { jitGroups.set(ptr, len); },
     arguments: args,
     thisProgram: JAVA_HOME + "/bin/java",
     print: (s) => console.log(s),
@@ -359,7 +365,7 @@ async function main() {
   const snapshot = async () => {
     if (!file) throw new Error("snapshot: no snapshot file (mode snapshot <site> <cwd> <file>)");
     const parkMs = await park();
-    const r = writeSnapshot(file, Module.wasmMemory, captureJsState(Module), siteId);
+    const r = writeSnapshot(file, Module.wasmMemory, captureJsState(Module), siteId, Module.snapCounts().parked, [...jitGroups]);
     console.error(`[jvm-node] snapshot at ${ms()} ms: ${Module.snapCounts().parked} threads parked in ${parkMs.toFixed(0)} ms; memory ${(r.bytes / 1048576).toFixed(0)} MB, stored ${(r.stored / 1048576).toFixed(1)} MB, written in ${r.ms.toFixed(0)} ms`);
   };
   const resume = () => { Module.snapContinue(); console.error(`[jvm-node] continued in place at ${ms()} ms`); };
@@ -372,7 +378,7 @@ async function main() {
 
   if (mode === "snapshot") {
     Module.onSnapshot = () => {
-      const r = writeSnapshot(file, Module.wasmMemory, captureJsState(Module), siteId);
+      const r = writeSnapshot(file, Module.wasmMemory, captureJsState(Module), siteId, Module.snapCounts().parked, [...jitGroups]);
       console.error(`[jvm-node] snapshot at ${ms()} ms: memory ${(r.bytes / 1048576).toFixed(0)} MB, stored ${(r.stored / 1048576).toFixed(1)} MB, written in ${r.ms.toFixed(0)} ms (scan ${r.scanMs.toFixed(0)} ms)`);
       if (process.env.SNAP_VERIFY) verifySnapshot(file, Module.wasmMemory);
       if (process.env.SNAP_CONTINUE) setTimeout(() => Module.snapContinue(), Number(process.env.SNAP_CONTINUE_DELAY_MS || 0));

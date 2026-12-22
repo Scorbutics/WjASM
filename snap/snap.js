@@ -46,13 +46,15 @@ addToLibrary({
   // 28, its size at 32, the name at 36), into sharedModules, where every load looks first: the main
   // thread then instantiates them without compiling (a page may not compile over 8 MB synchronously
   // there), and the threads get them compiled with the runtime's.
-  $snapDlsyncAsync__deps: ['$makePromise', '_emscripten_dlsync_self_async', '$runtimeKeepalivePush', '$runtimeKeepalivePop'],
+  $snapDlsyncAsync__deps: ['$makePromise', '_emscripten_dlsync_self_async', '$runtimeKeepalivePush', '$runtimeKeepalivePop', '$loadWebAssemblyModule'],
   $snapDlsyncAsync: () => {
-    // The threads got the compiled modules with the runtime's (snapPrecompileDsos). This thread
-    // instantiates its own from the bytes, asynchronously: given a compiled module, Emscripten's loader
-    // instantiates it synchronously even when asked to load asynchronously (libdylink.js
-    // loadWebAssemblyModule), which a page's main thread may not do over 8 MB.
-    for (var name in sharedModules) delete sharedModules[name];
+    // The compiled modules (snapPrecompileDsos), instantiated asynchronously: Emscripten's loader does that
+    // synchronously, which a page's main thread may not do over 8 MB, unless snap/patch-glue.js fixed it
+    // (package.sh runs it). Glue it did not fix (another link): this thread compiles its own again from the
+    // bytes, as it always did (~0.5 s of a restore); the threads already have theirs.
+    if (!/WebAssembly\.instantiate\(binary,\s*info\)\.then\(\(?instance\)?\s*=>/.test(String(loadWebAssemblyModule))) {
+      for (var name in sharedModules) delete sharedModules[name];
+    }
     // Awaited in onRuntimeInitialized: the runtime would end when that returns, nothing keeping it
     // alive before the threads resume (snapResumeThreads, right after it resolves, keeps it then).
     runtimeKeepalivePush();
@@ -61,16 +63,27 @@ addToLibrary({
     return p.promise.then((r) => { runtimeKeepalivePop(); return r; });
   },
 
-  $snapPrecompileDsos: async (exports, memory) => {
+  // jitGroups: the JIT's merged modules a snapshot holds ([address, length], recorded as they were first
+  // instantiated: jit_install.js, jvm-node.js), compiled here too, under "jit:<address>:<length>": the
+  // threads get them with the libraries and instantiate them, where each thread compiled every one of
+  // them again, synchronously, on its way to its first compiled method. All compiled in parallel.
+  $snapPrecompileDsos: async (exports, memory, jitGroups = []) => {
     var u8 = new Uint8Array(memory.buffer), u32 = new Uint32Array(memory.buffer);
-    var at = exports['snap_dsos_addr']() >>> 2, n = u32[at], t = performance.now();
+    var at = exports['snap_dsos_addr']() >>> 2, n = u32[at], t = performance.now(), work = [];
     for (var i = 0; i < n; i++) {
       var dso = u32[at + 1 + i], data = u32[(dso + 28) >>> 2], size = u32[(dso + 32) >>> 2];
       var end = dso + 36; while (u8[end]) end++;
       var name = new TextDecoder().decode(u8.slice(dso + 36, end));
-      if (data && size && !sharedModules[name]) sharedModules[name] = await WebAssembly.compile(u8.slice(data, data + size));
+      if (data && size && !sharedModules[name]) work.push(((name, bytes) => WebAssembly.compile(bytes).then((m) => { sharedModules[name] = m; }))(name, u8.slice(data, data + size)));
     }
-    return { count: n, ms: Math.round(performance.now() - t) };
+    for (var [ptr, len] of jitGroups) {
+      ptr >>>= 0;
+      if (!(ptr && len > 0 && ptr + len <= u8.length)) continue;
+      // A group that does not compile (it never would: it ran) is left to the thread, which reports it.
+      work.push(((key, bytes) => WebAssembly.compile(bytes).then((m) => { sharedModules[key] = m; }, () => {}))(`jit:${ptr}:${len}`, u8.slice(ptr, ptr + len)));
+    }
+    await Promise.all(work);
+    return { count: n, jit: jitGroups.length, ms: Math.round(performance.now() - t) };
   },
 #endif
 

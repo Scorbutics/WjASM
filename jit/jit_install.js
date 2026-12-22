@@ -25,8 +25,14 @@ addToLibrary({
     // A pointer reaches JS as a signed int: above 2 GB (MAXIMUM_MEMORY=4GB) it is negative, and slice()
     // would count it from the end. Unsigned, as every pointer this file and snap.js read.
     ptr >>>= 0;
-    const bytes = HEAPU8.slice(ptr, ptr + len); // a copy: compiling from shared memory is not allowed
-    const module = new WebAssembly.Module(bytes);
+    // Compiled already by the page that restored a snapshot (snap.js snapPrecompileDsos: the snapshot's
+    // merged groups, from the same bytes at the same place). Used once, then let go: whatever is made at
+    // that place later is compiled from its own bytes.
+    const key = `jit:${ptr}:${len}`;
+    let module = typeof sharedModules == 'object' ? sharedModules[key] : undefined;
+    if (module) delete sharedModules[key];
+    // A copy: compiling from shared memory is not allowed.
+    else module = new WebAssembly.Module(HEAPU8.slice(ptr, ptr + len));
     const imports = {};
     for (const imp of WebAssembly.Module.imports(module)) {
       // The program's memory (shared), for code that reads the interpreter's frames.
@@ -44,11 +50,13 @@ addToLibrary({
     return { module, instance: new WebAssembly.Instance(module, imports) };
   },
   // A merged module of `count` functions, the highest going to `top - 1` of this thread's table.
-  jit_instantiate_merged__deps: ['$wasmTable', '$JitInstance', '$jitInstance'],
+  jit_instantiate_merged__deps: ['$wasmTable', '$JitInstance', '$jitInstance', '$CMD_CALL_HANDLER'],
   jit_instantiate_merged: (ptr, len, count, top) => {
     if (wasmTable.length < top) wasmTable.grow(top - wasmTable.length);
     jitInstance(ptr, len);
     JitInstance.seen += count;
+    // Taking a snapshot (jvm-node.js, SNAP_JIT_GROUPS): the group goes in its header, for the page to compile.
+    if (ENVIRONMENT_IS_PTHREAD && typeof process == 'object' && process.env.SNAP_JIT_GROUPS) postMessage({ cmd: CMD_CALL_HANDLER, handler: 'snapJitGroup', args: [ptr >>> 0, len] });
   },
   jit_instantiate__deps: ['$wasmTable', '$JitInstance', '$jitInstance'],
   jit_instantiate: (ptr, len, index) => {

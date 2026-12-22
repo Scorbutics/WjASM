@@ -14,6 +14,7 @@ MODULES=java.base,java.compiler,java.instrument,java.logging,java.management,jav
 LOCALES="${LOCALES:-en,ar,bg,bn,ca,cs,da,de,el,es,et,fa,fi,fr,he,hi,hr,hu,id,it,ja,ko,lt,lv,ms,nb,nl,no,pl,pt,ro,ru,sk,sl,sr,sv,th,tr,uk,ur,vi,zh}"
 mkdir -p "$OUT"
 cp "$S/build/wasm/images/static-jdk/bin/java" "$OUT/java.js"
+node "$S/snap/patch-glue.js" "$OUT/java.js" # fixes to the generated glue (see the file)
 cp "$S/build/wasm/images/static-jdk/bin/java.wasm" "$OUT/java.wasm"
 rm -rf "$IMG"
 # java.desktop (java.awt.*, javax.imageio: Android's and other UIs' host classes), which the wasm build does

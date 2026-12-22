@@ -14,6 +14,9 @@
   // mode=restore with &snap=<url>: a snapshot file written by snap/jvm-node.js (gzip if it ends in .gz)
   // instead of IndexedDB; &files=<url>: host files it needs (the pack of a recorded restore's reads).
   // &snapsplit=<part>,<total>: that snapshot in parts (fetchSnapshot).
+  // &snaphash=<hex>, &jdkhash=<hex>: the snapshot's and jdk.bundle.gz's content hashes; what they decode to
+  // is kept in OPFS and read back on the next load (`decoded`). &pool=<n>: workers made at start (default:
+  // as many as the snapshot resumes threads, from its header; 0: the link's own number).
   const snapUrl = q.get("snap"), filesUrl = q.get("files");
   // &plugin=<url>: an ES module that drives the program (a renderer's protocol, a scripted session); its
   // default export (api) => hooks is called before anything is loaded:
@@ -47,6 +50,8 @@
   };
   const finish = (code, error) => {
     spike.code = code; spike.error = error || null; spike.done = true; mark("done");
+    // A restore that failed on what OPFS gave it: those copies go, and the next load fetches (`decoded`).
+    if (error) try { if (spike.info.snapFrom === "opfs" || spike.info.jdkFrom === "opfs") void decoded.drop(); } catch { /* not made yet */ }
     if (hooks.finish) { try { hooks.finish(code, error); } catch (e) { console.error(e); } }
     status(`${mode}: ${error ? "error: " + error : "exit " + code} — ` + Object.entries(spike.marks).map(([k, v]) => `${k} ${v} ms`).join(", "));
   };
@@ -94,21 +99,117 @@
     const body = url.endsWith(".gz") ? r.body.pipeThrough(new DecompressionStream("gzip")) : r.body;
     return new Uint8Array(await new Response(body).arrayBuffer());
   }
+  // DECODED COPIES. &snaphash=<hex> (the whole snapshot's content) and &jdkhash=<hex> (jdk.bundle.gz's),
+  // as whoever staged the page hashed them: given, the bytes they decode to are kept in this origin's private
+  // file system (OPFS) and read from there next time. Read back from the HTTP cache, a compressed snapshot is
+  // decoded again on every load (about 2 s for 335 MB of brotli parts, 360 ms to gunzip the JDK); from OPFS
+  // it is a copy (about 0.2 s, 65 ms). Keyed by content, never by address: a hash names one content. The
+  // KEEP most recently used entries of each kind stay. Without a hash, without OPFS, or when anything about
+  // it fails (quota, a part missing or of the wrong size), the page fetches as before.
+  const decoded = (() => {
+    const KEEP = 2;
+    let dirP = null;
+    const dir = () => (dirP ??= (navigator.storage && navigator.storage.getDirectory
+      ? navigator.storage.getDirectory().then((r) => r.getDirectoryHandle("wjasm-decoded", { create: true }))
+      : Promise.reject(new Error("no OPFS"))).catch(() => null));
+    const writeFile = async (d, name, bytes) => {
+      const w = await (await d.getFileHandle(name, { create: true })).createWritable();
+      await w.write(bytes);
+      await w.close();
+    };
+    return {
+      // The entry's parts, each of the size asked for, or null.
+      async read(name, sizes) {
+        try {
+          const d = await dir();
+          if (!d) return null;
+          const e = await d.getDirectoryHandle(name);
+          await e.getFileHandle("complete"); // written last: an entry cut short is not one
+          const parts = await Promise.all(sizes.map(async (size, i) => {
+            const f = await (await e.getFileHandle(String(i))).getFile();
+            if (size != null && f.size !== size) throw new Error("size");
+            return new Uint8Array(await f.arrayBuffer());
+          }));
+          void writeFile(e, "used", String(Date.now())).catch(() => {});
+          return parts;
+        } catch { return null; }
+      },
+      // This page's entries (its hashes), all of them.
+      async drop() {
+        const d = await dir();
+        if (!d) return;
+        for (const name of ["snap-" + q.get("snaphash"), "jdk-" + q.get("jdkhash")]) await d.removeEntry(name, { recursive: true }).catch(() => {});
+      },
+      // Kept in the background: the page never waits for it.
+      async write(name, parts) {
+        let d = null;
+        try {
+          d = await dir();
+          if (!d) return;
+          const e = await d.getDirectoryHandle(name, { create: true });
+          for (let i = 0; i < parts.length; i++) await writeFile(e, String(i), parts[i]);
+          await writeFile(e, "used", String(Date.now()));
+          await writeFile(e, "complete", "");
+          // The older entries of this kind beyond KEEP go.
+          const kind = name.slice(0, name.indexOf("-") + 1), found = [];
+          for await (const [n, h] of d.entries()) {
+            if (h.kind !== "directory" || !n.startsWith(kind)) continue;
+            let used = 0;
+            try { used = Number(await (await (await h.getFileHandle("used")).getFile()).text()) || 0; } catch { /* unfinished */ }
+            found.push([n, used]);
+          }
+          found.sort((a, b) => b[1] - a[1]);
+          for (const [n] of found.slice(KEEP)) await d.removeEntry(n, { recursive: true }).catch(() => {});
+        } catch (err) {
+          spike.info.decodedCacheError = String(err && err.message || err);
+          if (d) await d.removeEntry(name, { recursive: true }).catch(() => {}); // not a half entry
+        }
+      },
+    };
+  })();
   // &snapsplit=<part>,<total>: the snapshot as <snap>.0, <snap>.1, … of <part> bytes each (the last one
   // shorter), fetched together, each written in place: a browser caches pieces of that size where it
   // would not keep one file of hundreds of MB, and the whole is never held twice.
-  async function fetchSnapshot(url) {
-    const split = q.get("snapsplit");
-    if (!split) return fetchBytes(url);
+  // onHead(header): the snapshot's header, as soon as its first part is here (the rest may still be coming).
+  async function fetchSnapshot(url, onHead = () => {}) {
+    const headOf = (b) => { try { onHead(parseHead(b, "SNAP").header); } catch { onHead({}); } };
+    const split = q.get("snapsplit"), hash = q.get("snaphash"), name = "snap-" + hash;
+    if (!split) {
+      if (hash) { const c = await decoded.read(name, [null]); if (c) { spike.info.snapFrom = "opfs"; headOf(c[0]); return c[0]; } }
+      const b = await fetchBytes(url);
+      headOf(b);
+      if (hash) void decoded.write(name, [b]);
+      return b;
+    }
     const [part, total] = split.split(",").map(Number);
     if (!(part > 0 && total > 0)) throw new Error("snapsplit: <part bytes>,<total bytes>, not " + split);
+    const sizes = Array.from({ length: Math.ceil(total / part) }, (_, i) => Math.min(part, total - i * part));
     const whole = new Uint8Array(total);
-    await Promise.all(Array.from({ length: Math.ceil(total / part) }, async (_, i) => {
-      const b = await fetchBytes(url + "." + i), want = Math.min(part, total - i * part);
+    const kept = hash ? await decoded.read(name, sizes) : null;
+    if (kept) {
+      headOf(kept[0]);
+      kept.forEach((b, i) => whole.set(b, i * part));
+      spike.info.snapFrom = "opfs";
+      return whole;
+    }
+    await Promise.all(sizes.map(async (want, i) => {
+      const b = await fetchBytes(url + "." + i);
       if (b.length !== want) throw new Error(url + "." + i + ": " + b.length + " bytes, not " + want);
+      if (i === 0) headOf(b);
       whole.set(b, i * part);
     }));
+    if (hash) void decoded.write(name, sizes.map((size, i) => whole.subarray(i * part, i * part + size)));
     return whole;
+  }
+  // The JDK's files: from the decoded copy when &jdkhash names one (see `decoded`), else fetched and unpacked.
+  async function fetchJdk(url) {
+    const hash = q.get("jdkhash");
+    if (!hash) return JvmHost.fetchBundle(url);
+    const kept = await decoded.read("jdk-" + hash, [null]);
+    if (kept) { spike.info.jdkFrom = "opfs"; return JvmHost.parseBundle(kept[0].buffer); }
+    const bytes = await fetchBytes(url);
+    await decoded.write("jdk-" + hash, [bytes]); // awaited: the file system takes these bytes as they are
+    return JvmHost.parseBundle(bytes.buffer);
   }
   function parseHead(bytes, magic) {
     const m = String.fromCharCode(...bytes.subarray(0, 4));
@@ -120,7 +221,7 @@
   function fromNodeSnapshot(bytes) {
     const { header, data } = parseHead(bytes, "SNAP");
     const dec = (files) => files.map(([p, b64]) => [p, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]);
-    return { byteLength: header.byteLength, pages: header.pages, data, js: Object.assign({}, header.js, { work: dec(header.js.work), tmp: dec(header.js.tmp) }) };
+    return { byteLength: header.byteLength, pages: header.pages, jitGroups: header.jitGroups || [], data, js: Object.assign({}, header.js, { work: dec(header.js.work), tmp: dec(header.js.tmp) }) };
   }
   // Each packed file at its full size, backed by the pages a recorded restore read (as Emscripten's
   // createLazyFile builds a node). A page the pack lacks is fetched then, synchronously, from the
@@ -148,9 +249,13 @@
   }
   // A host file at its full size, backed by `pages` (page number -> 4 KB) and filled on demand.
   function sparseFile(FS, f, pages) {
-    const dir = f.path.slice(0, f.path.lastIndexOf("/"));
-    mkdirp(FS, dir);
-    const node = FS.createFile(dir, f.path.slice(dir.length + 1), { isDevice: false }, true, false);
+    const dir = f.path.slice(0, f.path.lastIndexOf("/")) || "/", name = f.path.slice(dir.length + 1);
+    // As writeTree: the directory looked up once, the file made by its mknod (FS.createFile's read-only
+    // file, 0o555), without parsing the path again (~1.5 ms a file, deep in a build cache, otherwise).
+    const parent = dirNode(FS, dir);
+    const node = memfsDir(parent) && name && !Object.prototype.hasOwnProperty.call(parent.contents, name)
+      ? parent.node_ops.mknod(parent, name, 0o100555, 0)
+      : FS.createFile(dir, name, { isDevice: false }, true, false);
     node.contents = { length: f.size, sparse: true };
     Object.defineProperties(node, { usedBytes: { get: () => f.size } });
     const ops = Object.assign({}, node.stream_ops);
@@ -184,7 +289,10 @@
     for (const f of pack.header) {
       const pages = new Map();
       for (const pg of f.pages) { pages.set(pg, pack.data.subarray(at, at + 4096)); at += 4096; }
-      if (FS.analyzePath(f.path).exists) { console.warn("packed file already there: " + f.path); continue; }
+      const slash = f.path.lastIndexOf("/"), parent = dirNode(FS, f.path.slice(0, slash) || "/");
+      const there = memfsDir(parent)
+        ? Object.prototype.hasOwnProperty.call(parent.contents, f.path.slice(slash + 1)) : FS.analyzePath(f.path).exists;
+      if (there) { console.warn("packed file already there: " + f.path); continue; }
       creating++;
       try { sparseFile(FS, f, pages); } finally { creating--; }
     }
@@ -279,7 +387,43 @@
     });
   }
   const mkdirp = (FS, p) => { let at = ""; for (const part of p.split("/").filter(Boolean)) { at += "/" + part; if (!FS.analyzePath(at).exists) FS.mkdir(at); } };
-  const writeTree = (FS, dir, files) => { for (const [rel, data] of files) { const p = dir + "/" + rel; mkdirp(FS, p.slice(0, p.lastIndexOf("/"))); FS.writeFile(p, data, { canOwn: true }); } };
+  // Many files at once (the JDK's thousands): each directory looked up once, and in a MEMFS directory each
+  // new file made by the directory's own mknod — what FS.writeFile does once it has parsed the path — with
+  // the bytes as its storage (canOwn). Parsing every path and every component of it took ~0.4 s of a
+  // restore's main thread. A file already there, or a directory of another file system, as before.
+  const dirNodes = new Map();
+  const memfsDir = (n) => n.contents && typeof n.contents === "object" && !ArrayBuffer.isView(n.contents);
+  // A directory's node, made from its parent's: one step for each new directory (a build cache keeps almost
+  // every file in a directory of its own, and mkdirp resolves every prefix of the path again). A mount
+  // point gives the root mounted there; anything else (a link, another file system) goes through mkdirp.
+  // Kept only while preRun writes (cleared after it).
+  const dirNode = (FS, p) => {
+    let n = dirNodes.get(p);
+    if (n) return n;
+    const slash = p.lastIndexOf("/"), name = p.slice(slash + 1);
+    if (slash >= 0 && name && name !== "." && name !== "..") {
+      const parent = dirNode(FS, p.slice(0, slash) || "/");
+      if (memfsDir(parent)) {
+        let child = Object.prototype.hasOwnProperty.call(parent.contents, name) ? parent.contents[name] : parent.node_ops.mknod(parent, name, 0o40777, 0);
+        if (FS.isMountpoint(child)) child = child.mounted.root;
+        if (FS.isDir(child.mode)) n = child;
+      }
+    }
+    if (!n) { mkdirp(FS, p); n = FS.lookupPath(p, { follow: true }).node; }
+    dirNodes.set(p, n);
+    return n;
+  };
+  const writeTree = (FS, dir, files) => {
+    for (const [rel, data] of files) {
+      const p = dir + "/" + rel, slash = p.lastIndexOf("/"), name = p.slice(slash + 1);
+      const parent = dirNode(FS, p.slice(0, slash) || "/");
+      if (memfsDir(parent) && name && name !== "." && name !== ".." && !Object.prototype.hasOwnProperty.call(parent.contents, name)) {
+        const node = parent.node_ops.mknod(parent, name, 0o100666, 0);
+        node.contents = data;
+        node.usedBytes = data.length;
+      } else FS.writeFile(p, data, { canOwn: true });
+    }
+  };
   const readTree = (FS, dir) => {
     const files = [];
     (function walk(p, rel) {
@@ -329,43 +473,61 @@
   try {
     mark("start");
     progress("runtime");
-    let snap = null;
+    let snap = null, jdk, wasmModule, stored, pack, appFiles = [];
+    // A restore makes the program (its workers: the script, each) while the rest loads, once it knows from
+    // the snapshot's first bytes how many threads it resumes (see pthreadPoolSize below).
+    let headSeen;
+    const head = new Promise((r) => { headSeen = r; });
+    const scriptLoad = loadScript(site + "/java.js");
     const loads = [
-      JvmHost.fetchBundle(site + "/jdk.bundle.gz"),
+      fetchJdk(site + "/jdk.bundle.gz"),
       WebAssembly.compileStreaming(fetch(site + "/java.wasm")),
-      loadScript(site + "/java.js"),
+      scriptLoad,
     ];
-    if (mode === "restore") loads.push(snapUrl ? fetchSnapshot(snapUrl).then(fromNodeSnapshot) : idb("get", key));
+    if (mode === "restore") loads.push(snapUrl ? fetchSnapshot(snapUrl, headSeen).then(fromNodeSnapshot) : idb("get", key).then((s) => { headSeen({}); return s; }));
     loads.push(filesUrl ? fetchBytes(filesUrl).then((b) => parseHead(b, "FILS")) : null);
     const hostUrl = q.get("hoststat");
     const mountsLoad = !filesUrl ? null : hostUrl
       ? fetch(hostUrl).then((r) => r.json()).then((h) => { hostMounts = h.mounts; hostTable = h.stats; })
       : fetch("/host-mounts").then((r) => r.json()).then((m) => { hostMounts = m; });
-    const [jdk, wasmModule, , stored, pack] = await Promise.all(loads);
-    await mountsLoad;
-    mark("loaded");
-    progress("jvm", { bytes: spike.info.downloaded || 0 });
+    const loaded = (async () => {
+      [jdk, wasmModule, , stored, pack] = await Promise.all(loads);
+      await mountsLoad;
+      mark("loaded");
+      progress("jvm", { bytes: spike.info.downloaded || 0 });
+      if (mode === "restore") {
+        if (!stored) throw new Error("no snapshot named " + key);
+        snap = stored;
+        spike.info.snapshotBytes = snap.data.byteLength;
+        spike.info.memoryMB = Math.round(snap.byteLength / 1048576);
+      }
+      appFiles = mode === "restore" || !classes.length || q.get("classes") === "" ? [] : await Promise.all(classes.map(async (c) => {
+        const r = await fetch("../../probes/classes/" + encodeURIComponent(c) + ".class");
+        if (!r.ok) throw new Error("class " + c + ": " + r.status);
+        return [c + ".class", new Uint8Array(await r.arrayBuffer())];
+      }));
+      mark("classes");
+    })();
+    let header = {};
     if (mode === "restore") {
-      if (!stored) throw new Error("no snapshot named " + key);
-      snap = stored;
-      spike.info.snapshotBytes = snap.data.byteLength;
-      spike.info.memoryMB = Math.round(snap.byteLength / 1048576);
-    }
-    const appFiles = mode === "restore" || !classes.length || q.get("classes") === "" ? [] : await Promise.all(classes.map(async (c) => {
-      const r = await fetch("../../probes/classes/" + encodeURIComponent(c) + ".class");
-      if (!r.ok) throw new Error("class " + c + ": " + r.status);
-      return [c + ".class", new Uint8Array(await r.arrayBuffer())];
-    }));
-    mark("classes");
+      // Whichever comes first: the script and the header, or the end of loading (or its failure).
+      await Promise.race([Promise.all([scriptLoad, head]).then(([, h]) => { header = h || {}; }), loaded]);
+    } else await loaded;
 
     const Module = {
+      // As many workers ready as the snapshot has threads to resume: each one the pool lacks started at the
+      // resume, script and program loaded on the way to the first answer (snap/patch-glue.js).
+      // &pool=<n>: that many instead (0: the link's own number).
+      ...(q.has("pool") ? (Number(q.get("pool")) > 0 ? { pthreadPoolSize: Number(q.get("pool")) } : {})
+        : Number(header.threads) > 0 ? { pthreadPoolSize: Number(header.threads) } : {}),
       arguments: [...flags, main, ...args],
       thisProgram: JAVA_HOME + "/bin/java",
       print: line,
       printErr: (s) => { line(s); console.warn(s); },
       preRun: [() => {
-        const FS = Module.FS;
+        const FS = Module.FS, preRunAt = performance.now();
         writeTree(FS, JAVA_HOME, jdk);
+        const jdkAt = performance.now();
         mkdirp(FS, JAVA_HOME + "/bin");
         FS.writeFile(Module.thisProgram, "");
         FS.chmod(Module.thisProgram, 0o755);
@@ -374,8 +536,13 @@
         FS.chdir(APP);
         mkdirp(FS, "/home/java");
         Object.assign(Module.ENV, { HOME: "/home/java", USER: "java", LANG: "C.UTF-8" });
+        const packAt = performance.now();
         if (pack) { writePackedFiles(FS, pack); hookHostLookups(FS); }
+        const jsAt = performance.now();
         if (snap) { mkdirp(FS, snap.js.cwd); restoreJsState(FS, snap.js); }
+        // The trees above, written: the JDK's, the host files packed, what the snapshot kept in JS.
+        spike.info.filesMs = [jdkAt - preRunAt, jsAt - packAt, performance.now() - jsAt].map(Math.round);
+        dirNodes.clear();
         if (hooks.preRun) hooks.preRun(FS);
         if (hooks.stdin) {
           // Live standard input (browser-jvm's stdin shim), FIONREAD answered from it. The standard
@@ -415,6 +582,10 @@
     if (mode === "restore") {
       Module.noInitialRun = true;
       Module.instantiateWasm = (imports, done) => {
+        loaded.then(() => instantiate(imports, done)).catch((e) => { console.error(e); finish(-1, String(e && e.stack || e)); });
+        return {};
+      };
+      const instantiate = (imports, done) => {
         const memory = Object.values(imports).flatMap((m) => Object.values(m)).find((v) => v instanceof WebAssembly.Memory);
         const grow = snap.byteLength / PAGE - memory.buffer.byteLength / PAGE;
         if (grow > 0) memory.grow(grow);
@@ -425,12 +596,11 @@
         WebAssembly.instantiate(wasmModule, imports).then(async (instance) => {
           // Separate modules the program had loaded (dlopen), compiled now: not synchronously at start.
           if (instance.exports.snap_dsos_addr && Module.snapPrecompileDsos) {
-            const r = await Module.snapPrecompileDsos(instance.exports, memory);
+            const r = await Module.snapPrecompileDsos(instance.exports, memory, snap.jitGroups);
             if (r.count) { mark("modulesCompiled"); spike.info.modules = r; }
           }
           done({ exports: Object.assign({}, instance.exports, { __wasm_call_ctors: () => Module.snapRestoreRuntime() }) }, wasmModule);
-        });
-        return {};
+        }).catch((e) => { console.error(e); finish(-1, String(e && e.stack || e)); });
       };
       Module.onRuntimeInitialized = async () => {
         // The program's libraries on this thread, before the threads that call into them resume.
