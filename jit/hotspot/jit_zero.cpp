@@ -24,7 +24,10 @@
 #include "oops/objArrayOop.inline.hpp"
 #include "runtime/arguments.hpp"
 #include "runtime/atomicAccess.hpp"
+#include "runtime/lockStack.inline.hpp"
+#include "runtime/safepoint.hpp"
 #include "runtime/safepointMechanism.hpp"
+#include "runtime/synchronizer.hpp"
 
 #include <emscripten.h>
 #include <math.h>
@@ -39,6 +42,8 @@ int jit_instantiate(const uint8_t* bytes, int len, int index);
 void jit_instantiate_merged(const uint8_t* bytes, int len, int count, int top);
 int jit_table_size();
 }
+
+#include "jit_order.inline.hpp"
 
 // -Djit.stats=true: what compiled code asks of the VM (jit_op's bytecodes, its callees by kind), over all
 // threads and not exact (plain increments). jit_stats_text prints them.
@@ -200,8 +205,8 @@ static int jit_field(AotFrame& f, int bci, Bytecodes::Code code, intptr_t* top) 
   return 1;
 }
 
-#include "jit_calls.inline.hpp"
 #include "jit_alloc.inline.hpp"
+#include "jit_calls.inline.hpp"
 
 // One bytecode on the frame: 1 done, 0 an exception is pending, 2 bail out (the state is unchanged).
 extern "C" EMSCRIPTEN_KEEPALIVE int jit_op(AotFrame* fp, int bci, int op, intptr_t* top) {
@@ -228,8 +233,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int jit_op(AotFrame* fp, int bci, int op, intptr
         o = cast_to_oop((void*) top[1]);  // may have moved
       }
       bool is = aot_is_subtype(o, k);
-      // For the compiled check (WJIT_CLASS), which looks there first: HotSpot's C++ never writes it.
-      if (is && !k->can_be_primary_super()) o->klass()->set_secondary_super_cache(k);
+      if (is) jit_found_super(o->klass(), k);
       if (is_cast) {
         if (!is) { aot_throw_cce(f, bci, o->klass(), k); return 0; }
       } else {
@@ -260,6 +264,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int jit_op(AotFrame* fp, int bci, int op, intptr
       if (arr == nullptr) { aot_throw_npe(f, bci); return 0; }
       if (!aot_index_ok(arr, index)) { aot_throw_aioobe(f, bci, index, aot_array_length(arr)); return 0; }
       if (!aot_store_check(arr, v)) { aot_throw_ase(f, bci); return 0; }
+      if (v != nullptr) jit_found_super(v->klass(), ObjArrayKlass::cast(arr->klass())->element_klass());
       ((objArrayOop) arr)->obj_at_put(index, v);
       return 1;
     }
@@ -352,6 +357,7 @@ static inline void jit_catch_up() {
 // frames needs them now; the others catch up when they next enter compiled code (jit_entry).
 extern "C" int jit_instance_seen();
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_restore_thread() {
+  jit_ask_machine();
   jit_seen = jit_instance_seen();
   if (jit_async.parked) jit_catch_up();
   jit_async.parked = 0;
@@ -392,10 +398,19 @@ static void jit_settings() {
   jit_inline = in_place == nullptr || strcmp(in_place, "false") != 0;
   const char* callees = Arguments::get_property("jit.callees");  // -Djit.callees=false: no small callee in its caller's code
   jit_callees_in = callees == nullptr || strcmp(callees, "false") != 0;
+  const char* stores = Arguments::get_property("jit.stores");  // these three: jit_alloc.inline.hpp
+  jit_stores = stores == nullptr || strcmp(stores, "false") != 0;
+  const char* arrays = Arguments::get_property("jit.arrays");
+  jit_arrays = arrays == nullptr || strcmp(arrays, "false") != 0;
+  const char* locks = Arguments::get_property("jit.locks");
+  jit_locks = locks == nullptr || strcmp(locks, "false") != 0;
   const char* names = Arguments::get_property("jit.names");    // -Djit.names=true: Java names in wasm profiles
   jit_names = names != nullptr && strcmp(names, "true") == 0;
   const char* stats = Arguments::get_property("jit.stats");    // -Djit.stats=true: counts for jit_stats_text
   jit_stats = stats != nullptr && strcmp(stats, "true") == 0;
+  const char* order = Arguments::get_property("jit.order");    // -Djit.order=false: jit_order.inline.hpp
+  jit_order = order == nullptr || strcmp(order, "false") != 0;
+  jit_ask_machine();
   jit_state = on != nullptr && strcmp(on, "true") == 0 ? 1 : 0;
   jit_counting = jit_state == 1 && !jit_eager ? 1 : 0;
 }
@@ -580,6 +595,7 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
         out->kind = WJIT_CLASS;
         out->b = k->super_check_offset();
         out->c = k->can_be_primary_super() ? 1 : 0;
+        if (out->c == 0 && jit_stores) out->m = (uint32_t) k->hash_slot() + 1;
         return 1;
       }
       InstanceKlass* ik = InstanceKlass::cast(k);
@@ -588,6 +604,7 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
       out->b = (uint32_t) (ik->size_helper() * HeapWordSize);
       return 1;
     }
+    case Bytecodes::_newarray: case Bytecodes::_anewarray: return jit_new_array(cp, c, pc, out);
     case Bytecodes::_invokestatic: case Bytecodes::_invokespecial: case Bytecodes::_invokevirtual: {
       if (Bytecodes::code_at(m, pc) == Bytecodes::_invokehandle) return 0;
       u2 index = Bytes::get_native_u2(pc + 1);
@@ -737,6 +754,7 @@ static address jit_compile(Method* m) {
   w.mark = (uint32_t) markWord::prototype().value();
   w.thread_tlab_top = UseTLAB ? in_bytes(JavaThread::tlab_top_offset()) : -1;
   w.thread_tlab_end = UseTLAB ? in_bytes(JavaThread::tlab_end_offset()) : -1;
+  jit_alloc_offsets(&w);
   char why[300];
   int module_len = 0, monitors = 0, site_count = 0;
   int* sites = nullptr;

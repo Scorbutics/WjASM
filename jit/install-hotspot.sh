@@ -74,6 +74,43 @@ for v in ('<true, true>', '<true, false>', '<false, false>'):
 open(p, 'w').write(s)
 print('jit: main_loop has one interpreter')
 EOF3
+# Recursive fast locking: the compiled code pushes an object it holds again on the thread's lock stack, as C1's
+# does, and the runtime must then read such a run as C1's platforms do (else a recursive lock inflates the object).
+python3 - "$Z/vm_version_zero.hpp" <<'EOF4'
+import sys
+p = sys.argv[1]; s = open(p).read()
+if 'supports_recursive_fast_locking' in s:
+    print('jit: vm_version_zero.hpp already has recursive fast locking'); sys.exit(0)
+a = '  constexpr static bool supports_stack_watermark_barrier() { return true; }\n'
+assert s.count(a) == 1
+s = s.replace(a, a + '  constexpr static bool supports_recursive_fast_locking() { return true; }\n')
+open(p, 'w').write(s)
+print('jit: vm_version_zero.hpp has recursive fast locking')
+EOF4
+# The VM's barriers. wasm has one fence, atomic.fence, which V8 compiles to an mfence on x86: 19 ns on a cloud Xeon,
+# in every allocation and every interpreted return (their storestore), where C++ for x86 needs no instruction. So
+# they ask what machine this is (jit_order.inline.hpp). Weakly ordered, or -Djit.order=false: the fence, as before.
+python3 - "$S/deps/jdksrc/src/hotspot/os_cpu/linux_zero/orderAccess_linux_zero.hpp" <<'EOF5'
+import sys
+p = sys.argv[1]; s = open(p).read()
+if 'wjasm_weak_memory' in s:
+    print('jit: orderAccess_linux_zero.hpp already asks the machine'); sys.exit(0)
+a = '#else              // ----------------------------------------------------\n'
+assert s.count(a) == 1
+s = s.replace(a, """#elif defined(__wasm__) // -----------------------------------------------
+
+// cpu/zero/jit_order.inline.hpp (jit/hotspot): 0 on a machine with x86's order, where only a store and a later
+// load need an instruction: a locked exchange, half an mfence's price. The branch also keeps wasm-opt and V8 from
+// moving memory accesses across.
+extern "C" int wjasm_weak_memory;
+extern __thread int wjasm_barrier_word;
+#define LIGHT_MEM_BARRIER do { __asm __volatile ("":::"memory"); if (wjasm_weak_memory != 0) __sync_synchronize(); } while (0)
+#define FULL_MEM_BARRIER  do { if (wjasm_weak_memory != 0) __sync_synchronize(); else (void) __atomic_exchange_n(&wjasm_barrier_word, 1, __ATOMIC_SEQ_CST); } while (0)
+
+""" + a)
+open(p, 'w').write(s)
+print('jit: orderAccess_linux_zero.hpp asks the machine')
+EOF5
 # The link: a table that can grow, and the JS that instantiates compiled code on each thread.
 python3 - "$S/build.sh" <<'EOF'
 import sys

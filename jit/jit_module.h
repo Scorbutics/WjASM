@@ -13,8 +13,10 @@ enum {
   WJIT_STATIC = 1,    // a static field, or a call that only reads one: a: where its holder's mirror is (an oop*), b: offset, t
   WJIT_ELEMENT,       // ldc, resolved: a: where the resolved references are (an oop*), b: the element's offset in them
   WJIT_MIRROR,        // ldc of a class: a: where its mirror is (an oop*)
-  WJIT_CLASS,         // checkcast / instanceof: a: the Klass*, b: its super_check_offset, c: 1 when that decides alone
+  WJIT_CLASS,         // checkcast / instanceof: a: the Klass*, b: its super_check_offset, c: 1 when that decides alone;
+                      // when it does not, m: its slot in the hashed secondary supers, plus 1 (0: only the helper decides)
   WJIT_NEW,           // a: the Klass* (initialized, fast to allocate), b: its instances' size in bytes
+  WJIT_NEW_ARRAY,     // newarray / anewarray: a: the array's Klass*, b: its elements' offset, c: their size's log2
   WJIT_CALL,          // a: the Method*, or its vtable entry's offset in the receiver's Klass, plus 1
   WJIT_OBJECT_INIT,   // Object.<init> (nothing to do for a class without a finalizer). a: the Method*
   WJIT_GETTER,        // a call that returns a field: c: its offset, t; a: as WJIT_CALL; b: the Method* to expect there
@@ -53,6 +55,15 @@ typedef struct WjitMethod {
   int card_shift, element_klass, secondary_cache, klass_flags, klass_mirror;  // the offsets are in a Klass
   uint32_t finalizer_bit, mark;                // in klass_flags; a new object's mark word
   int thread_tlab_top, thread_tlab_end;        // offsets in the JavaThread; -1: the helper allocates
+  // A reference's store into an array of another class than its own: 0: only the helper checks it. Offsets in a Klass.
+  int super_check_offset, secondary_supers, secondary_bitmap;
+  // The uncontended lock: the thread's lock stack (the offset of its top in the JavaThread, and the top's value
+  // when it is full; 0: the helper locks).
+  int lock_stack_top;
+  uint32_t lock_stack_end;
+  uint32_t weak_memory;  // where an int says whether an allocation needs a fence on this machine; 0: always
+  // Monitor slots of the frame taken when the method's code starts (1: a synchronized method's own, the first).
+  int locks_at_entry;
 } WjitMethod;
 
 // A module importing env.memory and env.jit_{poll,op,throw,handler,bail,fmod,resume,site_kind,invoke_k}, exporting

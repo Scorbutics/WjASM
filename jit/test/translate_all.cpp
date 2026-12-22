@@ -77,7 +77,12 @@ static int resolved(void* c, int bci, WjitInline* out) {
     case 18: case 19: out->kind = bci & 1 ? WJIT_ELEMENT : WJIT_MIRROR; return 1;
     case 178: case 179: out->kind = WJIT_STATIC; out->t = cp.descriptor_of(ref())[0]; return 1;
     case 187: out->kind = WJIT_NEW; out->b = bci & 1 ? 8 : 40; return 1;
-    case 192: case 193: out->kind = WJIT_CLASS; return 1;
+    case 188: case 189: {
+      static const uint32_t log2[] = {0, 1, 2, 3, 0, 1, 2, 3};  // newarray's types, from 4 (boolean)
+      out->kind = WJIT_NEW_ARRAY; out->c = p[0] == 188 ? log2[p[1] - 4] : 2; out->b = out->c == 3 ? 16 : 12;
+      return 1;
+    }
+    case 192: case 193: out->kind = WJIT_CLASS; out->m = !out->c && (bci & 2) ? (uint32_t) (bci & 31) + 1 : 0; return 1;
     case 182: case 183: case 184: {
       std::string d = cp.descriptor_of(ref());
       char r = d[d.find(')') + 1];
@@ -188,6 +193,7 @@ int main(int argc, char** argv) {
             m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
             m.card_base = 0x2000; m.card_shift = 9; m.element_klass = 80; m.secondary_cache = 24; m.klass_flags = 20;
             m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208;
+            if (all % 8 != 7) { m.super_check_offset = 16; m.secondary_supers = 28; m.secondary_bitmap = 84; m.lock_stack_top = 300; m.lock_stack_end = 340; m.weak_memory = 0x3000; }
             int mlen = 0, monitors = 0, nsites = 0;
             int* sites = nullptr;
             char why[300];

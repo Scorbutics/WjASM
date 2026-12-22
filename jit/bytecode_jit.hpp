@@ -23,7 +23,8 @@
 // are an instance field's loads and a primitive one's stores, once resolved (`field`): the Serial GC puts
 // no barrier on either. So is, once the VM has resolved it (`resolved`, jit_module.h's WjitInline), the
 // common case of the rest: a static field, a constant, a class check, an allocation in the thread's
-// buffer, a reference's store with its card mark, a getter. The uncommon case calls `op`. A resolved call
+// buffer (arrays too), a reference's store with its card mark, a getter, an uncontended lock (LOCKS, in
+// translate_alloc.inc). The uncommon case calls `op`. A resolved call
 // goes to `invoke`, which is given the method or the vtable entry: nothing is looked up again. What is
 // compiled in are Klass*, Method* and the addresses of oop handles, all of which outlive the method.
 //
@@ -67,6 +68,8 @@ struct Layout {
   int card_shift = 0, element_klass = 0, secondary_cache = 0, klass_flags = 0, klass_mirror = 0;
   uint32_t finalizer_bit = 0, mark = 0;
   int tlab_top = -1, tlab_end = -1;
+  int super_check_offset = 0, secondary_supers = 0, secondary_bitmap = 0, lock_stack_top = 0;
+  uint32_t lock_stack_end = 0, weak_memory = 0;
 };
 
 struct Handler { int start, end, handler; };
@@ -93,6 +96,7 @@ struct MethodIn {
   // a method that may be compiled in place of a call to it (WjitInline's m); null: not that one
   std::function<std::shared_ptr<MethodIn>(uint32_t m)> callee;
   std::vector<Handler> handlers;
+  int locks_at_entry = 0;
   Layout layout;
   uint32_t poll_bit = 1;
   // Imports (their function indices in the module).

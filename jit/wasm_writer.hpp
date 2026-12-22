@@ -143,12 +143,12 @@ constexpr uint8_t unreachable = 0x00, block = 0x02, loop = 0x03, if_ = 0x04, els
   i32_load16_s = 0x2e, i32_load16_u = 0x2f, i32_store = 0x36, i64_store = 0x37, f32_store = 0x38, f64_store = 0x39,
   i32_store8 = 0x3a, i32_store16 = 0x3b,
   i32_const = 0x41, i64_const = 0x42, f32_const = 0x43, f64_const = 0x44,
-  i32_eqz = 0x45, i32_eq = 0x46, i32_ne = 0x47, i32_lt_s = 0x48, i32_lt_u = 0x49, i32_gt_s = 0x4a, i32_le_s = 0x4c, i32_ge_s = 0x4e,
+  i32_eqz = 0x45, i32_eq = 0x46, i32_ne = 0x47, i32_lt_s = 0x48, i32_lt_u = 0x49, i32_gt_s = 0x4a, i32_gt_u = 0x4b, i32_le_s = 0x4c, i32_ge_s = 0x4e,
   i32_ge_u = 0x4f,
   i64_eqz = 0x50, i64_eq = 0x51, i64_ne = 0x52, i64_lt_s = 0x53, i64_gt_s = 0x55,
   f32_eq = 0x5b, f32_ne = 0x5c, f32_lt = 0x5d, f32_gt = 0x5e, f32_le = 0x5f, f32_ge = 0x60,
   f64_eq = 0x61, f64_ne = 0x62, f64_lt = 0x63, f64_gt = 0x64, f64_le = 0x65, f64_ge = 0x66,
-  i32_add = 0x6a, i32_sub = 0x6b, i32_mul = 0x6c, i32_div_s = 0x6d, i32_rem_s = 0x6f, i32_and = 0x71, i32_or = 0x72,
+  i32_add = 0x6a, i32_sub = 0x6b, i32_mul = 0x6c, i32_popcnt = 0x69, i32_div_s = 0x6d, i32_rem_s = 0x6f, i32_and = 0x71, i32_or = 0x72,
   i32_xor = 0x73, i32_shl = 0x74, i32_shr_s = 0x75, i32_shr_u = 0x76,
   i64_add = 0x7c, i64_sub = 0x7d, i64_mul = 0x7e, i64_div_s = 0x7f, i64_rem_s = 0x81, i64_and = 0x83, i64_or = 0x84,
   i64_xor = 0x85, i64_shl = 0x86, i64_shr_s = 0x87, i64_shr_u = 0x88,
@@ -162,6 +162,9 @@ constexpr uint8_t unreachable = 0x00, block = 0x02, loop = 0x03, if_ = 0x04, els
 constexpr uint8_t void_ = 0x40;
 // 0xfc-prefixed: the saturating truncations, which are Java's f2i, d2i, f2l, d2l (NaN gives 0).
 constexpr uint8_t prefix_fc = 0xfc;
+constexpr uint32_t memory_fill = 11;
+// 0xfe-prefixed: atomics.
+constexpr uint8_t prefix_fe = 0xfe, atomic_fence = 0x03, i32_atomic_cmpxchg = 0x48;
 constexpr uint32_t i32_trunc_sat_f32_s = 0, i32_trunc_sat_f64_s = 2, i64_trunc_sat_f32_s = 4, i64_trunc_sat_f64_s = 6;
 }  // namespace op
 
