@@ -335,3 +335,40 @@ Both together (nine rounds in rotating order, laptop, first visit; the middle co
 
 Open: with the new bridge there are more short pauses in mid-drag (gaps of 42 ms or more in twelve drags:
 9.5 a run against 4.5; two snapshots of each, two runs each, from 4 to 17 a run). Not explained, and few runs.
+
+## Random programs (2026-12-22)
+
+`jit/test/fuzz.sh <site> [count | seeds | from-to]` writes random Java programs, runs them on HotSpot and on
+the site, and compares every answer: values, exceptions with their messages, traces and line numbers, the
+order of side effects, the state of the heap after each round, and that no lock is left held. A seed always
+gives the same program. Exit 0: the same; 1: different; 2: could not run.
+
+- **What is in a program** (`jit/test/fuzz/FuzzGen.java`, tables of templates: add a line for what you
+  compile): static, virtual, interface, private, synchronized, recursive and small methods calling each other;
+  lambdas and method handles; `Unsafe`, `VarHandle`, `Atomic*`, Math, bits, `arraycopy`; nested locks; every
+  kind of loop, switch and handler. Exceptions and nulls come at points chosen by the round
+  (`Rt.SB.tick`, `nz`, `ix`), quiet rounds first, so compiled code meets what it was not compiled with.
+  Young collections are frequent, and some objects are old before compiled code stores into them.
+  Odd seeds also run in three threads that share a lock and counters.
+- **Program 0** (`F0.java`) is written by hand: stack overflows, contended locks, wait and notify, memory
+  ordering, unbalanced monitors, tables of edge values, class initialisation, loops entered once.
+- **Property sets** (`FuzzRun.CONFIGS`): compiled early, late, at link time, without `jit.inline`, without
+  `jit.callees`, the JDK too, small thread buffers, G1; and `snap`, `snapjdk`: threads stopped inside compiled
+  methods (waiting, or at a `monitorenter`), snapshotted, and gone on with in a new process.
+  Switches of your own: `FUZZ_PROPS="-Djit.x=false"`. More of what you changed: `FUZZ_ONLY="lock alloc"`.
+- **When it differs**, it names the seed, the method, the property sets and the first round that differs, and
+  keeps the source; `FUZZ_REDUCE=300` makes the program small.
+- **HotSpot runs three ways** (interpreter, C1, C2); an answer that they do not agree on is left out and said.
+- **That it can fail** was checked by breaking the engine's code on its way to V8 (a patched `java.js`):
+  `lushr` as `lshr`, a bounds check off by one, and no card marks are each reported within 8 programs.
+
+It uses `-XX:+UseSerialGC`, as `bench/` and the page do. JDK 27 picks G1 by default, and with G1 the JIT puts
+no reference store in place: `jvm.sh` and `snap.sh` had never run that code; they use Serial now too.
+
+Known differences, reported only with `FUZZ_STRICT=1`:
+- Zero's interpreter says "/ by long zero" where HotSpot says "/ by zero", and gives no message to an
+  `ArrayStoreException` from `aastore`.
+- A loop without a call, interpreted, never polls (`DO_BACKEDGE_CHECKS` in bytecodeInterpreter.cpp): a
+  collection in another thread waits until it ends, for ever if that thread is the one to end it. Compiled code polls.
+- A compiled method that returns with a monitor held (javac never writes one) returns, and the object stays
+  locked; HotSpot and Zero's interpreter unlock it and throw `IllegalMonitorStateException`.

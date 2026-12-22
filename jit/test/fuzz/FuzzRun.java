@@ -90,6 +90,7 @@ public class FuzzRun {
 
   /** Compiles sources (name -> text); the names that javac refuses, with why. */
   static Map<String, String> compile(Path classes, Map<String, String> sources) throws IOException {
+    if (sources.isEmpty()) return Map.of();
     Files.createDirectories(classes);
     JavaCompiler javac = ToolProvider.getSystemJavaCompiler(); DiagnosticCollector<JavaFileObject> d = new DiagnosticCollector<>();
     List<JavaFileObject> units = new ArrayList<>();
@@ -148,8 +149,8 @@ public class FuzzRun {
     site = Path.of(args[0]).toAbsolutePath().toString();
     if (!Files.exists(Path.of(site, "java.wasm"))) { say("no java.wasm in " + site); System.exit(2); }
     List<Integer> seeds = new ArrayList<>();
-    if (args.length == 1) for (int i = 1; i <= 12; i++) seeds.add(i);
-    else if (args.length == 2 && args[1].matches("\\d+")) for (int i = 1; i <= Integer.parseInt(args[1]); i++) seeds.add(i);
+    if (args.length == 1) for (int i = 0; i <= 12; i++) seeds.add(i);
+    else if (args.length == 2 && args[1].matches("\\d+")) for (int i = 0; i <= Integer.parseInt(args[1]); i++) seeds.add(i);
     else for (int i = 1; i < args.length; i++) {
       String[] ab = args[i].split("-"); int from = Integer.parseInt(ab[0]), to = ab.length > 1 ? Integer.parseInt(ab[1]) : from;
       for (int k = from; k <= to; k++) seeds.add(k);
@@ -165,6 +166,7 @@ public class FuzzRun {
   static int campaign(List<Integer> seeds, List<String> configs) throws Exception {
     Path classes = B.resolve("classes"); delete(classes); support(classes);
     Map<String, FuzzGen> gens = new LinkedHashMap<>(); Map<String, String> sources = new LinkedHashMap<>();
+    boolean fixed = seeds.remove((Integer) 0);
     for (int s : seeds) { FuzzGen g = new FuzzGen(s, FOCUS); gens.put(g.P, g); sources.put(g.P, g.source(new BitSet())); }
     for (Map<String, String> bad; !(bad = compile(classes, sources)).isEmpty(); ) {
       for (var e : bad.entrySet()) { say("not a Java program (the generator's fault, left out): " + e.getKey() + " " + e.getValue()); sources.remove(e.getKey()); gens.remove(e.getKey()); }
@@ -181,12 +183,13 @@ public class FuzzRun {
 
     List<List<String>> batches = new ArrayList<>(); List<String> names = new ArrayList<>(sources.keySet());
     for (int i = 0; i < names.size(); i += BATCH) batches.add(names.subList(i, Math.min(names.size(), i + BATCH)));
+    if (fixed) batches.add(0, List.of("F0"));
     ExecutorService pool = Executors.newFixedThreadPool(JOBS); List<String> flaky = new ArrayList<>();
     List<Future<Map<String, String>>> run = new ArrayList<>(), snap = new ArrayList<>(); List<List<String>> snapProgs = new ArrayList<>();
     boolean anyRun = configs.stream().anyMatch(c -> !c.startsWith("snap")), anySnap = configs.stream().anyMatch(c -> c.startsWith("snap"));
     for (List<String> b : batches) {
       run.add(pool.submit(() -> anyRun ? steady(classes, "run", b, new String[0], flaky) : Map.<String, String>of()));
-      List<String> t = b.stream().filter(p -> gens.get(p).mt).limit(4).toList(); snapProgs.add(t);
+      List<String> t = b.stream().filter(p -> gens.containsKey(p) && gens.get(p).mt).limit(4).toList(); snapProgs.add(t);
       snap.add(pool.submit(() -> anySnap && !t.isEmpty() ? steady(classes, "nosnap", t, new String[0], flaky) : Map.<String, String>of()));
     }
     List<Future<List<Failure>>> tests = new ArrayList<>(); Map<String, Integer> count = new ConcurrentHashMap<>();
@@ -212,7 +215,7 @@ public class FuzzRun {
     List<Failure> all = new ArrayList<>();
     try { for (var f : tests) all.addAll(f.get()); } catch (ExecutionException e) { say("could not run: " + e.getCause()); pool.shutdownNow(); return 2; }
     if (!flaky.isEmpty()) say("left out, HotSpot does not answer the same twice: " + flaky);
-    say(sources.size() + " programs, " + gens.values().stream().mapToInt(g -> g.methods.size()).sum() + " methods, " + count.values().stream().mapToInt(x -> x).sum() + " answers the same: " + new TreeMap<>(count));
+    say((sources.size() + (fixed ? 1 : 0)) + " programs, " + gens.values().stream().mapToInt(g -> g.methods.size()).sum() + " methods, " + count.values().stream().mapToInt(x -> x).sum() + " answers the same: " + new TreeMap<>(count));
     if (count.values().stream().mapToInt(x -> x).sum() == 0 && !self) { say("nothing ran on " + site + ":"); if (!all.isEmpty()) say(tail(all.get(0).result.err)); pool.shutdownNow(); return 2; }
     if (self) {
       Set<String> seen = all.stream().map(f -> f.prog).collect(Collectors.toSet());
@@ -226,8 +229,8 @@ public class FuzzRun {
     say(all.size() + " differences in " + by.size() + " programs");
     int shown = 0;
     for (var e : by.entrySet()) {
-      int seed = gens.get(e.getKey()).seed; Set<String> ids = new LinkedHashSet<>(), cs = new LinkedHashSet<>(); for (Failure f : e.getValue()) { ids.add(f.id); cs.add(f.config); }
-      say("\nDIFFERENT seed " + seed + ": " + ids + " under " + cs);
+      Set<String> ids = new LinkedHashSet<>(), cs = new LinkedHashSet<>(); for (Failure f : e.getValue()) { ids.add(f.id); cs.add(f.config); }
+      say("\nDIFFERENT seed " + e.getKey().substring(1) + ": " + ids + " under " + cs);
       if (shown++ < Integer.parseInt(env("FUZZ_SHOW", "4"))) explain(classes, gens.get(e.getKey()), e.getValue().get(0));
     }
     pool.shutdownNow();
@@ -237,7 +240,7 @@ public class FuzzRun {
   /** Runs the one method alone, in full; keeps the source; makes it small when asked. */
   static void explain(Path classes, FuzzGen g, Failure f) throws Exception {
     Path dir = B.resolve("fail/" + f.prog); delete(dir); Files.createDirectories(dir);
-    Files.writeString(dir.resolve(f.prog + ".java"), g.source(new BitSet())); Files.writeString(dir.resolve("stderr.txt"), f.result.err); Files.writeString(dir.resolve("stdout.txt"), f.result.out);
+    if (g != null) Files.writeString(dir.resolve(f.prog + ".java"), g.source(new BitSet())); Files.writeString(dir.resolve("stderr.txt"), f.result.err); Files.writeString(dir.resolve("stdout.txt"), f.result.out);
     say("  " + f.id + " " + f.what + " " + config(f.config) + "; kept in " + dir);
     if (!f.what.equals("differs")) say(tail(f.result.err).indent(4).stripTrailing());
     String mode = f.config.startsWith("snap") ? "nosnap" : "run";
@@ -253,7 +256,7 @@ public class FuzzRun {
       int from = Math.max(0, k - 60);
       say("  alone (" + only + "), first difference in: " + p.substring(0, p.indexOf(':') < 0 ? Math.min(p.length(), 60) : p.indexOf(':')) + "\n    HotSpot: ..." + p.substring(from, Math.min(p.length(), k + 160)) + "\n    WjASM:   ..." + q.substring(Math.min(from, q.length()), Math.min(q.length(), k + 160)));
       Files.writeString(dir.resolve("hotspot.txt"), h.out); Files.writeString(dir.resolve("wjasm.txt"), w.out); Files.writeString(dir.resolve("stderr.txt"), w.err);
-      if (!env("FUZZ_REDUCE", "").isEmpty()) reduce(g, f, only.contains("only") ? new String[]{only} : new String[0], mode, dir);
+      if (g != null && !env("FUZZ_REDUCE", "").isEmpty()) reduce(g, f, only.contains("only") ? new String[]{only} : new String[0], mode, dir);
       return;
     }
   }

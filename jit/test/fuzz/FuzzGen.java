@@ -333,7 +333,7 @@ public class FuzzGen {
     int k = 3 + r.nextInt(6);
     for (int i = 0; i < k; i++) {
       char t = "IIIJJDFZTAABCNOOiijdyhVWcbs".charAt(r.nextInt(27)); String v = "a" + i;
-      out.add("    " + type(t) + " " + v + " = "); out.add(expr(t, 1, c)); out.add(";\n");
+      Node d = node(""); d.parts.add("    " + type(t) + " " + v + " = "); d.parts.add(expr(t, 1, c)); d.parts.add(";\n"); out.add(d);
       c.vars.add(new Var(t, v, true, false));
     }
     c.size = 0;
