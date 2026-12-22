@@ -417,17 +417,16 @@ class Translator {
   static uint8_t store_op(char k) { return k == 'J' ? op::i64_store : k == 'F' ? op::f32_store : k == 'D' ? op::f64_store : op::i32_store; }
 
   static int words(const std::vector<char>& s, size_t n) { int w = 0; for (size_t x = 0; x < n; x++) w += size_of(s[x]); return w; }
-  // Frame addresses: a stack entry, the next free stack word (tos), a local. The frame is of one piece, so with one_base_
+  // Frame addresses: a stack entry, the next free stack word (tos), a local. The frame is of one piece, so with calls.on
   // all are the lowest address, sp_, and a constant. at_*: the address but for the offset returned, for a load or a store.
-  bool one_base_ = false;
   int sb_at_ = 0, ist_at_ = 0, frame_at_ = 0, zero_at_ = 0, locals_at_ = 0;
   void below(uint32_t base, int at, int off) {  // the address off bytes below base, which is `at` above sp_
-    if (one_base_) { get(sp_); i32c(at - off); u8(op::i32_add); return; }
+    if (m_.calls.on) { get(sp_); i32c(at - off); u8(op::i32_add); return; }
     get(base);
     if (off) { i32c(off); u8(op::i32_sub); }
   }
   uint32_t at_below(uint32_t base, int at, int off) {
-    if (one_base_) { get(sp_); return (uint32_t) (at - off); }
+    if (m_.calls.on) { get(sp_); return (uint32_t) (at - off); }
     below(base, at, off);
     return 0;
   }

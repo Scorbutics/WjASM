@@ -264,7 +264,6 @@ static void jit_calls_of(Method* m, JitEntry* e, WjitCalls* c) {
   c->param_words = m->size_of_parameters();
   c->stack_words = m->verifier_max_stack() + Method::extra_stack_entries();
   c->stats = jit_stats ? 1 : 0;
-  c->compact = jit_compact;
   c->extra_size = (int) (offset_of(JitFrame, bailed) - offset_of(JitFrame, resume_exc_bci));
   c->istate_size = (int) align_up(sizeof(BytecodeInterpreter), wordSize);
   c->monitor_size = frame::interpreter_frame_monitor_size() * wordSize;
@@ -286,59 +285,4 @@ static void jit_calls_of(Method* m, JitEntry* e, WjitCalls* c) {
   c->h_method = jit_offset((JitMemberMethod*) nullptr); c->h_vmindex = jit_offset((JitMemberIndex*) nullptr);
   c->h_vmtarget = java_lang_invoke_ResolvedMethodName::vmtarget_offset();
   c->k_vtable = in_bytes(Klass::vtable_start_offset()) + in_bytes(vtableEntry::method_offset()); c->vtable_entry = vtableEntry::size_in_bytes();
-}
-
-// The compact forms (WJIT_COMPACT_*): what a method's prologue and a call of a virtual or interface method do, once, here.
-// Leaves: Asyncify leaves them alone. The Method* called, and above it its table index.
-static inline jlong jit_target(Method* m, JitAsync* async) {
-  ZeroEntry* e = (ZeroEntry*) m->from_interpreted_entry();
-  int fn = e->modules() <= async->seen && !jit_stats ? e->function() : (int) (uintptr_t) &jit_stub;
-  return ((jlong) fn << 32) | (uint32_t) (uintptr_t) m;
-}
-extern "C" EMSCRIPTEN_KEEPALIVE jlong jit_virtual(oopDesc* receiver, int offset, JitAsync* async) {
-  if (receiver == nullptr) return (jlong) (uintptr_t) &jit_npe_stub << 32;
-  return jit_target(*(Method**) ((address) receiver->klass() + offset), async);
-}
-extern "C" EMSCRIPTEN_KEEPALIVE jlong jit_interface(oopDesc* receiver, JitInterfaceCall* call, JitAsync* async) {
-  if (receiver == nullptr) return (jlong) (uintptr_t) &jit_npe_stub << 32;
-  Klass* k = receiver->klass();
-  JitImplementation* i = *jit_implementation_slot(k, call);
-  if (i->klass != k || i->call != call) return (jlong) (uintptr_t) &jit_interface_stub << 32;
-  return jit_target(i->method, async);
-}
-
-// build_frame's work (translate_calls.inc). 0: no frame, how says why.
-extern "C" EMSCRIPTEN_KEEPALIVE int jit_frame(JitEntry* e, JavaThread* thread, intptr_t* locals, JitAsync* async) {
-  if (e->receiver && locals[0] == 0) { async->how = WJIT_NULL; return 0; }
-  intptr_t* bottom = locals - (e->max_locals - 1);
-  intptr_t* zero = bottom - 1 - (offset_of(JitFrame, bailed) - offset_of(JitFrame, resume_exc_bci)) / wordSize;
-  interpreterState istate = (interpreterState) (zero + 1 - jit_header_words);
-  int slots = e->monitors;
-  const int slot_words = frame::interpreter_frame_monitor_size();
-  intptr_t* base = (intptr_t*) istate - slots * slot_words;
-  intptr_t* sp = base - e->stack_words;
-  if (sp < async->limit) { async->how = WJIT_FULL; return 0; }
-  for (int i = e->extra_locals; i > 0; i--) *bottom++ = 0;
-  zero[0] = (intptr_t) thread->top_zero_frame();
-  zero[-1] = 2;  // ZeroFrame::INTERPRETER_FRAME
-  ZeroStack* stack = thread->zero_stack();
-  istate->set_thread(thread);
-  istate->set_prev_link((interpreterState) stack);
-  istate->set_self_link(istate);
-  istate->set_method(e->method);
-  istate->set_locals(locals);
-  ((AotFrame*) ((address) istate + JitLayout::frame_at))->max_locals = e->max_locals;
-  istate->set_mirror(*e->mirror);
-  istate->set_bcp(e->code);
-  istate->set_constants(e->cache);
-  istate->set_oop_temp(nullptr);
-  istate->set_monitor_base((BasicObjectLock*) istate);
-  istate->set_stack_base(base);
-  istate->set_stack(base - 1);
-  istate->set_stack_limit(sp - 1);
-  for (int i = 0; i < slots; i++) ((BasicObjectLock*) (base + i * slot_words))->set_obj(nullptr);
-  if (e->sync) ((BasicObjectLock*) (base + (slots - 1) * slot_words))->set_obj(e->receiver ? cast_to_oop((void*) locals[0]) : *e->mirror);
-  jit_set_top(thread, (ZeroFrame*) zero);
-  stack->set_sp(sp);
-  return 1;
 }

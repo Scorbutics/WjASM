@@ -53,7 +53,7 @@
 // What is out of the ordinary, the caller sees in the word after the Asyncify state, `how` (WJIT_THREW: an
 // exception is pending; WJIT_FULL, WJIT_NULL: no room for the callee's frame, or no receiver, nothing was done and
 // the caller throws), so one load tells both. What each method and each call of a virtual or interface method would repeat
-// is out of line (WJIT_COMPACT_*). A callee that the interpreter finished answers as if it had itself. When a thread parks, each function
+// is out of line. A callee that the interpreter finished answers as if it had itself. When a thread parks, each function
 // writes its state and returns, whoever called it; when it is rewound, each calls again the one it had called
 // (its index is in the JitFrame, its locals are where the arguments were).
 #pragma once
@@ -119,7 +119,6 @@ struct MethodIn {
   uint32_t resume = 0;   // (frame, the helper's result) -> (): the interpreter finishes the method (rewound)
   uint32_t invoke = 0;   // (frame, bci, WjitInline's a, the receiver (1: a static method), tos) -> i32: as op
   WjitCalls calls = {};
-  uint32_t frame = 0, virtual_ = 0, interface = 0;  // imports of the compact forms
   uint32_t fn_type = 0;  // with calls.on: a compiled function's type
   uint32_t site_kind = 0;  // (frame) -> i32: the kind of the site that unwound (from the method's table)
 };

@@ -86,20 +86,20 @@ of the VM's (`jit_stub`), so a caller never has to be compiled again when its ca
 - **`invokedynamic`, `invokehandle`, `invokeBasic`, `linkTo*`**: to their adapter or target directly.
 - **Synchronized methods** are compiled; their lock is taken once the frame is there, and let go on every way out. A method that
   returns with a monitor of a `monitorenter` still locked throws IllegalMonitorStateException.
-- **Out of line** (`-Djit.compact=<bits>`, `WJIT_COMPACT_*`): building the frame and finding a virtual or interface method are the VM's functions,
-  not code in every method. In place, the frame's addresses also stayed live across the method's loops: an empty loop took
-  twice the time.
+- **One base**: locals, monitors, expression stack and header are of one piece, so compiled code reaches all of its frame from
+  the lowest address and a constant. With an address for each part, these stayed live across the method's loops: an empty loop took twice
+  the time, and java.base 7 MB more.
+- **No bcp and no stack pointer** in a new frame: each call and each helper sets them before anything looks at the frame.
 
 | java.base, 61,977 methods | wasm |
 |---|---|
 | before | 111.8 MB |
-| calls direct, all in place | 142.3 MB |
-| the frame out of line | 132.6 MB |
-| all out of line | 130.7 MB |
-| all out of line, but in loops | 131.6 MB |
+| calls direct, an address for each part of the frame | 142.3 MB |
+| calls direct, one base | 135.0 MB |
+| the same, the frame built by a function of the VM's | 125.8 MB |
 
-Frames until a StackOverflowError on the main thread, for a method with one local and one with many: 7,814 and 3,183; before,
-8,596 and 3,305 (HotSpot's interpreter: 9,837 and 2,682).
+The last was tried and left out (commit d05db85 has both): on programs, once warm, code that builds its frame itself took 13% (collections) to 43% (regex) less
+time. Finding a virtual or interface method through a function of the VM's saved 1.9 MB, and was left out too.
 
 Switches: `-Djit.direct=false` (all of it), `-Djit.interfaces=false`, `-Djit.handles=false`, `-Djit.sync=false`.
 Tests: JitProbeCalls, JitProbeFirst (the interface table answers), JitProbeUnresolved (a collection and a stack trace under a

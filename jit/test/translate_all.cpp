@@ -134,7 +134,6 @@ static WjitCalls direct_calls(const char* desc, bool is_static) {
   }
   c.on = 1; c.method = 0x1000; c.cache = 0x1100; c.mirror = 0x1200; c.code = 0x1300; c.entry = 0x1400;
   c.param_words = words; c.stack_words = 8; c.extra_size = 8; c.istate_size = 68; c.frame_at = 36; c.monitor_size = 8; c.o_obj = 4;
-  if (const char* compact = getenv("JIT_COMPACT")) c.compact = atoi(compact);
   c.f_stack = 4; c.f_max_locals = 20; c.f_fn = 44;
   int at = 0;
   for (int* p : {&c.i_locals, &c.i_method, &c.i_mirror, &c.i_self, &c.i_bcp, &c.i_constants, &c.i_oop_temp, &c.i_monitor_base, &c.i_stack_base,

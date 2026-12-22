@@ -27,7 +27,7 @@ for how in "${FLAGS[*]}" "-Djit.threshold=20 -Daot.off=true" "-Djit.eager=true -
   node "$S/snap/jvm-node.js" run "$SITE" "$B" -cp /work/host JitSnapCalls > "$B/calls.txt" 2>&1
   # shellcheck disable=SC2086
   node "$S/snap/jvm-node.js" snapshot "$SITE" "$B" "$B/calls.snap" -Djit=true -XX:+UseSerialGC $how -cp /work/host JitSnapCalls snap > "$B/calls-taken.txt" 2>&1
-  node "$S/snap/jvm-node.js" restore "$SITE" "$B" "$B/calls.snap" > "$B/calls-restored.txt" 2>&1
+  timeout 120 node "$S/snap/jvm-node.js" restore "$SITE" "$B" "$B/calls.snap" > "$B/calls-restored.txt" 2>&1
   rm -f "$B/calls.snap"
   calls() { grep -aE '^(thread|after) ' "$1"; }
   if [ "$(calls "$B/calls.txt" | wc -l)" = 14 ] && diff <(calls "$B/calls.txt") <(calls "$B/calls-restored.txt") > "$B/calls.diff"; then

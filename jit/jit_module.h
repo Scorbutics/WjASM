@@ -33,7 +33,6 @@ typedef struct { int kind; uint32_t a, b, c; char t; uint32_t m, fn; } WjitInlin
 enum { WJIT_INVOKE_BASIC, WJIT_LINK_DIRECT, WJIT_LINK_VIRTUAL };  // linkToStatic and linkToSpecial are alike
 enum { WJIT_LOCK_METHOD = 254, WJIT_UNLOCK_METHOD = 255 };        // jit_op's, with the Java bytecodes
 enum { WJIT_THREW = 1, WJIT_FULL = 2, WJIT_NULL = 3 };  // `how` a direct call ended, when not as usual
-enum { WJIT_COMPACT_FRAME = 1, WJIT_COMPACT_VIRTUAL = 2, WJIT_COMPACT_INTERFACE = 4, WJIT_IN_PLACE_IN_LOOPS = 8, WJIT_ONE_BASE = 16 };
 
 // Calls from compiled code to compiled code without the VM between (bytecode_jit.hpp, CALLS): the method's own
 // frame, which its code builds, and where everything is. Offsets and sizes are in bytes, unless called words.
@@ -42,7 +41,6 @@ typedef struct {
   uint32_t method, cache, mirror, code, entry;  // the frame's constants (mirror: an oop*), and the method's JitEntry
   int param_words, stack_words;
   int stats;                                    // every call through fn_stub, which counts them
-  int compact;                                  // WJIT_COMPACT_*: what is a call of the VM's, not code in place
   int extra_size, istate_size, monitor_size;    // the JitFrame's own words, BytecodeInterpreter, BasicObjectLock
   int frame_at;                                 // the JitFrame in the BytecodeInterpreter
   int o_obj;                                    // in the last: its object
