@@ -538,7 +538,8 @@ back-edge in 64 polls now, on the count's slow path.
 for ever, interpreted or compiled. `Snap.take` now arms every Java thread's poll, and a thread that answers a poll
 parks there. (`snapRequest`, from the host with no Java thread, does not arm them.)
 
-Building the interpreter's frame in one pass, as `jit_enter` does, was tried and left out: no gain beyond noise.
+Having the interpreter itself build its frames in one pass, as `jit_enter` does for compiled code, was tried and left out:
+no gain beyond noise.
 
 **The policy stays.** In a first run of 16 programs, 9,250 methods are called and 765 compiled; what is interpreted is
 nearly all methods below 4,000 calls, not methods that cannot be compiled (in a javac run, 27 % of all entries were of
@@ -555,3 +556,38 @@ every program (4 rounds; time is the geometric mean against the first line):
 A program differs by 10 to 20 % from run to run, so only 2,000 may be real. An earlier comparison of real launches
 ("The threshold", above) had it no faster and the snapshot bigger, so it is not taken. Also tried: a compiled method's
 callees given a head start of 200 calls (780 methods, no difference).
+
+## All of it together (2026-12-22)
+
+The four sections above it (calls, allocation, intrinsics, running loops) are one engine now. bench/README.md has its
+times: 58% less than before on 16 programs once warm, 25% less in a first run.
+
+**java.base, 62,506 methods** (529 synchronized ones are new): 143.0 MB of wasm, from 111.8 for 61,977, 28% more. A run
+compiles some hundreds of methods.
+
+**Where the parts meet**
+- A method that builds its own frame cannot take over the interpreter's. So a loop the interpreter is running gets code apart
+  (`jit_compile`'s `osr_only`), with the old parameters and on the interpreter's frame; its calls go through `jit_invoke_k`.
+  The VM's helpers ask each frame which kind it is (`jit_built_frame`).
+- Every module has the same imports and types, whichever kind it is, or `wjit_merge_modules` would refuse the batch.
+- A synchronized method's own lock is tried by the leaf first (`WJIT_LEAF_LOCK_METHOD`): 249 ns to 31, C1's 20.
+
+**What a review of the whole found**, that no test of the parts had:
+- In a callee compiled in place, `this.next.val` left out the null check of `next`: `is_this` took what replaced `this` on
+  the stack for it. It read, or wrote, low memory where HotSpot throws. `JitProbeNull`.
+- An exception that left a synchronized method parked for a snapshot kept its lock after the restore. `JitSnapThrow`.
+- By reading alone: no fence at the end of a constructor of final fields (C1 has one; it matters on ARM), and two codes for
+  one method when two threads compile it at once. Both changed; neither can be shown by a test here.
+- `jit/test/fuzz` makes both of the first two kinds of program now.
+
+**Every switch off** (`jit.direct jit.intrinsics jit.volatile jit.writes jit.stores jit.arrays jit.locks jit.order jit.osr`, each
+`=false`): the answers are the same, the time is the old one within the noise (+0.6% on a steady host, +7.3% on one that was not, where
+the old build differed from itself by 4.1%), but for `garbage`, about 16% slower; not looked into. Without a switch: the count in
+the Method, the poll at one back-edge in 64, recursive fast locking in the runtime, and the imports looked up once.
+
+**Left, by what it may bring**
+1. Virtual and interface calls, 6 times C1's; the frame's setup is likely the larger part (not measured). Callees with loops or handlers in place.
+2. The first run, 6 times C1's: most of javac's is interpreted below 4,000 calls. A threshold of 2,000 may be worth 5%.
+3. Fast calls inside a loop's code apart, until the method is entered again.
+4. Method handles and lambdas, 18 times C1's.
+5. The interpreter's use of the wasm stack ("Known not to work").
