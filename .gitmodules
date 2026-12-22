@@ -1,0 +1,3 @@
+[submodule "nativelib/sowasm"]
+	path = nativelib/sowasm
+	url = git@github.com:Scorbutics/sowasm.git
