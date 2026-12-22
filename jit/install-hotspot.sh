@@ -146,6 +146,54 @@ edit(zero + '/zeroInterpreter_zero.cpp', 'jit_osr', [
 """),
 ])
 EOF2
+# A thread parks for a snapshot where it waits, and a Java loop need not: Snap.take arms every thread's poll
+# (jvm_snapshot_asked, snap.c), which stays armed while it is asked, and a thread that answers its poll parks.
+python3 - "$S/deps/jdksrc/src/hotspot/share/runtime" <<'EOF3'
+import sys
+d = sys.argv[1]
+def edit(p, reps):
+    s = open(p).read()
+    if 'snapshot_asked' in s:
+        print('jit: %s already parks for a snapshot' % p.split('/')[-1]); return
+    for a, b in reps:
+        assert s.count(a) == 1, a
+        s = s.replace(a, b)
+    open(p, 'w').write(s)
+    print('jit: %s parks for a snapshot' % p.split('/')[-1])
+edit(d + '/safepointMechanism.inline.hpp', [
+("""// Caller is responsible for using a memory barrier if needed.
+inline void SafepointMechanism::ThreadData::set_polling_page(""", """// A snapshot is being taken (snap/snap.c; not linked into a build without snapshots).
+extern "C" int snap_asked(void) __attribute__((weak));
+inline bool snapshot_asked() { return snap_asked != nullptr && snap_asked() != 0; }
+
+// Caller is responsible for using a memory barrier if needed.
+inline void SafepointMechanism::ThreadData::set_polling_page("""),
+("  return global_poll() || thread->handshake_state()->has_operation() JFR_ONLY(", "  return global_poll() || snapshot_asked() || thread->handshake_state()->has_operation() JFR_ONLY("),
+("  if (global_poll() || // Safepoint\n", "  if (global_poll() || // Safepoint\n      snapshot_asked() ||\n"),
+])
+edit(d + '/safepointMechanism.cpp', [
+('#include "runtime/stackWatermarkSet.hpp"\n', '#include "runtime/stackWatermarkSet.hpp"\n#include "runtime/threadSMR.inline.hpp"\n'),
+("""  JFR_ONLY(Jfr::check_and_process_sample_request(thread);)
+  update_poll_values(thread);
+""", """  JFR_ONLY(Jfr::check_and_process_sample_request(thread);)
+  if (snapshot_asked()) {  // a wait that does not wait: it parks there (__wrap_emscripten_futex_wait, snap.c)
+    static volatile int never = 0;
+    emscripten_futex_wait(&never, 1, 0);
+  }
+  update_poll_values(thread);
+"""),
+("""void SafepointMechanism::initialize_header(""", """extern "C" void jvm_snapshot_asked(void) {
+  Thread* self = Thread::current_or_null();
+  if (self == nullptr) return;
+  for (JavaThreadIteratorWithHandle jtiwh; JavaThread* t = jtiwh.next(); )
+    if (t != self) SafepointMechanism::arm_local_poll_release(t);
+}
+
+void SafepointMechanism::initialize_header("""),
+])
+p = d + '/safepointMechanism.cpp'; s = open(p).read()
+if 'emscripten/threading.h' not in s: open(p, 'w').write(s.replace('#include "runtime/threadSMR.inline.hpp"\n', '#include "runtime/threadSMR.inline.hpp"\n#include <emscripten/threading.h>\n'))
+EOF3
 # The interpreter's frame in one pass, as jit_enter's: a store for each word, no stack pointer in memory between.
 # Without room, and for a synchronized or native method, as before. (No barrier: aot_enter_k.)
 python3 - "$Z/zeroInterpreter_zero.cpp" <<'EOF3'

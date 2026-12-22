@@ -16,7 +16,7 @@ javac -d "$B" "$S/probes/Snap.java" "$S"/jit/test/JitProbe*.java || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
 probe() {
   local c="$1" n="$2" label="$3"; shift 3
-  node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true "$@" \
+  timeout -k 10 "${JVM_TIMEOUT:-300}" node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true "$@" \
     ${JIT_LOG:+-Djit.log=true} ${JIT_PROPS:-} -cp /work/host "$c" > "$B/$n.jit.txt" 2> "$B/$n.jit.err"
   if [[ -s "$B/$c.host.txt" ]] && diff -a "$B/$c.host.txt" "$B/$n.jit.txt" > "$B/$n.diff"; then
     echo "$label: $(wc -l < "$B/$c.host.txt") answers, all the host JVM's"

@@ -207,12 +207,7 @@ public class JitProbeOsr {
     Thread s = new Thread(() -> said[1] = spins());
     w.start(); s.start();
     while (at < 2) Thread.sleep(5);
-    if (take) {
-      System.loadLibrary("snap");
-      // A thread parks for a snapshot where it waits: the spinning one, at a safepoint in its loop.
-      Thread g = new Thread(() -> { while (!stop) { System.gc(); Thread.yield(); } });
-      g.setDaemon(true); g.start();
-    }
+    if (take) System.loadLibrary("snap");  // the spinning thread parks at its loop's poll: nothing else stops it
     long sum = 0; int restored = -1; Object kept = new StringBuilder("kept");
     for (int i = 0; i < N; i++) { sum += i * 3L; if (i == N - 1000 && take) restored = Snap.take(); }
     if (take) System.out.println("Snap.take() = " + restored);
