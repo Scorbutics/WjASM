@@ -16,7 +16,7 @@ javac -d "$B" "$S"/jit/test/JitProbe*.java || exit 2
 # probe CLASS NAME LABEL options...: compared with CLASS.host.txt; its report in NAME.report
 probe() {
   local c="$1" n="$2" label="$3"; shift 3
-  node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true "$@" \
+  node "$S/snap/jvm-node.js" run "$SITE" "$B" -Duser.language=en -Duser.country=US -Djit=true -XX:+UseSerialGC "$@" \
     ${JIT_LOG:+-Djit.log=true} ${JIT_PROPS:-} -cp /work/host "$c" > "$B/$n.jit.txt" 2> "$B/$n.jit.err"
   if [[ -s "$B/$c.host.txt" ]] && diff -a "$B/$c.host.txt" "$B/$n.jit.txt" > "$B/$n.diff"; then
     echo "$label: $(wc -l < "$B/$c.host.txt") answers, all the host JVM's"
@@ -38,6 +38,8 @@ for c in JitProbe JitProbeObjects JitProbeUnresolved; do start "$c" "$c" "$c" -D
 for how in jit.inline=true jit.callees=false jit.inline=false; do
   start JitProbeHot "JitProbeHot.$how" "JitProbeHot ($how)" -Djit.threshold=20 -Djit.only=JitProbeHot "-D$how"
 done
+# The default collector is G1, with which a reference's store always goes through the VM; bench/ and the page use Serial.
+start JitProbeHot "JitProbeHot.g1" "JitProbeHot (G1)" -XX:-UseSerialGC -XX:+UseG1GC -Djit.threshold=20 -Djit.only=JitProbeHot
 # Calls between compiled methods, and with each part of them off.
 for how in jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
   start JitProbeCalls "JitProbeCalls.$how" "JitProbeCalls ($how)" -Djit.threshold=20 -Djit.only=JitProbeCalls "-D$how"

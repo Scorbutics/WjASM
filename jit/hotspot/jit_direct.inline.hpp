@@ -17,6 +17,11 @@ extern "C" jlong jit_stub(JavaThread* thread, intptr_t* locals, volatile uintptr
   address entry = m->from_interpreted_entry();
   bool compiled = ((ZeroEntry*) entry)->entry_point() == (address) jit_entry;
   if (!compiled && m->is_method_handle_intrinsic()) {
+    vmIntrinsics::ID id = m->intrinsic_id();
+    if ((id == vmIntrinsics::_linkToSpecial || id == vmIntrinsics::_linkToVirtual || id == vmIntrinsics::_linkToInterface) && locals[0] == 0) {
+      jit_async.how = WJIT_NULL;  // the first argument is the receiver; the caller throws with them all still on its stack
+      return 0;
+    }
     intptr_t* tos = locals - m->size_of_parameters();
     Method* target = jit_handle_target(m, &tos);
     if (target != nullptr) {
@@ -248,6 +253,7 @@ struct JitLayout {  // a friend of BytecodeInterpreter (jit/install-hotspot.sh)
 const int JitLayout::frame_at = offset_of(BytecodeInterpreter, _thread);
 
 static void jit_calls_of(Method* m, JitEntry* e, WjitCalls* c) {
+  c->a_parked = (int) offset_of(JitAsync, parked);  // whoever makes the calls
   if (!jit_direct) return;
   c->on = 1;
   c->method = (uint32_t) (uintptr_t) m;
@@ -270,7 +276,7 @@ static void jit_calls_of(Method* m, JitEntry* e, WjitCalls* c) {
   c->t_sp = c->t_stack + in_bytes(ZeroStack::sp_offset());
   c->m_entry = in_bytes(Method::from_interpreted_offset());
   c->e_fn = in_bytes(ZeroEntry::function_offset()); c->e_need = in_bytes(ZeroEntry::modules_offset());
-  c->a_how = (int) offset_of(JitAsync, how); c->a_parked = (int) offset_of(JitAsync, parked);
+  c->a_how = (int) offset_of(JitAsync, how);
   c->a_seen = (int) offset_of(JitAsync, seen); c->a_limit = (int) offset_of(JitAsync, limit);
   c->fn_stub = (int) (uintptr_t) &jit_stub; c->fn_npe = (int) (uintptr_t) &jit_npe_stub; c->fn_interface = (int) (uintptr_t) &jit_interface_stub;
   c->interfaces = (uint32_t) (uintptr_t) jit_implementations;

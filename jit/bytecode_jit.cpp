@@ -782,7 +782,7 @@ class Translator {
     int m = (int) spills_.size();
     for (int k = 0; k < m; k++) { u8(op::block); u8(op::void_); }
     if (m > 0) {
-      get(P_ASYNC); i32c(1); mem(op::i32_store, 2, m_.calls.on ? (uint32_t) m_.calls.a_parked : 4);  // this thread parks with compiled frames
+      get(P_ASYNC); i32c(1); mem(op::i32_store, 2, (uint32_t) m_.calls.a_parked);  // this thread parks with compiled frames
       get(P_FRAME); get(spill_id_); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_kind);
       get(P_FRAME); get(exc_bci_); mem(op::i32_store, 2, (uint32_t) m_.layout.resume_bci);
       if (m_.calls.on) { get(P_FRAME); get(fn_); mem(op::i32_store, 2, (uint32_t) m_.calls.f_fn); }

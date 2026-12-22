@@ -123,6 +123,7 @@ static int callee(void*, uint32_t m, WjitMethod* out) {
 // Direct calls (WjitCalls), unless JIT_DIRECT=0: the offsets are made up, but apart.
 static WjitCalls direct_calls(const char* desc, bool is_static) {
   WjitCalls c{};
+  c.a_parked = 8;
   const char* off = getenv("JIT_DIRECT");
   if (off != nullptr && strcmp(off, "0") == 0) return c;
   int words = is_static ? 0 : 1;
