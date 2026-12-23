@@ -168,6 +168,7 @@ static void jit_put_result(JitFrame* jf, int bci, intptr_t* tos) {
 }
 
 // invokedynamic and invokehandle, resolved: a call of the adapter the VM made for the site.
+static bool jit_link_site(Method* intrinsic, WjitInline* out);
 static int jit_adapter_site(Method* m, address pc, Bytecodes::Code c, WjitInline* out) {
   if (!jit_handles_in) return 0;
   ConstantPool* cp = m->constants();
@@ -183,6 +184,7 @@ static int jit_adapter_site(Method* m, address pc, Bytecodes::Code c, WjitInline
     if (!e->is_resolved(Bytecodes::_invokehandle)) { out->kind = WJIT_COLD; return 1; }
     adapter = e->method();
     if (e->has_appendix()) appendix = e->resolved_references_index();
+    else if (adapter->is_method_handle_intrinsic() && jit_link_site(adapter, out)) return 1;  // a LambdaForm's invokeBasic
   }
   out->kind = WJIT_ADAPTER;
   out->a = (uint32_t) (uintptr_t) adapter;
