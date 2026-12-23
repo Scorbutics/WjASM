@@ -756,6 +756,12 @@ static ResolvedFieldEntry* jit_getter(Method* c, char* t) {
 
 // What is resolved for the bytecode at bci, for the code to do in place (jit_module.h). What goes into the
 // code is reachable from the method's own constant pool, so it is not unloaded before the method is.
+// Next to never called, as far as the interpreter counts: not what AOT code runs, whose calls nobody counts.
+static bool jit_rarely_called(Method* m) {
+  if (m->is_native() || m->is_abstract()) return false;
+  int n = *jit_counter(m);
+  return n >= 0 && n < jit_threshold / 64 && m->from_interpreted_entry() == Interpreter::entry_for_method(methodHandle(Thread::current(), m));
+}
 static int jit_resolved(void* ctx, int bci, WjitInline* out) {
   Method* m = ((JitCtx*) ctx)->m;
   ConstantPool* cp = m->constants();
@@ -855,7 +861,7 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
       if (known != nullptr && known->is_method_handle_intrinsic() && jit_link_site(known, out)) return 1;
       out->kind = WJIT_CALL;
       if (known == nullptr || !known->method_holder()->is_linked()) return 1;
-      out->rare = !known->is_native() && !known->is_abstract() && jit_installed(known) == nullptr && *jit_counter(known) >= 0 && *jit_counter(known) < jit_threshold / 64;
+      out->rare = jit_rarely_called(known);
       // Not Object's own equals, hashCode, ... unseen: a call of those is nearly always of an override.
       if ((out->a & 1) == 0 || met || known->method_holder() != vmClasses::Object_klass()) out->m = (uint32_t) (uintptr_t) known;
       if (jit_intrinsic(known, out)) return 1;
