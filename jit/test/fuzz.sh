@@ -7,8 +7,9 @@
 #   FUZZ_CONFIGS="inline snap"    only these property sets (FuzzRun.CONFIGS)
 #   FUZZ_ONLY="lock alloc"        six times more of these: pure array field bits math string identity atomic unsafe class
 #                                 lambda handle alloc control copy except lock (other programs than without it);
-#                                 null leave loop: small callees that meet a null, exceptions through locks (with
-#                                 snap: parked there), loops that throw; with only these, short programs of little else
+#                                 null leave loop usual: small callees that meet a null, exceptions through locks (with
+#                                 snap: parked there), loops that throw;
+#                                 usual: calls that meet one class, then others; with only these, short programs of little else
 #   FUZZ_REDUCE=300               make each failing program small, for at most so many seconds each
 #   FUZZ_SHOW=4                   how many failing programs to look into
 #   FUZZ_SELFTEST=1               give the site programs with one node replaced: most must be reported (host: by HotSpot alone)
@@ -16,7 +17,7 @@
 #   FUZZ_JOBS=3 FUZZ_BATCH=12 FUZZ_TIMEOUT=240 (seconds a process) FUZZ_BUILD=build/jit-fuzz
 set -uo pipefail
 S="$(cd "$(dirname "$0")/../.." && pwd)"
-[ $# -ge 1 ] || { sed -n '2,19p' "$0"; exit 2; }
+[ $# -ge 1 ] || { sed -n '2,20p' "$0"; exit 2; }
 JDK="${JDK:-$S/deps/jdk-27.0.1.1+4}"
 B="${FUZZ_BUILD:-$S/build/jit-fuzz}"
 export LC_ALL=C.UTF-8

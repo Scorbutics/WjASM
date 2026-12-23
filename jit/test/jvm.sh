@@ -27,7 +27,7 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics; do
+for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics JitProbeReceivers; do
   java $HOST $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor SpinGc; do
@@ -77,6 +77,11 @@ done
 # Calls between compiled methods, and with each part of them off.
 for how in jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
   start JitProbeCalls "JitProbeCalls.$how" "JitProbeCalls ($how)" -Djit.threshold=20 -Djit.only=JitProbeCalls "-D$how"
+done
+# The usual callee of a virtual or interface call in place of it; soon, later, and not.
+for how in jit.threshold=20 jit.threshold=300 "jit.threshold=20 -Djit.receivers=false" "jit.threshold=100 -XX:-UseSerialGC -XX:+UseG1GC"; do
+  # shellcheck disable=SC2086
+  start JitProbeReceivers "JitProbeReceivers.${how// /}" "JitProbeReceivers ($how)" -Xmn2m -Daot.off=true -D$how
 done
 # Overflows in compiled code, the wasm engine having optimised it or not yet (warm: compiled before the first one. A deep
 # recursion that is still interpreted can end the wasm engine's stack first, whatever the JIT does).
