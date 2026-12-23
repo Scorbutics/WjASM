@@ -331,7 +331,7 @@ int main(int argc, char** argv) {
             m.klass = 4; m.bool_array_klass = 0x1234;
             m.resume_kind = 28; m.resume_bci = 32; m.resume_tos = 36;
             m.card_base = 0x2000; m.card_shift = 9; m.element_klass = 80; m.secondary_cache = 24; m.klass_flags = 20;
-            m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208; m.callee_writes = !off("writes"); m.keep_refs = !off("refs"); m.direct_jumps = !off("jumps");
+            m.klass_mirror = 60; m.finalizer_bit = 4; m.mark = 1; m.thread_tlab_top = 200; m.thread_tlab_end = 208; m.callee_writes = !off("writes"); m.keep_refs = !off("refs"); m.direct_jumps = off("jumps") ? 0 : off("nests") ? 1 : 3;
 // Without one of them, for its size and the code it replaces: WJIT_OFF=stores,arrays,locks,order.
             if (!off("stores")) m.super_check_offset = 16;
             m.locks = !off("locks");

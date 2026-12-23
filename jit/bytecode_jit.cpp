@@ -499,23 +499,82 @@ class Translator {
     for (size_t x = from; x < s.size(); x++) if (s[x] != 'A') { uint32_t a = at_stack(s, (int) x); mem(load_op(s[x]), 2, a); set(slot((int) x, s[x])); }
   }
 
-  // Control: the dispatch loop holds one block per leader and the exception block; code nests ifs.
+  // Control. The code is its leaders' (where a jump may get to) in their order, each after the end of a wasm block, then the
+  // exception block's. A jump forward is a br to where its block ends; one back to a loop's start goes to a wasm loop
+  // around that loop's leaders, or, where it is no wasm loop (loops), through the dispatch: a br_table in a loop around all.
   std::vector<int> leaders_;
   std::map<int, int> block_of_;
   int blocks_ = 0, exc_block_ = 0, cur_ = 0, nest_ = 0;
+  enum { TO_SPILL = -1, DISPATCH = -2, LOOP = -3 };  // LOOP - k: the loop that leader k starts; k: the block that ends at k
+  std::vector<int> labels_;  // the innermost last; nest_ more are open around what is emitted
+  bool has_label(int l) const { return std::find(labels_.begin(), labels_.end(), l) != labels_.end(); }
+  uint32_t depth_of(int l) const {
+    size_t n = labels_.size();
+    while (n > 0 && labels_[n - 1] != l) n--;
+    return (uint32_t) (labels_.size() - n);
+  }
+  void open(int l) { u8(l == DISPATCH || l <= LOOP ? op::loop : op::block); u8(op::void_); labels_.push_back(l); }
+  void end_label() { u8(op::end); labels_.pop_back(); }
+  void br_to(int l) { u8(op::br); body_.u32(depth_of(l) + (uint32_t) nest_); }
   void open_if() { u8(op::if_); u8(op::void_); nest_++; }
   void close() { u8(op::end); nest_--; }
-  // A block further on is where its wasm block ends, so a jump forward is a br; one back goes through the loop's dispatch.
   void to_block(int b) {
-    if (m_.layout.direct_jumps && b > cur_) {
-      into(b);
-      u8(op::br); body_.u32((uint32_t) (b - cur_ - 1 + nest_));
-      return;
-    }
-    i32c(b); set(pc_); u8(op::br); body_.u32((uint32_t) (blocks_ - 1 - cur_ + nest_));
+    if (m_.layout.direct_jumps && b > cur_) { into(b); br_to(b); return; }
+    if (has_label(LOOP - b)) { br_to(LOOP - b); return; }
+    i32c((int32_t) std::distance(entries_.begin(), entries_.find(b))); set(pc_); br_to(DISPATCH);
   }
-  // What every way into a block has kept (kept_). dispatched_: those the dispatch goes to, with nothing: the start, loops'
-  // starts, handlers.
+  std::set<int> entries_;     // the leaders the dispatch goes to; pc_: which of them
+  std::map<int, int> loops_;  // the leaders that start a wasm loop, and the last leader in it
+  // A loop is one if nothing gets into it but at its start: no jump from before it, no handler, no entry from the
+  // interpreter's frame, no other loop that is none.
+  void loops() {
+    std::vector<std::pair<int, int>> forward;
+    int k = -1;
+    for (const Insn& i : insns_) {
+      if (k + 1 < exc_block_ && leaders_[(size_t) k + 1] == i.bci) k++;
+      if (!pre_.count(i.bci)) continue;
+      for (int t : targets(i)) {
+        int b = block_of_.at(t);
+        if (t > i.bci) { forward.push_back({k, b}); jumped_to_.insert(b); } else { int& e = loops_[b]; e = std::max(e, k); }
+      }
+    }
+    dispatched_ = entries_ = {0};
+    for (auto& l : loops_) dispatched_.insert(l.first);
+    for (const Handler& h : m_.handlers) if (block_of_.count(h.handler)) entries_.insert(block_of_[h.handler]);
+    if (m_.osr_bci > 0 && block_of_.count(m_.osr_bci)) entries_.insert(block_of_[m_.osr_bci]);
+    dispatched_.insert(entries_.begin(), entries_.end());
+    if (!(m_.layout.direct_jumps & 2)) { for (auto& l : loops_) entries_.insert(l.first); loops_.clear(); }
+    if (!m_.layout.direct_jumps) for (int b = 0; b < blocks_; b++) entries_.insert(b);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto l = loops_.begin(); l != loops_.end();) {
+        bool in = true;
+        for (auto n = std::next(l); n != loops_.end() && n->first <= l->second; ++n)
+          if (n->second > l->second) { l->second = n->second; changed = true; }
+        auto e = entries_.upper_bound(l->first);
+        if (e != entries_.end() && *e <= l->second) in = false;
+        for (auto& f : forward) if (f.first < l->first && f.second > l->first && f.second <= l->second) in = false;
+        if (in) { ++l; continue; }
+        entries_.insert(l->first);
+        l = loops_.erase(l);
+        changed = true;
+      }
+    }
+  }
+  std::set<int> jumped_to_;
+  bool has_block(int b) const { return b == exc_block_ || jumped_to_.count(b) || (entries_.size() > 1 && entries_.count(b)); }
+  // The blocks that end at the leaders from first to last, but for those in a loop that starts there.
+  void open_blocks(int first, int last) {
+    std::vector<int> open_now;
+    for (int b = first; b <= last; b++) {
+      if (has_block(b)) open_now.push_back(b);
+      auto l = loops_.find(b);
+      if (l != loops_.end()) b = l->second;
+    }
+    for (size_t x = open_now.size(); x-- > 0;) open(open_now[x]);
+  }
+  // What every way into a block has kept (kept_). dispatched_: those with a way in that is not known when they are
+  // emitted, with nothing: the start, loops' starts, handlers.
   std::map<int, Kept> into_;
   std::set<int> dispatched_;
   void into(int b) {
@@ -571,7 +630,7 @@ class Translator {
     to_spill();
     close();
   }
-  void to_spill() { u8(op::br); body_.u32((uint32_t) (blocks_ - cur_ + nest_)); }  // out of the loop, to the spills
+  void to_spill() { br_to(TO_SPILL); }
   int site_of(int kind, int bci, const std::vector<char>& locals, const std::vector<char>& s, size_t n,
               const std::vector<char>& t, bool bci_in_local = false) {
     // The site: an index into the method's site table (its bci and top of stack: jit_resume's); the
@@ -820,15 +879,14 @@ class Translator {
     std::set<int> lead{0};
     for (size_t k = 0; k < insns_.size(); k++) {
       for (int t : targets(insns_[k])) lead.insert(t);
+      if (m_.layout.direct_jumps) continue;
       if ((ends_flow(insns_[k].op) || !targets(insns_[k]).empty()) && k + 1 < insns_.size()) lead.insert(insns_[k + 1].bci);
     }
     for (const Handler& h : m_.handlers) lead.insert(h.handler);
     for (int b : lead) if (pre_.count(b)) { block_of_[b] = (int) leaders_.size(); leaders_.push_back(b); }
     exc_block_ = (int) leaders_.size();
-    dispatched_ = {0};
-    for (const Handler& h : m_.handlers) if (block_of_.count(h.handler)) dispatched_.insert(block_of_[h.handler]);
-    for (const Insn& i : insns_) if (pre_.count(i.bci)) for (int t : targets(i)) if (t <= i.bci) dispatched_.insert(block_of_.at(t));
     blocks_ = exc_block_ + 1;
+    loops();
     pc_ = new_local(I32); exc_bci_ = new_local(I32); r_ = new_local(I32);
     ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32); tk_ = new_local(I32);
     if (m_.calls.on) enter();
@@ -846,7 +904,7 @@ class Translator {
         if (k != 'A' && k != 'T') { uint32_t a = at_local((int) x, k); mem(load_op(k), 2, a); set(local((int) x, k)); }
       }
       reload(st.stack, 0);
-      i32c(header->second); set(pc_);
+      i32c((int32_t) std::distance(entries_.begin(), entries_.find(header->second))); set(pc_);
       otherwise();
     }
     // The primitive arguments into wasm locals; references stay in the frame.
@@ -858,20 +916,22 @@ class Translator {
     if (m_.osr_bci > 0) close();
     // block $spill { loop { block_{n-1} { ... block_0 { br_table pc } code_0 } ... code_{n-1} } } spills
     if (spill_id_ == 0) spill_id_ = new_local(I32);
-    u8(op::block); u8(op::void_);
+    open(TO_SPILL);
     if (m_.calls.is_sync) lock_method();
-    u8(op::loop); u8(op::void_);
-    for (int k = 0; k < blocks_; k++) { u8(op::block); u8(op::void_); }
-    get(pc_);
-    u8(op::br_table);
-    body_.u32((uint32_t) blocks_);
-    for (int k = 0; k < blocks_; k++) body_.u32((uint32_t) k);
-    body_.u32((uint32_t) (blocks_ - 1));
+    bool dispatch = entries_.size() > 1;
+    if (dispatch) open(DISPATCH);
+    open_blocks(0, exc_block_);
+    if (dispatch) {
+      get(pc_);
+      u8(op::br_table);
+      body_.u32((uint32_t) entries_.size());
+      for (int b : entries_) body_.u32(depth_of(b));
+      body_.u32(depth_of(exc_block_));
+    }
     for (int k = 0; k < exc_block_; k++) {
-      if (m_.layout.direct_jumps && k > 0 && !dead_) into(k);  // from the block before
-      u8(op::end);
+      next(k);
       cur_ = k;
-      if (into_.count(k)) kept_ = into_[k];
+      if (loops_.count(k)) { open(LOOP - k); open_blocks(k + 1, loops_[k]); }
       size_t at_leader = arms_.size();
       int start = leaders_[k], stop = k + 1 < exc_block_ ? leaders_[k + 1] : m_.code_length;
       for (size_t x = at_.at(start); x < insns_.size() && insns_[x].bci < stop; x++) {
@@ -880,12 +940,11 @@ class Translator {
         if (nest_ != 0 || (m_.layout.keep_refs && arms_.size() != at_leader)) { why = "unbalanced code" + at(insns_[x].bci); return false; }
       }
     }
-    u8(op::end);
+    next(exc_block_);
     cur_ = exc_block_;
     exceptions();
-    u8(op::end);  // loop
-    u8(op::unreachable);
-    u8(op::end);  // block $spill: unwinding, spill_id says what to write
+    if (dispatch) { end_label(); u8(op::unreachable); }
+    end_label();  // block $spill: unwinding, spill_id says what to write
     int m = (int) spills_.size();
     for (int k = 0; k < m; k++) { u8(op::block); u8(op::void_); }
     if (m > 0) {
@@ -916,6 +975,18 @@ class Translator {
       body_ = std::move(code);
     }
     return true;
+  }
+
+  // To leader k, from the one before.
+  void next(int k) {
+    if (m_.layout.direct_jumps && k > 0 && !dead_) into(k);
+    const Kept kept = kept_;
+    const bool dead = dead_;
+    while (labels_.back() <= LOOP && loops_.at(LOOP - labels_.back()) == k - 1) end_label();
+    kept_ = kept; dead_ = dead;
+    if (!has_block(k)) return;
+    end_label();
+    if (into_.count(k)) kept_ = into_[k];
   }
 
   // An exception is pending at exc_bci: this method's handler for it, or out.

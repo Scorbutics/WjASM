@@ -93,14 +93,11 @@
   // A synchronized method's lock, once its frame is there. It parks or throws as if before the first bytecode, where
   // the method's handlers do not reach. Only $spill is open.
   void lock_method() {
-    int cur = cur_;
-    cur_ = blocks_;
     unless_leaf(WJIT_LEAF_LOCK_METHOD);
     get(P_FRAME); i32c(0); i32c(WJIT_LOCK_METHOD); tos({}); call(m_.op); set(r_);
     unwound(R_LOCK, 0, {}, {}, 0, {});
     get(r_); u8(op::i32_eqz); open_if(); set_how(WJIT_THREW); i64c(0); u8(op::return_); close();
     close();
-    cur_ = cur;
   }
   // A monitor to let go of on the way out: a synchronized method's own, or one that a monitorenter left locked.
   bool locks() const { return m_.calls.on && slots_ > 0; }
