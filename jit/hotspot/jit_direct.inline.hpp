@@ -263,6 +263,12 @@ static inline bool jit_built_frame(AotFrame* f) { return jit_direct && (address)
 static AotFrame* jit_frame_of(ZeroFrame* zf) {
   return (AotFrame*) ((address) ((intptr_t*) zf - (jit_header_words - 1)) + JitLayout::frame_at);
 }
+static inline JitSlots jit_slots(AotFrame* f) {
+  uintptr_t begun = *(uintptr_t*) &f->method;
+  if ((begun & 1) == 0) return jit_slots_of(f->istate);
+  intptr_t* istate = (intptr_t*) ((address) f - JitLayout::frame_at);
+  return { (BasicObjectLock*) (istate - ((JitEntry*) (begun - 1))->monitors * frame::interpreter_frame_monitor_size()), (BasicObjectLock*) istate };
+}
 // What ends the frame above it that was the interpreter's, or a native's, leaves the stack's end among its caller's operands. With
 // jit.lazy compiled code does not set it again after a call: whoever moves it does. The caller, the top frame now, is
 // complete, or the VM's.

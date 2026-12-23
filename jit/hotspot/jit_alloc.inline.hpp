@@ -103,18 +103,19 @@ static inline bool jit_unlock_fast(JavaThread* thread, oop o) {
 
 // The frame's slot for monitorenter, as the interpreter finds it (nullptr: none is free), and the one monitorexit
 // frees (nullptr: not locked here).
-static inline BasicObjectLock* jit_free_slot(AotFrame& f, oop o) {
-  BasicObjectLock* limit = f.istate->monitor_base();
+struct JitSlots { BasicObjectLock *first, *limit; };  // the frame's monitors
+static inline JitSlots jit_slots(AotFrame* f);  // of a frame that may not be complete
+static inline JitSlots jit_slots_of(interpreterState istate) { return { (BasicObjectLock*) istate->stack_base(), istate->monitor_base() }; }
+static inline BasicObjectLock* jit_free_slot(JitSlots s, oop o) {
   BasicObjectLock* entry = nullptr;
-  for (BasicObjectLock* slot = (BasicObjectLock*) f.istate->stack_base(); slot != limit; slot++) {
+  for (BasicObjectLock* slot = s.first; slot != s.limit; slot++) {
     if (slot->obj() == nullptr) entry = slot;
     else if (slot->obj() == o) break;
   }
   return entry;
 }
-static inline BasicObjectLock* jit_held_slot(AotFrame& f, oop o) {
-  BasicObjectLock* limit = f.istate->monitor_base();
-  for (BasicObjectLock* slot = (BasicObjectLock*) f.istate->stack_base(); slot != limit; slot++) if (slot->obj() == o) return slot;
+static inline BasicObjectLock* jit_held_slot(JitSlots s, oop o) {
+  for (BasicObjectLock* slot = s.first; slot != s.limit; slot++) if (slot->obj() == o) return slot;
   return nullptr;
 }
 
@@ -124,7 +125,7 @@ static int jit_monitor(AotFrame& f, int bci, int op, intptr_t* top) {
   if (lockee == nullptr) { aot_throw_npe(f, bci); return 0; }
   if (op == Bytecodes::_monitorexit) return aot_monitorexit(f, bci, lockee) ? 1 : 0;
   if (jit_locks) {
-    BasicObjectLock* slot = jit_free_slot(f, lockee);
+    BasicObjectLock* slot = jit_free_slot(jit_slots_of(f.istate), lockee);
     if (slot != nullptr && jit_lock_monitor(f.thread, lockee, slot->lock())) { slot->set_obj(lockee); return 1; }
   }
   int r = aot_monitorenter(f, bci, lockee);
@@ -164,27 +165,28 @@ extern "C" EMSCRIPTEN_KEEPALIVE uint32_t jit_leaf(AotFrame* f, uint32_t what, ui
     case WJIT_LEAF_SUPER: return jit_leaf_super((Klass*) (uintptr_t) a, (Klass*) (uintptr_t) b);
     default: break;
   }
-  jit_ready(f);
+  JavaThread* thread = JavaThread::current();
+  JitSlots slots = jit_slots(f);
   switch (what & 15) {
     case WJIT_LEAF_LOCK: {
       oop o = cast_to_oop((void*) (uintptr_t) a);
-      BasicObjectLock* slot = o == nullptr ? nullptr : jit_free_slot(*f, o);
-      if (slot == nullptr || !jit_lock_fast(f->thread, o)) return 0;
+      BasicObjectLock* slot = o == nullptr ? nullptr : jit_free_slot(slots, o);
+      if (slot == nullptr || !jit_lock_fast(thread, o)) return 0;
       slot->set_obj(o);
       return 1;
     }
-    case WJIT_LEAF_LOCK_METHOD: return jit_lock_fast(f->thread, (f->istate->monitor_base() - 1)->obj()) ? 1 : 0;
+    case WJIT_LEAF_LOCK_METHOD: return jit_lock_fast(thread, (slots.limit - 1)->obj()) ? 1 : 0;
     case WJIT_LEAF_UNLOCK_METHOD: {
-      BasicObjectLock* own = f->istate->monitor_base() - 1;
-      for (BasicObjectLock* slot = (BasicObjectLock*) f->istate->stack_base(); slot != own; slot++) if (slot->obj() != nullptr) return 0;
-      if (own->obj() == nullptr || !jit_unlock_fast(f->thread, own->obj())) return 0;
+      BasicObjectLock* own = slots.limit - 1;
+      for (BasicObjectLock* slot = slots.first; slot != own; slot++) if (slot->obj() != nullptr) return 0;
+      if (own->obj() == nullptr || !jit_unlock_fast(thread, own->obj())) return 0;
       own->set_obj(nullptr);
       return 1;
     }
     default: {
       oop o = cast_to_oop((void*) (uintptr_t) a);
-      BasicObjectLock* slot = o == nullptr ? nullptr : jit_held_slot(*f, o);
-      if (slot == nullptr || !jit_unlock_fast(f->thread, o)) return 0;
+      BasicObjectLock* slot = o == nullptr ? nullptr : jit_held_slot(slots, o);
+      if (slot == nullptr || !jit_unlock_fast(thread, o)) return 0;
       slot->set_obj(nullptr);
       return 1;
     }
