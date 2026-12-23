@@ -508,9 +508,11 @@ class Translator {
   enum { TO_SPILL = -1, DISPATCH = -2, LOOP = -3 };  // LOOP - k: the loop that leader k starts; k: the block that ends at k
   std::vector<int> labels_;  // the innermost last; nest_ more are open around what is emitted
   bool has_label(int l) const { return std::find(labels_.begin(), labels_.end(), l) != labels_.end(); }
-  uint32_t depth_of(int l) const {
+  bool lost_ = false;  // a jump to no label: the method is refused
+  uint32_t depth_of(int l) {
     size_t n = labels_.size();
     while (n > 0 && labels_[n - 1] != l) n--;
+    if (n == 0) lost_ = true;
     return (uint32_t) (labels_.size() - n);
   }
   void open(int l) { u8(l == DISPATCH || l <= LOOP ? op::loop : op::block); u8(op::void_); labels_.push_back(l); }
@@ -543,7 +545,7 @@ class Translator {
     for (const Handler& h : m_.handlers) if (block_of_.count(h.handler)) entries_.insert(block_of_[h.handler]);
     if (m_.osr_bci > 0 && block_of_.count(m_.osr_bci)) entries_.insert(block_of_[m_.osr_bci]);
     dispatched_.insert(entries_.begin(), entries_.end());
-    if (!(m_.layout.direct_jumps & 2)) { for (auto& l : loops_) entries_.insert(l.first); loops_.clear(); }
+    if (!(m_.layout.direct_jumps & 2)) { for (auto& l : loops_) entries_.insert(l.first); round_ = !loops_.empty(); loops_.clear(); }
     if (!m_.layout.direct_jumps) for (int b = 0; b < blocks_; b++) entries_.insert(b);
     for (bool changed = true; changed;) {
       changed = false;
@@ -556,13 +558,16 @@ class Translator {
         for (auto& f : forward) if (f.first < l->first && f.second > l->first && f.second <= l->second) in = false;
         if (in) { ++l; continue; }
         entries_.insert(l->first);
+        round_ = true;
         l = loops_.erase(l);
         changed = true;
       }
     }
   }
   std::set<int> jumped_to_;
-  bool has_block(int b) const { return b == exc_block_ || jumped_to_.count(b) || (entries_.size() > 1 && entries_.count(b)); }
+  bool round_ = false;  // a loop goes round through the dispatch
+  bool dispatch() const { return round_ || entries_.size() > 1; }
+  bool has_block(int b) const { return b == exc_block_ || jumped_to_.count(b) || (dispatch() && entries_.count(b)); }
   // The blocks that end at the leaders from first to last, but for those in a loop that starts there.
   void open_blocks(int first, int last) {
     std::vector<int> open_now;
@@ -918,10 +923,9 @@ class Translator {
     if (spill_id_ == 0) spill_id_ = new_local(I32);
     open(TO_SPILL);
     if (m_.calls.is_sync) lock_method();
-    bool dispatch = entries_.size() > 1;
-    if (dispatch) open(DISPATCH);
+    if (dispatch()) open(DISPATCH);
     open_blocks(0, exc_block_);
-    if (dispatch) {
+    if (dispatch()) {
       get(pc_);
       u8(op::br_table);
       body_.u32((uint32_t) entries_.size());
@@ -943,7 +947,7 @@ class Translator {
     next(exc_block_);
     cur_ = exc_block_;
     exceptions();
-    if (dispatch) { end_label(); u8(op::unreachable); }
+    if (dispatch()) { end_label(); u8(op::unreachable); }
     end_label();  // block $spill: unwinding, spill_id says what to write
     int m = (int) spills_.size();
     for (int k = 0; k < m; k++) { u8(op::block); u8(op::void_); }
@@ -967,6 +971,7 @@ class Translator {
     }
     u8(op::unreachable);
     u8(op::end);  // function
+    if (lost_) { why = "a jump to no block"; return false; }
     if (!sites_.empty()) {  // now that its sites are known, what goes before the frame is built
       Bytes code = std::move(body_);
       body_ = Bytes();

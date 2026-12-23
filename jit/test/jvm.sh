@@ -78,7 +78,7 @@ for how in jit.threshold=130 jit.threshold=4000 jit.osr=false "jit.threshold=130
   start JitProbeOsr "JitProbeOsr.${how// /}" "JitProbeOsr ($how)" -Djit.only=JitProbeOsr -D$how
 done
 # Calls between compiled methods, and with each part of them off.
-for how in jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
+for how in jit.refs=false jit.jumps=false jit.nests=false jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
   start JitProbeCalls "JitProbeCalls.$how" "JitProbeCalls ($how)" -Djit.threshold=20 -Djit.only=JitProbeCalls "-D$how"
 done
 # The usual callee of a virtual or interface call in place of it; soon, later, and not.
