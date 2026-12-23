@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Pipes through a snapshot (snap/web/pipes.js): what PipeProbe reads after a restore is what it reads with none.
-#   snap/test-pipes/run.sh [site]      (default out/snap-android; about 15 s)
+#   snap/test-pipes/run.sh [site]      (default out/snap-jit; about 15 s)
 set -uo pipefail
 S="$(cd "$(dirname "$0")/../.." && pwd)"
-SITE="${1:-$S/out/snap-android}"
+SITE="${1:-$S/out/snap-jit}"
 B="$(mktemp -d)"; trap 'rm -rf "$B"' EXIT
 javac --release 17 -d "$B" "$S/snap/test-pipes/PipeProbe.java" || exit 2
 export JVM_PLUGIN="$S/snap/test-pipes/plugin.js"
