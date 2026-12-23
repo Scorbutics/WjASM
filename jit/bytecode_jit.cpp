@@ -129,6 +129,7 @@ class Translator {
   Translated run() {
     Translated t;
     if (!decode(t.why) || !signature(t.why) || !infer(t.why) || !emit(t.why)) return t;
+    if (locals_.size() > 40000) { t.why = "too many locals"; return t; }  // V8 takes 50,000 in a function
     t.ok = true;
     t.type = type_;
     t.locals = locals_;
@@ -404,7 +405,8 @@ class Translator {
   uint32_t slot(int idx, char k) { return pure_ ? pooled(1, idx, k) : keyed(stack_of_, idx, k); }
   uint32_t tmp(int j, char k) { return pure_ ? pooled(2, j, k) : keyed(tmp_of_, j, k); }
 
-  void u8(uint8_t b) { body_.u8(b); if (m_.layout.keep_refs && !pure_) flow(b); }  // an opcode, or a byte that is none of flow's
+  void u8(uint8_t b) { body_.u8(b); if (m_.layout.keep_refs && !pure_) flow(b); }  // an opcode or a block's type: flow reads it
+  void operand(uint8_t b) { body_.u8(b); }                                      // not flow's: 0x00 is unreachable's byte too
   void get(uint32_t l) { u8(op::local_get); body_.u32(l); }
   void set(uint32_t l) { u8(op::local_set); body_.u32(l); }
   void i32c(int32_t v) { u8(op::i32_const); body_.s32(v); }
@@ -428,7 +430,7 @@ class Translator {
       case op::else_: { Arm& a = arms_.back(); a.has_then = true; a.then = kept_; a.then_dead = dead_; kept_ = a.entry; dead_ = false; break; }
       case op::end: {
         if (arms_.empty()) break;  // the function's
-        Arm a = arms_.back();
+        Arm a = std::move(arms_.back());
         arms_.pop_back();
         if (!a.is_if) kept_.clear();
         else {
@@ -445,7 +447,7 @@ class Translator {
   }
   void take_ref(bool is_local, int n) {  // the wasm stack's top, a reference: the local's or the entry's value
     set(is_local ? local(n, 'A') : slot(n, 'A'));
-    kept_.insert({is_local, n});
+    if (kept_.size() < 64) kept_.insert({is_local, n});  // each if copies it
   }
   bool has_ref(bool is_local, int n) {
     if (!kept_.count({is_local, n})) return false;
@@ -523,9 +525,10 @@ class Translator {
   void to_block(int b) {
     if (m_.layout.direct_jumps && b > cur_) { into(b); br_to(b); return; }
     if (has_label(LOOP - b)) { br_to(LOOP - b); return; }
-    i32c((int32_t) std::distance(entries_.begin(), entries_.find(b))); set(pc_); br_to(DISPATCH);
+    i32c(entry_of_.at(b)); set(pc_); br_to(DISPATCH);
   }
   std::set<int> entries_;     // the leaders the dispatch goes to; pc_: which of them
+  std::map<int, int> entry_of_;
   std::map<int, int> loops_;  // the leaders that start a wasm loop, and the last leader in it
   // A loop is one if nothing gets into it but at its start: no jump from before it, no handler, no entry from the
   // interpreter's frame, no other loop that is none.
@@ -563,6 +566,7 @@ class Translator {
         changed = true;
       }
     }
+    for (int b : entries_) { int n = (int) entry_of_.size(); entry_of_[b] = n; }
   }
   std::set<int> jumped_to_;
   bool round_ = false;  // a loop goes round through the dispatch
@@ -909,7 +913,7 @@ class Translator {
         if (k != 'A' && k != 'T') { uint32_t a = at_local((int) x, k); mem(load_op(k), 2, a); set(local((int) x, k)); }
       }
       reload(st.stack, 0);
-      i32c((int32_t) std::distance(entries_.begin(), entries_.find(header->second))); set(pc_);
+      i32c(entry_of_.at(header->second)); set(pc_);
       otherwise();
     }
     // The primitive arguments into wasm locals; references stay in the frame.
@@ -991,7 +995,8 @@ class Translator {
     kept_ = kept; dead_ = dead;
     if (!has_block(k)) return;
     end_label();
-    if (into_.count(k)) kept_ = into_[k];
+    auto from = into_.find(k);
+    if (from != into_.end()) { kept_ = std::move(from->second); into_.erase(from); }
   }
 
   // An exception is pending at exc_bci: this method's handler for it, or out.
