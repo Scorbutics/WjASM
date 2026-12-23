@@ -525,7 +525,6 @@ static const int* jit_sites_of(AotFrame* f) {
 
 static int jit_entry(Method* m, intptr_t base, JavaThread* thread) { return jit_run(m, (JitEntry*) base, thread); }
 
-
 // ---------------------------------------------------------------------------------------------
 
 static int jit_state = -1;  // -1: not read yet; 0 off; 1 on

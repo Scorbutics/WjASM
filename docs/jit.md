@@ -594,3 +594,27 @@ the Method, the poll at one back-edge in 64, recursive fast locking in the runti
 3. Fast calls inside a loop's code apart, until the method is entered again.
 4. Method handles and lambdas, 18 times C1's.
 5. The interpreter's use of the wasm stack ("Known not to work").
+
+## The room for machine code (2026-12-23)
+
+An Android lagoon stopped in Firefox after a few taps: `InternalError: out of memory` from `new WebAssembly.Module`. Not the
+page's memory: Firefox keeps at most 2,044 MB of machine code in a process (js/src/jit/ProcessExecutableMemory.h), in pages of
+64 KB. A module of one small method takes two (its two compilers), and each thread instantiates its own: 10,462 modules, 1,994 MB.
+A module of nothing fails there at 16,349; 60,000 functions 16 to a module do not.
+
+**What each thread took too often**
+- **A worker's second thread.** The count of modules (`jit_seen`) is the Java thread's, the table is the worker's. A thread started in
+  a worker that had run another took every module again. It now starts from what the worker has (`jit_instance_seen`). The largest part.
+- **The modules a page compiled for its threads.** `snapDlsyncAsync` let them go unless the loader was patched, and looked for that in
+  `loadWebAssemblyModule`; Emscripten 7 has it in `instantiateModule`. So a thread started after the restore compiled all groups itself.
+- **One module at a time.** A thread that is behind takes the missing ones merged, in blocks of 2 to 64 aligned to their size
+  (`jit_take_block`). Nothing waits for a block to fill: a method runs compiled as soon as before.
+
+**When there is no room**
+- `-Djit.code=<MB>`: past it no more methods are compiled, and those are interpreted. Default: 1,200 in Firefox, none elsewhere; 0: none. It
+  is an estimate, counted per module (`jitCompile`), and leaves out java.wasm's code and the groups a page compiled.
+- A module the engine refuses stops the JIT the same way. The thread it was refused to interprets what it lacks.
+- Not covered: a thread restored with compiled frames on its stack whose modules are refused then.
+
+**Checked**: `jit/test/jvm.sh` runs `JitProbeThreads`, and three probes with an engine that refuses each thread's modules after 0, 3 and 30
+(`WJASM_JIT_REFUSE`, Node) and with 1 MB of code: the host JVM's answers.
