@@ -27,7 +27,7 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics JitProbeReceivers; do
+for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics JitProbeReceivers JitProbeThreads JitProbeRefused; do
   java $HOST $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor SpinGc; do
@@ -87,15 +87,46 @@ for how in jit.threshold=20 jit.threshold=300 "jit.threshold=20 -Djit.receivers=
   start JitProbeReceivers "JitProbeReceivers.${how// /}" "JitProbeReceivers ($how)" -Xmn2m -Daot.off=true -D$how
 done
 # Classes redefined under compiled callers: by the probe itself, an agent.
-start JitProbeRedefine JitProbeRedefine "JitProbeRedefine" -Djit.threshold=300 -Daot.off=true -javaagent:/work/host/redefine.jar
+start JitProbeRedefine JitProbeRedefine "JitProbeRedefine" -Djit.threshold=300 -Daot.off=true -Djit.log=true -javaagent:/work/host/redefine.jar
 # Overflows in compiled code, the wasm engine having optimised it or not yet (warm: compiled before the first one. A deep
 # recursion that is still interpreted can end the wasm engine's stack first, whatever the JIT does).
 for t in 20 4000; do start JitProbeOverflow "JitProbeOverflow.$t" "JitProbeOverflow (jit.threshold=$t)" "-Djit.threshold=$t" -Dwarm=6000; done
 start JitProbeFirst JitProbeFirst JitProbeFirst -Djit.threshold=20 -Djit.only=JitProbeFirst -Djit.log=true
+# Threads: what a worker has, modules taken many at a time; then an engine that refuses each thread's modules after so
+# many, and a limit on the code: what is not compiled is interpreted, the answers are the same.
+T="-Djit.threshold=20 -Djit.only=JitProbe -Djit.log=true"
+# shellcheck disable=SC2086
+{
+start JitProbeThreads JitProbeThreads JitProbeThreads $T
+for n in 0 3 30; do
+  WJASM_JIT_REFUSE=$n start JitProbeThreads "JitProbeThreads.refuse$n" "JitProbeThreads (refused after $n)" $T
+  WJASM_JIT_REFUSE=$n start JitProbeCalls "JitProbeCalls.refuse$n" "JitProbeCalls (refused after $n)" $T
+  WJASM_JIT_REFUSE=$n start JitProbeOsr "JitProbeOsr.refuse$n" "JitProbeOsr (refused after $n)" $T
+  WJASM_JIT_REFUSE=$n start JitProbeReceivers "JitProbeReceivers.refuse$n" "JitProbeReceivers (refused after $n)" $T
+done
+WJASM_JIT_REFUSE=30 start JitProbeCalls JitProbeCalls.refuseVM "JitProbeCalls (refused after 30, jit.direct=false)" $T -Djit.direct=false
+start JitProbeRefused JitProbeRefused JitProbeRefused -Xmn2m $T
+for n in 1 2 3; do
+  WJASM_JIT_REFUSE_OTHERS=$n start JitProbeRefused "JitProbeRefused.$n" "JitProbeRefused (threads after the first refused after $n)" -Xmn2m $T
+done
+start JitProbeThreads JitProbeThreads.limit "JitProbeThreads (1 MB of code)" $T -Djit.code=1
+}
 fail=0
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || fail=1; cat "$B/${names[$i]}.report"; done
 # Two sites, one class: looked up once or twice, then the cache answers (10,000 calls).
 looked=$(grep -ac 'interface call looked up in first' "$B/JitProbeFirst.jit.err")
 if (( looked >= 1 && looked <= 20 )); then echo "JitProbeFirst: $looked calls looked up, the cache answered the others"
 else echo "JitProbeFirst: $looked interface calls looked up, 1 to 20 expected"; fail=1; fi
+# saw LOG LEAST TEXT: the run did go that way
+saw() {
+  local n; n=$(grep -ac "$3" "$B/$1.jit.err")
+  if (( n >= $2 )); then echo "$1: \"$3\" $n times"; else echo "$1: \"$3\" $n times, at least $2 expected"; fail=1; fi
+}
+saw JitProbeThreads 10 "worker has .* modules already"
+saw JitProbeThreads 6 "modules taken as one"
+saw JitProbeThreads.refuse3 1 "no more methods are compiled: the browser refused"
+saw JitProbeRedefine 1 "an agent may redefine classes"
+if grep -aq "an agent may redefine classes" "$B/JitProbeRefused.jit.err"; then echo "JitProbeRefused: has no agent, and its calls are the VM's"; fail=1; fi
+saw JitProbeRefused.1 1 "no room for more compiled code"
+saw JitProbeThreads.limit 1 "no more methods are compiled: the limit"
 exit $fail

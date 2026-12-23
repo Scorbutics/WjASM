@@ -56,6 +56,29 @@ const patches = [
     optional: true,
   },
   {
+    // Emscripten 7 instantiates a side module in a function apart from loadWebAssemblyModule: looked for in that one
+    // alone, the first patch was never found, and the page threw away every module it had compiled.
+    name: "the patched loader is found where Emscripten 7 has it (glue linked before)",
+    when: /var instantiateModule=/,
+    from: ".test(String(loadWebAssemblyModule)))for(var name in sharedModules)",
+    to: ".test(String(loadWebAssemblyModule)+instantiateModule))for(var name in sharedModules)",
+    optional: true,
+  },
+  // A thread started in a worker that had run another one counts its modules from none, and took them all again into a
+  // table that has them. Since, jit_catch_up_slow counts what the worker has; an engine linked before asks here.
+  {
+    name: "a group is not instantiated again in a worker that has it (engine linked before)",
+    from: "_jit_instantiate_merged=(ptr,len,count,top)=>{if(wasmTable.length<top)",
+    to: "_jit_instantiate_merged=(ptr,len,count,top)=>{if(wasmTable.length>=top&&wasmTable.get(top-1)!==null)return;if(wasmTable.length<top)",
+    optional: true,
+  },
+  {
+    name: "a module is not instantiated again in a worker that has it (engine linked before)",
+    from: "_jit_instantiate=(ptr,len,index)=>{const funcs=",
+    to: "_jit_instantiate=(ptr,len,index)=>{if(index>=0&&index<wasmTable.length&&wasmTable.get(index)!==null)return 1;const funcs=",
+    optional: true,
+  },
+  {
     // snap.js's snapSymbol, a library's functions for the page. (A java.js linked since exports it itself.)
     name: "snapSymbol (glue linked before)",
     from: 'Module["snapDlsyncAsync"]=snapDlsyncAsync;',

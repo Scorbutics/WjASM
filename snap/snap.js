@@ -63,7 +63,8 @@ addToLibrary({
     // synchronously, which a page's main thread may not do over 8 MB, unless snap/patch-glue.js fixed it
     // (package.sh runs it). Glue it did not fix (another link): this thread compiles its own again from the
     // bytes, as it always did (~0.5 s of a restore); the threads already have theirs.
-    if (!/WebAssembly\.instantiate\(binary,\s*info\)\.then\(\(?instance\)?\s*=>/.test(String(loadWebAssemblyModule))) {
+    var loader = String(loadWebAssemblyModule) + (typeof instantiateModule == 'function' ? instantiateModule : '');  // Emscripten 7 has it in the second
+    if (!/WebAssembly\.instantiate\(binary,\s*info\)\.then\(\(?instance\)?\s*=>/.test(loader)) {
       for (var name in sharedModules) delete sharedModules[name];
     }
     // Awaited in onRuntimeInitialized: the runtime would end when that returns, nothing keeping it
@@ -339,6 +340,7 @@ addToLibrary({
       if (typeof process == 'object' && process.env.WJASM_WEAK_MEMORY) process._rawDebug(`[jit] restored: weak memory was ${HEAP32[order]}, now 1`);
       HEAP32[order] = 1;
     }
+    if (wasmExports['jit_code_restored']) wasmExports['jit_code_restored'](_jit_code_browser_limit());
     var resumed = 0;
     for (var i = 0; i < 64; i++) {
       var e = reg + 16 + i * 36;
