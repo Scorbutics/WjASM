@@ -358,6 +358,8 @@
     nest_ += 2;
     kept_ = kept;
     invoke(i, pre, post, r);
+    int top = (int) post.size() - 1;  // the answer: a helper leaves it in the frame alone
+    if (m_.layout.keep_refs && i.push == 'A' && !kept_.count({false, top})) { mem(op::i32_load, 2, at_stack(post, top)); set(slot(top, 'A')); }
     for (auto it = kept.begin(); it != kept.end();) {
       bool stays = it->first ? pre.locals[(size_t) it->second] == 'A' : it->second < (int) (pre.stack.size() - i.pops.size());
       if (!stays) { it = kept.erase(it); continue; }
