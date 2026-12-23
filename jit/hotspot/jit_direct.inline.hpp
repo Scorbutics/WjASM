@@ -33,8 +33,11 @@ extern "C" jlong jit_stub(JavaThread* thread, intptr_t* locals, volatile uintptr
     }
   }
   if (jit_stats) jit_count_call(m, compiled);
+  if (compiled && !jit_has((JitEntry*) entry)) {
+    entry = Interpreter::entry_for_method(methodHandle(thread, m));
+    compiled = false;
+  }
   if (compiled) {
-    jit_catch_up();
     return ((JitDirectFn) ((JitEntry*) entry)->fn)(thread, locals, polling_word, m, async);
   }
   thread->zero_stack()->set_sp(locals + 1 - m->size_of_parameters());

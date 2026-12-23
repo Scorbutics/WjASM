@@ -41,7 +41,9 @@
 // jit/jit_install.js: run on the calling thread, against its own instance and table.
 extern "C" {
 int jit_instantiate(const uint8_t* bytes, int len, int index);
-void jit_instantiate_merged(const uint8_t* bytes, int len, int count, int top);
+int jit_instantiate_merged(const uint8_t* bytes, int len, int count, int top, int kept);
+int jit_instance_seen();
+int jit_code_browser_limit();
 int jit_table_size();
 }
 
@@ -395,13 +397,71 @@ static void jit_make_group(int start, int end) {
   AtomicAccess::release_store(&jit_grouping, 0);
 }
 
-static NOINLINE void jit_catch_up_slow(int n) {
+// The engine's room for machine code (Firefox's is limited: jit_code_browser_limit in jit_install.js). At the limit, or
+// once the engine refuses a module, no more methods are compiled: what is compiled runs on, the rest is interpreted.
+// A thread the engine refused what others have compiled (jit_refused) interprets those methods.
+struct JitCode { volatile int used_kb, limit_kb; };
+static JitCode jit_code = { 0, 0 };
+static volatile int jit_full = 0;
+static bool jit_log = false;
+static int jit_code_option = -1;
+// A restored snapshot's program, before its threads run: no code is compiled here yet, and this browser has its own limit.
+extern "C" EMSCRIPTEN_KEEPALIVE void jit_code_restored(int browser_limit) {
+  jit_code.used_kb = 0;
+  jit_code.limit_kb = (jit_code_option >= 0 ? jit_code_option : browser_limit) << 10;
+}
+static THREAD_LOCAL bool jit_refused = false;
+extern volatile int jit_trigger;
+extern "C" EMSCRIPTEN_KEEPALIVE int* jit_code_addr() { return (int*) &jit_code; }
+
+static NOINLINE void jit_stop_compiling(const char* why) {
+  if (AtomicAccess::xchg(&jit_full, 1)) return;
+  if (jit_trigger != INT_MIN) jit_trigger = INT_MAX;  // INT_MIN: every entry is counted (jit_settings)
+  fprintf(stderr, "[jit] no more methods are compiled: %s (%d MB of code, %d modules)\n", why, jit_code.used_kb >> 10, jit_published);
+}
+
+// The modules from jit_seen on, as one: the most whose number is a power of 2 that jit_seen is a multiple of. A module
+// takes two pages of 64 KB in Firefox however small it is, and a thread that was busy, or asleep, is many behind.
+// Aligned, so that threads behind by different numbers still make mostly the same bytes, which V8 compiles
+// once for all of them. Not kept. How many it took; 0: refused; 1 is the module itself.
+static int jit_take_block(int n) {
+  int count = 1;
+  while (count < jit_group_min && (jit_seen & (2 * count - 1)) == 0 && jit_seen + 2 * count <= n) count *= 2;
+  if (count > 1 && AtomicAccess::load_acquire(&jit_grouping) >= 0) {
+    const uint8_t* modules[jit_group_min];
+    int lens[jit_group_min], indices[jit_group_min], top = 0, len = 0;
+    for (int i = 0; i < count; i++) {
+      const JitBatch& b = jit_batches[jit_seen + i];
+      modules[i] = b.bytes; lens[i] = b.len; indices[i] = b.index;
+      if (b.index >= top) top = b.index + 1;
+    }
+    uint8_t* bytes = wjit_merge_modules(modules, lens, indices, count, &len);
+    if (bytes != nullptr) {
+      int ok = jit_instantiate_merged(bytes, len, count, top, 0);
+      free(bytes);
+      if (jit_log) fprintf(stderr, "[jit] %d modules taken as one\n", count);
+      return ok ? count : 0;
+    }
+  }
+  const JitBatch& b = jit_batches[jit_seen];
+  return jit_instantiate(b.bytes, b.len, b.index) ? 1 : 0;
+}
+
+// False: refused; the thread has the modules before jit_seen.
+static NOINLINE bool jit_catch_up_slow(int n) {
+  if (jit_refused) return false;
+  // A new thread in a worker that ran another one before: its table has what that one instantiated.
+  int has = jit_instance_seen();
+  if (jit_seen < has) {
+    if (jit_log) fprintf(stderr, "[jit] a thread's worker has %d modules already\n", has);
+    jit_seen = has;
+  }
   while (jit_seen < n) {
     int groups = AtomicAccess::load_acquire(&jit_group_count);
     const JitGroup* g = nullptr;
     for (int i = 0; i < groups && g == nullptr; i++) if (jit_groups[i].start == jit_seen) g = &jit_groups[i];
     if (g != nullptr) {
-      jit_instantiate_merged(g->bytes, g->len, g->end - g->start, g->top);
+      if (!jit_instantiate_merged(g->bytes, g->len, g->end - g->start, g->top, 1)) break;
       jit_seen = g->end;
       continue;
     }
@@ -421,21 +481,24 @@ static NOINLINE void jit_catch_up_slow(int n) {
         if (AtomicAccess::load_acquire(&jit_grouping) != 1) continue;
       }
     }
-    const JitBatch& b = jit_batches[jit_seen];
-    jit_instantiate(b.bytes, b.len, b.index);
-    jit_seen++;
+    int took = jit_take_block(n);
+    if (took == 0) break;
+    jit_seen += took;
   }
+  if (jit_seen >= n) return true;
+  jit_refused = true;
+  jit_stop_compiling("the browser refused a module");
+  return false;
 }
 
-static inline void jit_catch_up() {
+static inline bool jit_catch_up() {
   int n = AtomicAccess::load_acquire(&jit_published);
-  if (jit_seen < n) jit_catch_up_slow(n);
+  return jit_seen >= n || jit_catch_up_slow(n);
 }
 
 // A thread of a restored snapshot, before snap.js rewinds it: its table holds what this JS instance
 // instantiated (nothing, in a new process), whatever jit_seen in memory says. A thread with compiled
 // frames needs them now; the others catch up when they next enter compiled code (jit_entry).
-extern "C" int jit_instance_seen();
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_restore_thread() {
   jit_ask_machine();
   jit_seen = jit_instance_seen();
@@ -457,11 +520,17 @@ static const int* jit_sites_of(AotFrame* f) {
 
 static int jit_entry(Method* m, intptr_t base, JavaThread* thread) { return jit_run(m, (JitEntry*) base, thread); }
 
+// Whether this thread has a compiled method's code, taking it now if it can.
+static inline bool jit_has(JitEntry* e) {
+  return jit_catch_up() || (e->zero.modules() != 0 && e->zero.modules() <= jit_seen);
+}
+
+
 // ---------------------------------------------------------------------------------------------
 
 static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
-static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
+static bool jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
 static bool jit_intrinsics = true, jit_arraycopy = true, jit_loops = true, jit_volatile = true, jit_writes = true;
 static bool jit_interfaces_in = true, jit_handles_in = true, jit_sync = true;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
@@ -519,6 +588,9 @@ static void jit_settings() {
   jit_stats = stats != nullptr && strcmp(stats, "true") == 0;
   const char* order = Arguments::get_property("jit.order");    // -Djit.order=false: jit_order.inline.hpp
   jit_order = order == nullptr || strcmp(order, "false") != 0;
+  const char* room = Arguments::get_property("jit.code");  // -Djit.code=<MB>: the most machine code (jit_code), 0 no limit; else the browser's
+  jit_code_option = room == nullptr ? -1 : atoi(room);
+  jit_code.limit_kb = (jit_code_option >= 0 ? jit_code_option : jit_code_browser_limit()) << 10;
   jit_ask_machine();
   jit_state = on != nullptr && strcmp(on, "true") == 0 ? 1 : 0;
   const char* osr = Arguments::get_property("jit.osr");
@@ -905,11 +977,17 @@ static address jit_compile(Method* m, int osr_bci, bool osr_only) {
   if (jit_batches == nullptr) jit_batches = (JitBatch*) calloc(jit_max_batches, sizeof(JitBatch));
   int n = jit_published;
   if (n >= jit_max_batches) { pthread_mutex_unlock(&jit_lock); free(module); free(sites); os::free(e); return nullptr; }
-  jit_catch_up();
+  if (jit_full || !jit_catch_up()) { pthread_mutex_unlock(&jit_lock); free(module); free(sites); os::free(e); return nullptr; }
+  if (jit_code.limit_kb > 0 && jit_code.used_kb >= jit_code.limit_kb) {
+    pthread_mutex_unlock(&jit_lock);
+    jit_stop_compiling("the limit for this browser");
+    free(module); free(sites); os::free(e);
+    return nullptr;
+  }
   int index = jit_table_size();
   if (!jit_instantiate(module, module_len, index)) {
     pthread_mutex_unlock(&jit_lock);
-    fprintf(stderr, "[jit] could not instantiate %s.%s%s\n", holder, m->name()->as_C_string(), sig);
+    jit_stop_compiling("the browser refused a module");
     free(module);
     free(sites);
     os::free(e);
