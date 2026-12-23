@@ -38,10 +38,12 @@ public class JitProbeReceivers {
     Mine(byte[] b) { super(JitProbeReceivers.class.getClassLoader()); this.b = b; }
     Class<?> guest() { return defineClass("JitProbeReceivers$Guest", b, 0, b.length); }
   }
+  static int visit(Op o, int k) { return o.f(k) + 1; }  // meets nothing but guests: each generation is all there is
+  static int guest(Op o, int n) { int t = 0; for (int i = 0; i < n; i++) t = t * 7 + visit(o, i % 3); return t; }
   static int guests(byte[] b, int id) throws Exception {
     Class<?> c = new Mine(b).guest();
     c.getField("id").setInt(null, id);
-    return calls((Op) c.getConstructor().newInstance(), 400);
+    return guest((Op) c.getConstructor().newInstance(), id < 3 ? 1 : 6000);  // compiled for one whose address the next ones get
   }
 
   public static void main(String[] args) throws Exception {
@@ -82,7 +84,7 @@ public class JitProbeReceivers {
     byte[] b;
     try (InputStream in = JitProbeReceivers.class.getResourceAsStream("JitProbeReceivers$Guest.class")) { b = in.readAllBytes(); }
     StringBuilder all = new StringBuilder();
-    for (int i = 1; i <= 24; i++) { all.append(' ').append(guests(b, i)); if (i % 2 == 0) System.gc(); }
+    for (int i = 1; i <= 24; i++) { all.append(' ').append(guests(b, i)); if (i > 1) System.gc(); }
     say("unloaded", all);
     // From several threads at once, each with its own class, in the same calls.
     int[] got = new int[4]; Thread[] th = new Thread[4]; Op[] ops = {add, mul, new Late(), div};
