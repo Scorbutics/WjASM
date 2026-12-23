@@ -61,8 +61,8 @@ NOINLINE bool jit_hot(Method* m, address pc) {
   if (!jit_counting) return false;
   int* count = jit_counter(m);
   int n = *count;
-  if (jit_osr_on && pc != nullptr && jit_enterable(m, bci) != nullptr) return true;
-  if (n < jit_threshold || AtomicAccess::cmpxchg(count, n, jit_never) != n) return false;
+  if (jit_osr_on && pc != nullptr && jit_enterable(m, bci) != nullptr) return jit_catch_up();
+  if (jit_full || n < jit_threshold || AtomicAccess::cmpxchg(count, n, jit_never) != n) return false;
   JitEntry* now = jit_installed(m);
   bool apart = now != nullptr || jit_direct;  // the loop's code is not the method's
   if (now == nullptr) {

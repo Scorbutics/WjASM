@@ -100,8 +100,14 @@ static inline int jit_run_direct(JitEntry* e, Method* m, JavaThread* thread) {
   return 0;
 }
 
+// Refused its code (jit_catch_up_slow): interpreted on this thread.
+static NOINLINE int jit_run_interpreted(Method* m, JavaThread* thread) {
+  Interpreter::invoke_method(m, Interpreter::entry_for_method(methodHandle(thread, m)), thread);
+  return 0;
+}
+
 static inline int jit_run(Method* m, JitEntry* e, JavaThread* thread) {
-  jit_catch_up();
+  if (!jit_has(e)) return jit_run_interpreted(m, thread);
   if (jit_direct) return jit_run_direct(e, m, thread);
   JitFrame jf;
   jf.bailed = 0;
