@@ -434,7 +434,7 @@ class Translator {
         else {
           const Kept& other = a.has_then ? a.then : a.entry;
           if (dead_) kept_ = a.has_then && a.then_dead ? Kept() : other;
-          else if (!(a.has_then && a.then_dead)) for (auto it = kept_.begin(); it != kept_.end();) it = other.count(*it) ? std::next(it) : kept_.erase(it);
+          else if (!(a.has_then && a.then_dead)) both(kept_, other);
         }
         dead_ = a.is_if && dead_ && a.has_then && a.then_dead;
         break;
@@ -505,7 +505,25 @@ class Translator {
   int blocks_ = 0, exc_block_ = 0, cur_ = 0, nest_ = 0;
   void open_if() { u8(op::if_); u8(op::void_); nest_++; }
   void close() { u8(op::end); nest_--; }
-  void to_block(int b) { i32c(b); set(pc_); u8(op::br); body_.u32((uint32_t) (blocks_ - 1 - cur_ + nest_)); }
+  // A block further on is where its wasm block ends, so a jump forward is a br; one back goes through the loop's dispatch.
+  void to_block(int b) {
+    if (m_.layout.direct_jumps && b > cur_) {
+      into(b);
+      u8(op::br); body_.u32((uint32_t) (b - cur_ - 1 + nest_));
+      return;
+    }
+    i32c(b); set(pc_); u8(op::br); body_.u32((uint32_t) (blocks_ - 1 - cur_ + nest_));
+  }
+  // What every way into a block has kept (kept_). dispatched_: those the dispatch goes to, with nothing: the start, loops'
+  // starts, handlers.
+  std::map<int, Kept> into_;
+  std::set<int> dispatched_;
+  void into(int b) {
+    if (!m_.layout.keep_refs || dispatched_.count(b)) return;
+    auto it = into_.emplace(b, kept_);
+    if (!it.second) both(it.first->second, kept_);
+  }
+  static void both(Kept& a, const Kept& b) { for (auto it = a.begin(); it != a.end();) it = b.count(*it) ? std::next(it) : a.erase(it); }
   void exc(int bci) {
     // A method with handlers writes its locals to the frame here: the lookup (jit_handler) may unwind,
     // and the exception block does not know which site's locals are live.
@@ -807,6 +825,9 @@ class Translator {
     for (const Handler& h : m_.handlers) lead.insert(h.handler);
     for (int b : lead) if (pre_.count(b)) { block_of_[b] = (int) leaders_.size(); leaders_.push_back(b); }
     exc_block_ = (int) leaders_.size();
+    dispatched_ = {0};
+    for (const Handler& h : m_.handlers) if (block_of_.count(h.handler)) dispatched_.insert(block_of_[h.handler]);
+    for (const Insn& i : insns_) if (pre_.count(i.bci)) for (int t : targets(i)) if (t <= i.bci) dispatched_.insert(block_of_.at(t));
     blocks_ = exc_block_ + 1;
     pc_ = new_local(I32); exc_bci_ = new_local(I32); r_ = new_local(I32);
     ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32); tk_ = new_local(I32);
@@ -847,8 +868,10 @@ class Translator {
     for (int k = 0; k < blocks_; k++) body_.u32((uint32_t) k);
     body_.u32((uint32_t) (blocks_ - 1));
     for (int k = 0; k < exc_block_; k++) {
+      if (m_.layout.direct_jumps && k > 0 && !dead_) into(k);  // from the block before
       u8(op::end);
       cur_ = k;
+      if (into_.count(k)) kept_ = into_[k];
       size_t at_leader = arms_.size();
       int start = leaders_[k], stop = k + 1 < exc_block_ ? leaders_[k + 1] : m_.code_length;
       for (size_t x = at_.at(start); x < insns_.size() && insns_[x].bci < stop; x++) {

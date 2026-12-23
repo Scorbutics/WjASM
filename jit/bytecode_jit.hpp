@@ -90,6 +90,7 @@ struct Layout {
   uint32_t weak_memory = 0;
   int callee_writes = 0;
   int keep_refs = 0;
+  int direct_jumps = 0;
 };
 
 struct Handler { int start, end, handler; };

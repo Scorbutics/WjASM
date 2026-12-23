@@ -52,7 +52,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
               w->klass, w->bool_array_klass, w->resume_kind, w->resume_bci, w->resume_tos,
               w->card_base, w->card_shift, w->element_klass, w->secondary_cache, w->klass_flags, w->klass_mirror,
               w->finalizer_bit, w->mark, w->thread_tlab_top, w->thread_tlab_end,
-              w->super_check_offset, w->locks, w->weak_memory, w->callee_writes, w->keep_refs};
+              w->super_check_offset, w->locks, w->weak_memory, w->callee_writes, w->keep_refs, w->direct_jumps};
   m.poll_bit = w->poll_bit;
   m.osr_bci = w->osr_bci;
   m.poll = mod.import_func("env", "jit_poll", FuncType{{I32, I32, I32}, {I32}});
