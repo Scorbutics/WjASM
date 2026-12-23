@@ -64,9 +64,10 @@ looped() {
 looped 3 -Djit=true -Djit.threshold=1000
 looped 0 -Djit=false
 # Calls between compiled methods (JitSnapCalls), all compiled, then compiled when hot, then made by the VM.
-"$S/deps/jdk-27.0.1.1+4/bin/javac" -d "$B" "$S/probes/Snap.java" "$S/jit/test/JitSnapCalls.java" "$S/jit/test/JitSnapThrow.java" || exit 2
+"$S/deps/jdk-27.0.1.1+4/bin/javac" -d "$B" "$S/probes/Snap.java" "$S/jit/test/JitSnapCalls.java" "$S/jit/test/JitSnapThrow.java" "$S/jit/test/JitSnapReceivers.java" || exit 2
 # Then exceptions that leave synchronized methods parked in a call: their locks are free afterwards (JitSnapThrow).
-for c in JitSnapCalls JitSnapThrow; do
+# And calls with their usual callee in place, seen before the snapshot and compiled after it (JitSnapReceivers).
+for c in JitSnapCalls JitSnapThrow JitSnapReceivers; do
   jvm run "$SITE" "$B" -cp /work/host "$c" > "$B/$c.plain.txt" 2>&1
   for how in "${FLAGS[*]}" "-Djit.threshold=20 -Daot.off=true" "-Djit.eager=true -Daot.off=true -Djit.direct=false"; do
     # shellcheck disable=SC2086
@@ -74,7 +75,7 @@ for c in JitSnapCalls JitSnapThrow; do
     jvm restore "$SITE" "$B" "$B/calls.snap" > "$B/$c.restored.txt" 2>&1
     rm -f "$B/calls.snap"
     calls() { grep -aE '^(thread|after) ' "$1"; }
-    want=14; [ "$c" = JitSnapThrow ] && want=9
+    want=14; [ "$c" = JitSnapThrow ] && want=9; [ "$c" = JitSnapReceivers ] && want=12
     if [ "$(calls "$B/$c.plain.txt" | wc -l)" = $want ] && diff <(calls "$B/$c.plain.txt") <(calls "$B/$c.restored.txt") > "$B/$c.diff"; then
       echo "$c ($how): the same answers as a plain run"
     else
