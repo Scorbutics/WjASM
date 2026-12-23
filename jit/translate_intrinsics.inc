@@ -107,7 +107,7 @@
         return true;
       case WJIT_I_FENCE:
         read(s, at); set(ta_); null_check(i.bci, ta_, s);
-        u8(op::prefix_fe); body_.u32(op::atomic_fence); u8(0x00);
+        u8(op::prefix_fe); body_.u32(op::atomic_fence); operand(0x00);
         return true;
       case WJIT_I_THREAD:  // its oop handle; the oop
         thread(); mem(op::i32_load, 2, r.c); mem(op::i32_load, 2, 0);
@@ -181,7 +181,7 @@
         for (int x = at; x < d; x++) { read(s, x); if (f32) u8(op::f64_promote_f32); }
         if (d == at) { i64c(0); u8(op::f64_reinterpret_i64); }
         i32c((int32_t) r.c);
-        u8(op::call_indirect); body_.u32(d - at <= 1 ? m_.math1 : d - at == 2 ? m_.math2 : m_.math3); u8(0x00);
+        u8(op::call_indirect); body_.u32(d - at <= 1 ? m_.math1 : d - at == 2 ? m_.math2 : m_.math3); operand(0x00);
         if (f32) u8(op::f32_demote_f64);
         if (d == at) u8(op::i64_reinterpret_f64);
         write(p, at);
@@ -250,7 +250,7 @@
         if (s[at + x] == 'J') u8(op::i32_wrap_i64);
       }
       i32c((int32_t) r.c);
-      u8(op::call_indirect); body_.u32(m_.leaf); u8(0x00);
+      u8(op::call_indirect); body_.u32(m_.leaf); operand(0x00);
     };
     if ((r.d & WJIT_LEAF_RESULT) == WJIT_LEAF_VALUE) {
       if (checks) open_if();

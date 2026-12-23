@@ -29,6 +29,12 @@ public class JitProbeOverflow {
   static int live(int a, int b) { if (--left == 0) throw STOP;
     return (a + b) * ((a ^ b) + (a - b) * ((a | b) + (a & b) * ((a << 1) + (b << 2) * ((a >> 1) + (b >> 3) * ((a * 3) + (b * 5) * ((a * 7) + (b * 9) * (live(a + 1, b) + 1)))))));
   }
+  static final Object[] OBJECTS = new Object[24];
+  static int references(Object a, Object[] o) { if (--left == 0) throw STOP;
+    Object b = o[0], c = o[1], d = o[2], e = o[3], f = o[4], g = o[5], h = o[6], i = o[7], j = o[8], k = o[9], l = o[10], m = o[11], n = o[12], p = o[13], q = o[14], r = o[15], s = o[16], t = o[17], u = o[18], v = o[19];
+    int x = references(a, o);
+    return x + (b == c ? 1 : 0) + (d == e ? 1 : 0) + (f == g ? 1 : 0) + (h == i ? 1 : 0) + (j == k ? 1 : 0) + (l == m ? 1 : 0) + (n == p ? 1 : 0) + (q == r ? 1 : 0) + (s == t ? 1 : 0) + (u == v ? 1 : 0) + (a == b ? 1 : 0);
+  }
   static double doubles(double a, double b) { if (--left == 0) throw STOP;
     double c = a * b, d = a + b, e = a - b, f = c * d, g = d * e, h = e + f, i = f - g, j = g * h, k = h + i, l = i * j;
     return doubles(a + 1, b) + c + d + e + f + g + h + i + j + k + l;
@@ -85,6 +91,7 @@ public class JitProbeOverflow {
     overflows("mutual", () -> mutualA(0));
     overflows("live", () -> live(1, 2));
     overflows("doubles", () -> doubles(1, 2));
+    overflows("references", () -> references("a", OBJECTS));
     overflows("arguments", () -> arguments(1, 2, 3, "4", 5, 6, 7, 8, "9", 10));
     overflows("calls", () -> calls(0));
     overflows("virtual", () -> new A().virtual(0));

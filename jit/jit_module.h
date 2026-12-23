@@ -147,6 +147,8 @@ typedef struct WjitMethod {
   int locks;             // monitors through the leaf; 0: through the helper
   uint32_t weak_memory;  // where an int says whether an allocation needs a fence on this machine; 0: always
   int callee_writes;  // whether a callee compiled in place may write what others see (translate_calls.inc)
+  int keep_refs;      // whether references are read from wasm locals between safepoints (bytecode_jit.cpp, kept_)
+  int direct_jumps;   // whether a jump forward goes to its block, not through the dispatch (1), and loops are wasm's (2) (bytecode_jit.cpp, to_block)
   int osr_bci;                                 // a loop's start where the code may also be entered (bytecode_jit.hpp, OSR); 0: none
   WjitCalls calls;
   int fence_on_return;  // a constructor of a class with final fields

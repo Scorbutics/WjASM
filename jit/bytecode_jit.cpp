@@ -129,6 +129,7 @@ class Translator {
   Translated run() {
     Translated t;
     if (!decode(t.why) || !signature(t.why) || !infer(t.why) || !emit(t.why)) return t;
+    if (locals_.size() > 40000) { t.why = "too many locals"; return t; }  // V8 takes 50,000 in a function
     t.ok = true;
     t.type = type_;
     t.locals = locals_;
@@ -404,13 +405,55 @@ class Translator {
   uint32_t slot(int idx, char k) { return pure_ ? pooled(1, idx, k) : keyed(stack_of_, idx, k); }
   uint32_t tmp(int j, char k) { return pure_ ? pooled(2, j, k) : keyed(tmp_of_, j, k); }
 
-  void u8(uint8_t b) { body_.u8(b); }
+  void u8(uint8_t b) { body_.u8(b); if (m_.layout.keep_refs && !pure_) flow(b); }  // an opcode or a block's type: flow reads it
+  void operand(uint8_t b) { body_.u8(b); }                                      // not flow's: 0x00 is unreachable's byte too
   void get(uint32_t l) { u8(op::local_get); body_.u32(l); }
   void set(uint32_t l) { u8(op::local_set); body_.u32(l); }
   void i32c(int32_t v) { u8(op::i32_const); body_.s32(v); }
   void i64c(int64_t v) { u8(op::i64_const); body_.s64(v); }
   void mem(uint8_t o, uint32_t align, uint32_t offset) { u8(o); body_.u32(align); body_.u32(offset); }
-  void call(uint32_t f) { u8(op::call); body_.u32(f); }
+  void call(uint32_t f) { u8(op::call); body_.u32(f); if (f != m_.fmod && f != m_.vm_leaf) kept_.clear(); }
+
+  // References are the frame's: a GC finds and moves them there. Each is written there, always; what was written or read
+  // last is in a wasm local too (slot, local), and read from it for as long as kept_ has it: up to a call that may get to
+  // a safepoint (all but the leaves), or where paths meet. After an if, what both its arms kept. A load just after the
+  // store it depends on takes the machine some 5 cycles, at each step of a chain of fields.
+  typedef std::set<std::pair<bool, int>> Kept;  // (a Java local, or a stack entry; its number)
+  Kept kept_;
+  struct Arm { bool is_if, has_then, then_dead; Kept entry, then; };
+  std::vector<Arm> arms_;
+  bool dead_ = false;  // after a br or a return: this arm does not get to its end
+  void flow(uint8_t o) {
+    switch (o) {
+      case op::block: case op::loop: arms_.push_back({false, false, false, {}, {}}); if (o == op::loop) kept_.clear(); break;
+      case op::if_: arms_.push_back({true, false, false, kept_, {}}); break;
+      case op::else_: { Arm& a = arms_.back(); a.has_then = true; a.then = kept_; a.then_dead = dead_; kept_ = a.entry; dead_ = false; break; }
+      case op::end: {
+        if (arms_.empty()) break;  // the function's
+        Arm a = std::move(arms_.back());
+        arms_.pop_back();
+        if (!a.is_if) kept_.clear();
+        else {
+          const Kept& other = a.has_then ? a.then : a.entry;
+          if (dead_) kept_ = a.has_then && a.then_dead ? Kept() : other;
+          else if (!(a.has_then && a.then_dead)) both(kept_, other);
+        }
+        dead_ = a.is_if && dead_ && a.has_then && a.then_dead;
+        break;
+      }
+      case op::br: case op::return_: case op::unreachable: dead_ = true; break;
+      default: break;
+    }
+  }
+  void take_ref(bool is_local, int n) {  // the wasm stack's top, a reference: the local's or the entry's value
+    set(is_local ? local(n, 'A') : slot(n, 'A'));
+    if (kept_.size() < 64) kept_.insert({is_local, n});  // each if copies it
+  }
+  bool has_ref(bool is_local, int n) {
+    if (!kept_.count({is_local, n})) return false;
+    get(is_local ? local(n, 'A') : slot(n, 'A'));
+    return true;
+  }
   void sat(uint32_t sub) { u8(op::prefix_fc); body_.u32(sub); }
 
   static uint8_t load_op(char k) { return k == 'J' ? op::i64_load : k == 'F' ? op::f32_load : k == 'D' ? op::f64_load : op::i32_load; }
@@ -436,11 +479,19 @@ class Translator {
 
   // Stack entry idx of state s onto the wasm stack; and the wasm stack's top into entry idx.
   void read(const std::vector<char>& s, int idx) {
-    if (s[idx] == 'A' && !pure_) { uint32_t a = at_stack(s, idx); mem(op::i32_load, 2, a); }
+    if (s[idx] == 'A' && !pure_) {
+      if (has_ref(false, idx)) return;
+      uint32_t a = at_stack(s, idx); mem(op::i32_load, 2, a);
+      if (m_.layout.keep_refs) { take_ref(false, idx); get(slot(idx, 'A')); }
+    }
     else get(slot(idx, s[idx]));
   }
   void write(const std::vector<char>& s, int idx) {
-    if (s[idx] == 'A' && !pure_) { set(tw_); uint32_t a = at_stack(s, idx); get(tw_); mem(op::i32_store, 2, a); }
+    if (s[idx] == 'A' && !pure_) {
+      uint32_t v = m_.layout.keep_refs ? slot(idx, 'A') : tw_;
+      if (m_.layout.keep_refs) take_ref(false, idx); else set(tw_);
+      uint32_t a = at_stack(s, idx); get(v); mem(op::i32_store, 2, a);
+    }
     else set(slot(idx, s[idx]));
   }
   void spill(const std::vector<char>& s, size_t from) {
@@ -450,13 +501,97 @@ class Translator {
     for (size_t x = from; x < s.size(); x++) if (s[x] != 'A') { uint32_t a = at_stack(s, (int) x); mem(load_op(s[x]), 2, a); set(slot((int) x, s[x])); }
   }
 
-  // Control: the dispatch loop holds one block per leader and the exception block; code nests ifs.
+  // Control. The code is its leaders' (where a jump may get to) in their order, each after the end of a wasm block, then the
+  // exception block's. A jump forward is a br to where its block ends; one back to a loop's start goes to a wasm loop
+  // around that loop's leaders, or, where it is no wasm loop (loops), through the dispatch: a br_table in a loop around all.
   std::vector<int> leaders_;
   std::map<int, int> block_of_;
   int blocks_ = 0, exc_block_ = 0, cur_ = 0, nest_ = 0;
+  enum { TO_SPILL = -1, DISPATCH = -2, LOOP = -3 };  // LOOP - k: the loop that leader k starts; k: the block that ends at k
+  std::vector<int> labels_;  // the innermost last; nest_ more are open around what is emitted
+  bool has_label(int l) const { return std::find(labels_.begin(), labels_.end(), l) != labels_.end(); }
+  bool lost_ = false;  // a jump to no label: the method is refused
+  uint32_t depth_of(int l) {
+    size_t n = labels_.size();
+    while (n > 0 && labels_[n - 1] != l) n--;
+    if (n == 0) lost_ = true;
+    return (uint32_t) (labels_.size() - n);
+  }
+  void open(int l) { u8(l == DISPATCH || l <= LOOP ? op::loop : op::block); u8(op::void_); labels_.push_back(l); }
+  void end_label() { u8(op::end); labels_.pop_back(); }
+  void br_to(int l) { u8(op::br); body_.u32(depth_of(l) + (uint32_t) nest_); }
   void open_if() { u8(op::if_); u8(op::void_); nest_++; }
   void close() { u8(op::end); nest_--; }
-  void to_block(int b) { i32c(b); set(pc_); u8(op::br); body_.u32((uint32_t) (blocks_ - 1 - cur_ + nest_)); }
+  void to_block(int b) {
+    if (m_.layout.direct_jumps && b > cur_) { into(b); br_to(b); return; }
+    if (has_label(LOOP - b)) { br_to(LOOP - b); return; }
+    i32c(entry_of_.at(b)); set(pc_); br_to(DISPATCH);
+  }
+  std::set<int> entries_;     // the leaders the dispatch goes to; pc_: which of them
+  std::map<int, int> entry_of_;
+  std::map<int, int> loops_;  // the leaders that start a wasm loop, and the last leader in it
+  // A loop is one if nothing gets into it but at its start: no jump from before it, no handler, no entry from the
+  // interpreter's frame, no other loop that is none.
+  void loops() {
+    std::vector<std::pair<int, int>> forward;
+    int k = -1;
+    for (const Insn& i : insns_) {
+      if (k + 1 < exc_block_ && leaders_[(size_t) k + 1] == i.bci) k++;
+      if (!pre_.count(i.bci)) continue;
+      for (int t : targets(i)) {
+        int b = block_of_.at(t);
+        if (t > i.bci) { forward.push_back({k, b}); jumped_to_.insert(b); } else { int& e = loops_[b]; e = std::max(e, k); }
+      }
+    }
+    dispatched_ = entries_ = {0};
+    for (auto& l : loops_) dispatched_.insert(l.first);
+    for (const Handler& h : m_.handlers) if (block_of_.count(h.handler)) entries_.insert(block_of_[h.handler]);
+    if (m_.osr_bci > 0 && block_of_.count(m_.osr_bci)) entries_.insert(block_of_[m_.osr_bci]);
+    dispatched_.insert(entries_.begin(), entries_.end());
+    if (!(m_.layout.direct_jumps & 2)) { for (auto& l : loops_) entries_.insert(l.first); round_ = !loops_.empty(); loops_.clear(); }
+    if (!m_.layout.direct_jumps) for (int b = 0; b < blocks_; b++) entries_.insert(b);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto l = loops_.begin(); l != loops_.end();) {
+        bool in = true;
+        for (auto n = std::next(l); n != loops_.end() && n->first <= l->second; ++n)
+          if (n->second > l->second) { l->second = n->second; changed = true; }
+        auto e = entries_.upper_bound(l->first);
+        if (e != entries_.end() && *e <= l->second) in = false;
+        for (auto& f : forward) if (f.first < l->first && f.second > l->first && f.second <= l->second) in = false;
+        if (in) { ++l; continue; }
+        entries_.insert(l->first);
+        round_ = true;
+        l = loops_.erase(l);
+        changed = true;
+      }
+    }
+    for (int b : entries_) { int n = (int) entry_of_.size(); entry_of_[b] = n; }
+  }
+  std::set<int> jumped_to_;
+  bool round_ = false;  // a loop goes round through the dispatch
+  bool dispatch() const { return round_ || entries_.size() > 1; }
+  bool has_block(int b) const { return b == exc_block_ || jumped_to_.count(b) || (dispatch() && entries_.count(b)); }
+  // The blocks that end at the leaders from first to last, but for those in a loop that starts there.
+  void open_blocks(int first, int last) {
+    std::vector<int> open_now;
+    for (int b = first; b <= last; b++) {
+      if (has_block(b)) open_now.push_back(b);
+      auto l = loops_.find(b);
+      if (l != loops_.end()) b = l->second;
+    }
+    for (size_t x = open_now.size(); x-- > 0;) open(open_now[x]);
+  }
+  // What every way into a block has kept (kept_). dispatched_: those with a way in that is not known when they are
+  // emitted, with nothing: the start, loops' starts, handlers.
+  std::map<int, Kept> into_;
+  std::set<int> dispatched_;
+  void into(int b) {
+    if (!m_.layout.keep_refs || dispatched_.count(b)) return;
+    auto it = into_.emplace(b, kept_);
+    if (!it.second) both(it.first->second, kept_);
+  }
+  static void both(Kept& a, const Kept& b) { for (auto it = a.begin(); it != a.end();) it = b.count(*it) ? std::next(it) : a.erase(it); }
   void exc(int bci) {
     // A method with handlers writes its locals to the frame here: the lookup (jit_handler) may unwind,
     // and the exception block does not know which site's locals are live.
@@ -504,7 +639,7 @@ class Translator {
     to_spill();
     close();
   }
-  void to_spill() { u8(op::br); body_.u32((uint32_t) (blocks_ - cur_ + nest_)); }  // out of the loop, to the spills
+  void to_spill() { br_to(TO_SPILL); }
   int site_of(int kind, int bci, const std::vector<char>& locals, const std::vector<char>& s, size_t n,
               const std::vector<char>& t, bool bci_in_local = false) {
     // The site: an index into the method's site table (its bci and top of stack: jit_resume's); the
@@ -753,12 +888,14 @@ class Translator {
     std::set<int> lead{0};
     for (size_t k = 0; k < insns_.size(); k++) {
       for (int t : targets(insns_[k])) lead.insert(t);
+      if (m_.layout.direct_jumps) continue;
       if ((ends_flow(insns_[k].op) || !targets(insns_[k]).empty()) && k + 1 < insns_.size()) lead.insert(insns_[k + 1].bci);
     }
     for (const Handler& h : m_.handlers) lead.insert(h.handler);
     for (int b : lead) if (pre_.count(b)) { block_of_[b] = (int) leaders_.size(); leaders_.push_back(b); }
     exc_block_ = (int) leaders_.size();
     blocks_ = exc_block_ + 1;
+    loops();
     pc_ = new_local(I32); exc_bci_ = new_local(I32); r_ = new_local(I32);
     ta_ = new_local(I32); ti_ = new_local(I32); tw_ = new_local(I32); tk_ = new_local(I32);
     if (m_.calls.on) enter();
@@ -776,7 +913,7 @@ class Translator {
         if (k != 'A' && k != 'T') { uint32_t a = at_local((int) x, k); mem(load_op(k), 2, a); set(local((int) x, k)); }
       }
       reload(st.stack, 0);
-      i32c(header->second); set(pc_);
+      i32c(entry_of_.at(header->second)); set(pc_);
       otherwise();
     }
     // The primitive arguments into wasm locals; references stay in the frame.
@@ -788,31 +925,34 @@ class Translator {
     if (m_.osr_bci > 0) close();
     // block $spill { loop { block_{n-1} { ... block_0 { br_table pc } code_0 } ... code_{n-1} } } spills
     if (spill_id_ == 0) spill_id_ = new_local(I32);
-    u8(op::block); u8(op::void_);
+    open(TO_SPILL);
     if (m_.calls.is_sync) lock_method();
-    u8(op::loop); u8(op::void_);
-    for (int k = 0; k < blocks_; k++) { u8(op::block); u8(op::void_); }
-    get(pc_);
-    u8(op::br_table);
-    body_.u32((uint32_t) blocks_);
-    for (int k = 0; k < blocks_; k++) body_.u32((uint32_t) k);
-    body_.u32((uint32_t) (blocks_ - 1));
+    if (dispatch()) open(DISPATCH);
+    open_blocks(0, exc_block_);
+    if (dispatch()) {
+      get(pc_);
+      u8(op::br_table);
+      body_.u32((uint32_t) entries_.size());
+      for (int b : entries_) body_.u32(depth_of(b));
+      body_.u32(depth_of(exc_block_));
+    }
     for (int k = 0; k < exc_block_; k++) {
-      u8(op::end);
+      next(k);
       cur_ = k;
+      if (loops_.count(k)) { open(LOOP - k); open_blocks(k + 1, loops_[k]); }
+      size_t at_leader = arms_.size();
       int start = leaders_[k], stop = k + 1 < exc_block_ ? leaders_[k + 1] : m_.code_length;
       for (size_t x = at_.at(start); x < insns_.size() && insns_[x].bci < stop; x++) {
         if (!pre_.count(insns_[x].bci)) continue;  // dead code
         if (!insn(insns_[x], why)) return false;
-        if (nest_ != 0) { why = "unbalanced code" + at(insns_[x].bci); return false; }
+        if (nest_ != 0 || (m_.layout.keep_refs && arms_.size() != at_leader)) { why = "unbalanced code" + at(insns_[x].bci); return false; }
       }
     }
-    u8(op::end);
+    next(exc_block_);
     cur_ = exc_block_;
     exceptions();
-    u8(op::end);  // loop
-    u8(op::unreachable);
-    u8(op::end);  // block $spill: unwinding, spill_id says what to write
+    if (dispatch()) { end_label(); u8(op::unreachable); }
+    end_label();  // block $spill: unwinding, spill_id says what to write
     int m = (int) spills_.size();
     for (int k = 0; k < m; k++) { u8(op::block); u8(op::void_); }
     if (m > 0) {
@@ -835,6 +975,7 @@ class Translator {
     }
     u8(op::unreachable);
     u8(op::end);  // function
+    if (lost_) { why = "a jump to no block"; return false; }
     if (!sites_.empty()) {  // now that its sites are known, what goes before the frame is built
       Bytes code = std::move(body_);
       body_ = Bytes();
@@ -843,6 +984,19 @@ class Translator {
       body_ = std::move(code);
     }
     return true;
+  }
+
+  // To leader k, from the one before.
+  void next(int k) {
+    if (m_.layout.direct_jumps && k > 0 && !dead_) into(k);
+    const Kept kept = kept_;
+    const bool dead = dead_;
+    while (labels_.back() <= LOOP && loops_.at(LOOP - labels_.back()) == k - 1) end_label();
+    kept_ = kept; dead_ = dead;
+    if (!has_block(k)) return;
+    end_label();
+    auto from = into_.find(k);
+    if (from != into_.end()) { kept_ = std::move(from->second); into_.erase(from); }
   }
 
   // An exception is pending at exc_bci: this method's handler for it, or out.
@@ -890,9 +1044,23 @@ class Translator {
         return true;
       }
       case ILOAD: case LLOAD: case FLOAD: case DLOAD: get(local(i.a, p[d])); write(p, d); return true;
-      case ALOAD: if (pure_) { get(local(i.a, 'A')); write(p, d); return true; } mem(op::i32_load, 2, at_local(i.a, 'A')); write(p, d); return true;
+      case ALOAD:
+        if (pure_) get(local(i.a, 'A'));
+        else if (!has_ref(true, i.a)) {
+          mem(op::i32_load, 2, at_local(i.a, 'A'));
+          if (m_.layout.keep_refs) { take_ref(true, i.a); get(local(i.a, 'A')); }
+        }
+        write(p, d);
+        return true;
       case ISTORE: case LSTORE: case FSTORE: case DSTORE: read(s, d - 1); set(local(i.a, s[d - 1])); return true;
-      case ASTORE: if (pure_) { read(s, d - 1); set(local(i.a, 'A')); return true; } read(s, d - 1); { set(tw_); uint32_t a = at_local(i.a, 'A'); get(tw_); mem(op::i32_store, 2, a); } return true;
+      case ASTORE: {
+        read(s, d - 1);
+        if (pure_) { set(local(i.a, 'A')); return true; }
+        uint32_t v = m_.layout.keep_refs ? local(i.a, 'A') : tw_;
+        if (m_.layout.keep_refs) take_ref(true, i.a); else set(tw_);
+        uint32_t a = at_local(i.a, 'A'); get(v); mem(op::i32_store, 2, a);
+        return true;
+      }
       case IINC: get(local(i.a, 'I')); i32c(i.b); u8(op::i32_add); set(local(i.a, 'I')); return true;
       case POP: case POP2: case DUP: case DUP_X1: case DUP_X2: case DUP2: case DUP2_X1: case DUP2_X2: case SWAP: {
         Shuffle sh;
