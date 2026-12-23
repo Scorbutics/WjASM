@@ -496,6 +496,11 @@ static inline bool jit_catch_up() {
   return jit_seen >= n || jit_catch_up_slow(n);
 }
 
+// Whether this thread has a compiled method's code, taking it now if it can.
+static inline bool jit_has(JitEntry* e) {
+  return jit_catch_up() || (e->zero.modules() != 0 && e->zero.modules() <= jit_seen);
+}
+
 // A thread of a restored snapshot, before snap.js rewinds it: its table holds what this JS instance
 // instantiated (nothing, in a new process), whatever jit_seen in memory says. A thread with compiled
 // frames needs them now; the others catch up when they next enter compiled code (jit_entry).
@@ -519,11 +524,6 @@ static const int* jit_sites_of(AotFrame* f) {
 #include "jit_frame.inline.hpp"
 
 static int jit_entry(Method* m, intptr_t base, JavaThread* thread) { return jit_run(m, (JitEntry*) base, thread); }
-
-// Whether this thread has a compiled method's code, taking it now if it can.
-static inline bool jit_has(JitEntry* e) {
-  return jit_catch_up() || (e->zero.modules() != 0 && e->zero.modules() <= jit_seen);
-}
 
 
 // ---------------------------------------------------------------------------------------------
