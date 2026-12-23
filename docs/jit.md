@@ -1,9 +1,9 @@
 # A JIT tier for WjASM: Java bytecode to wasm, at run time
 
 Status (2026-12-21): the default tier. motu's lagoons run on it with AOT off (published on `snap-gl21`;
-`snap-gl22` adds the fix for pointers above 2 GB, below). Against CheerpJ, frames take 35–55% less time
-and a first visit's first frame comes 1.9 to 8.6 times sooner
-(README, "Where it stands"). The sections below are dated: the later ones change what the earlier say.
+`snap-gl22` adds the fix for pointers above 2 GB, below). Against CheerpJ, frames take 56–67% less time
+and a first visit's first frame comes 1.9 to 6.9 times sooner, measured on 2026-12-23
+(README, "Against CheerpJ"). The sections below are dated: the later ones change what the earlier say.
 - **Coverage**: every bytecode but `jsr`/`ret`; every method but native and abstract ones. References live in the interpreter frame (bytecode_jit.hpp), so a GC needs no spill code.
   What touches the VM goes through `jit_op`; arrays, arithmetic, floats and branches are inline.
 - **Checks**: `jit/test/check.sh <jars>` translates every method of Compose runtime, Compose UI and

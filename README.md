@@ -13,7 +13,7 @@ What it does that the [related projects](#related-projects) do not, together:
 - **snapshots**: a JVM that has started, loaded its classes and compiled its hot code is saved and
   restored in seconds, in another process or another browser;
 - **a JIT to wasm**: hot methods become wasm modules at run time, with no per-app build step;
-- **faster than CheerpJ** on the same Android screens, and first drawn up to 8 times sooner (below).
+- **faster than CheerpJ** on the same Android screens, and first drawn up to 7 times sooner (below).
 
 It is much slower than a native JVM: about 16 times the time of OpenJDK's full JIT once warm, 4 times in a
 first run ([below](#how-fast-it-is)).
@@ -73,31 +73,33 @@ On a Galaxy S21 (Snapdragon 888), in Chrome 159, the JIT of 2026-12-22 takes 53%
 on the 16 programs once warm (two runs: 52.8, 52.5), and 25% less in a first run; every answer is right.
 Native OpenJDK was not run there.
 
-### Against CheerpJ (2026-12-21)
+### Against CheerpJ (2026-12-23)
 
-Android screens, before the JIT of 2026-12-22, which takes 58% less time on the programs above. These screens were not
-measured again since, on either side.
+Android screens, in Chrome on a laptop. WjASM was measured on 2026-12-23, CheerpJ on 2026-12-19.
 
 | | WjASM | CheerpJ |
 | :-- | --: | --: |
-| Draw, second pass (people list) | 6.2 ms | 9.7 ms |
-| Recompose (people list) | 9.4 ms | 19.4 ms |
-| Steady draw (people list) | 5.3 ms | 8.7 ms |
-| Draw, second pass (expense form) | 6.5 ms | 11.4 ms |
-| Recompose (expense form) | 9.7 ms | 21.8 ms |
-| Steady draw (expense form) | 5.2 ms | 8.7 ms |
-| First frame, first visit, localhost | 3.6 s | 30.8 s |
-| First frame, first visit, 100 Mbps / 20 ms | 14.0 s | 37.2 s |
-| First frame, first visit, 25 Mbps / 40 ms | 40.4 s | 76.7 s |
-| First-visit download (brotli) | 101 MB | 93.5 MB |
+| Draw, second pass (people list) | 4.3 ms | 9.7 ms |
+| Recompose (people list) | 7.0 ms | 19.4 ms |
+| Steady draw (people list) | 3.2 ms | 8.7 ms |
+| Draw, second pass (expense form) | 4.4 ms | 11.4 ms |
+| Recompose (expense form) | 7.1 ms | 21.8 ms |
+| Steady draw (expense form) | 3.1 ms | 8.7 ms |
+| First frame, first visit, localhost | 4.4 s | 30.8 s |
+| First frame, first visit, 100 Mbps / 20 ms | 14.4 s | 37.2 s |
+| First frame, first visit, 25 Mbps / 40 ms | 40.7 s | 76.7 s |
+| First-visit download (brotli) | 96.9 MB | 93.5 MB |
 
-- **Ours:** site `snap-gl22` (the JIT, AOT off), Chrome 158 on an i7-9750H pinned to cores 6–11, load
-  2–3.5. Frames are medians of 5 runs, a fresh browser each, people and expense alternating
+- **Ours:** WjASM at `0135e58` (the JIT of 2026-12-22, AOT off), Chrome 158 on an i7-9750H pinned to cores
+  6–11, load 1–4. Frames are medians of 5 runs, a fresh browser each, people and expense alternating
   (motu's `wjasm/bench/chrome-bench.js`); first visits are medians of 3 (`startup-bench.js`).
 - **CheerpJ:** the figures measured on 2026-12-19 on the same machine and Chrome, with the same scripts
   and screens ([AOT.md](AOT.md), step 6). They were not measured again.
-- **The snapshot** holds the people list, mounted: 270 MB, 64.5 MB with brotli. The download is 9 MB
-  more than on 2026-12-19 (the AOT site): the JIT's engine and its compiled code.
+- **Since 2026-12-21**, draws take 31 to 40% less time and recompositions 26 to 27% less. The JIT is not the
+  only change: motu's renderer changed too, and Android's natives are now a wasm module of their own. The
+  first frame comes later than it did: 4.4 s against 3.6 on localhost, 0.3 to 0.4 s later on the slower
+  connections. The cause was not looked for.
+- **The snapshot** holds the people list, mounted, and Android's natives: 281 MB, 66 MB with brotli.
 - Frames are drawn on the CPU here, as on CheerpJ's page. motu's lagoon draws on the GPU when it can
   ([docs/gl.md](docs/gl.md)).
 
