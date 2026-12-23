@@ -30,6 +30,11 @@ addToLibrary({
   $jitCompile: (ptr, len) => {
     // WJASM_JIT_REFUSE=n in Node's environment: the engine refuses each thread's modules after n, for the tests.
     if (typeof process == 'object' && process.env && process.env.WJASM_JIT_REFUSE && JitInstance.compiled >= +process.env.WJASM_JIT_REFUSE) throw new RangeError('out of memory (WJASM_JIT_REFUSE)');
+    // WJASM_JIT_REFUSE_OTHERS=n: only those of the threads after the first that compiles, which lack what it compiles later.
+    if (typeof process == 'object' && process.env && process.env.WJASM_JIT_REFUSE_OTHERS) {
+      JitInstance.first ??= Atomics.load(HEAP32, wasmExports['jit_code_addr']() >>> 2) == 0;
+      if (!JitInstance.first && JitInstance.compiled >= +process.env.WJASM_JIT_REFUSE_OTHERS) throw new RangeError('out of memory (WJASM_JIT_REFUSE_OTHERS)');
+    }
     // A copy: compiling from shared memory is not allowed.
     const module = new WebAssembly.Module(HEAPU8.slice(ptr, ptr + len));
     JitInstance.compiled++;

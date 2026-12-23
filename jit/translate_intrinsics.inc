@@ -109,8 +109,8 @@
         read(s, at); set(ta_); null_check(i.bci, ta_, s);
         u8(op::prefix_fe); body_.u32(op::atomic_fence); u8(0x00);
         return true;
-      case WJIT_I_THREAD:  // AotFrame's first word: the thread; its oop handle; the oop
-        get(P_FRAME); mem(op::i32_load, 2, 0); mem(op::i32_load, 2, r.c); mem(op::i32_load, 2, 0);
+      case WJIT_I_THREAD:  // its oop handle; the oop
+        thread(); mem(op::i32_load, 2, r.c); mem(op::i32_load, 2, 0);
         write(p, at);
         return true;
       case WJIT_I_UNARY:

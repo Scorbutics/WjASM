@@ -156,7 +156,13 @@ static int resolved(void* c, int bci, WjitInline* out) {
       return 1;
     }
     case 192: case 193: out->kind = WJIT_CLASS; out->m = !out->c && (bci & 2) && !off("stores") ? 1 : 0; return 1;
-    case 185: out->kind = WJIT_INTERFACE; return 1;
+    case 185: {
+      out->kind = WJIT_INTERFACE;
+      auto it = small_of.find("v" + cp.descriptor_of(ref()));
+      if (it != small_of.end() && !off("receivers")) { out->m = it->second[(size_t) bci % it->second.size()]; out->k = 0x3000; }
+      out->rare = (bci & 12) == 12;
+      return 1;
+    }
     case 186: out->kind = WJIT_ADAPTER; out->c = bci & 1 ? 0x1000 : 0; return 1;
     case 182: case 183: case 184: {
       std::string d = cp.descriptor_of(ref());
@@ -173,6 +179,7 @@ static int resolved(void* c, int bci, WjitInline* out) {
       }
       if (out->kind == WJIT_CALL || out->kind == WJIT_INTRINSIC) {
         auto it = small_of.find((p[0] == 184 ? "s" : "v") + d);
+        out->rare = (bci & 12) == 12;
         if (it != small_of.end()) out->m = it->second[(size_t) bci % it->second.size()];
       }
       return 1;
@@ -195,6 +202,8 @@ static int callee(void*, uint32_t m, WjitMethod* out) {
   out->code = s.code.data(); out->code_length = (int) s.code.size(); out->max_locals = s.max_locals;
   out->is_static = s.is_static; out->descriptor = s.desc.c_str();
   out->constant = constant; out->member = member; out->field = field; out->resolved = resolved;
+  out->hot = !off("hot") && ((m & 1) || s.code.size() > 48);
+  if (!out->hot && s.code.size() > 48) return 0;
   out->ctx = &s.ctx;
   return 1;
 }
@@ -328,6 +337,7 @@ int main(int argc, char** argv) {
             m.locks = !off("locks");
             if (!off("order")) m.weak_memory = 0x3000;
             m.calls = direct_calls(desc.c_str(), m.is_static != 0);
+            m.calls.lazy = !off("lazy");
             m.calls.is_sync = m.calls.on && (flags & 0x0020) != 0;
             int mlen = 0, monitors = 0, nsites = 0;
             int* sites = nullptr;
@@ -342,7 +352,7 @@ int main(int argc, char** argv) {
               out.write((const char*) &l, 4);
               out.write((const char*) w, mlen);
               free(w);
-              if (m.code_length <= 48 && nh == 0) {
+              if (m.code_length <= (off("hot") ? 48 : 72) && nh == 0) {
                 small.push_back({cp, {m.code, m.code + m.code_length}, desc, m.max_locals, m.is_static != 0, {}});
                 Small& s = small.back();
                 s.ctx = {&s.cp, s.code.data()};

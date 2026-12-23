@@ -58,6 +58,21 @@ extern volatile int jit_trigger;
 static const int jit_backedges = 64;
 bool jit_hot(Method* m, address pc);
 void jit_osr(interpreterState istate, JavaThread* thread);
+// The class of the receivers the interpreter meets at each virtual and interface call (jit_receivers.inline.hpp), by the
+// bytecode's address: a table of one size, a call's place in it lost to another's now and then. null: not recorded.
+struct JitReceiver { address pc; Klass* klass; int hits, others; };
+static const int jit_receiver_bits = 12;
+extern JitReceiver* jit_receivers;
+void jit_receiver_other(JitReceiver* r, address pc, Klass* k);
+inline JitReceiver* jit_receiver_at(address pc) {
+  return &jit_receivers[(uint32_t) (uintptr_t) pc * 2654435761u >> (32 - jit_receiver_bits)];
+}
+inline void jit_receiver(address pc, Klass* k) {
+  if (jit_receivers == nullptr) return;
+  JitReceiver* r = jit_receiver_at(pc);
+  if (r->pc == pc && r->klass == k) r->hits++;
+  else jit_receiver_other(r, pc, k);
+}
 inline int* jit_counter(Method* m) { return (int*) ((address) m + in_bytes(Method::from_compiled_offset())); }
 inline int jit_count(Method* m) { unsigned* c = (unsigned*) jit_counter(m); return (int) (*c = *c + 1); }
 inline bool jit_entered(Method* m) { return jit_count(m) >= jit_trigger && jit_hot(m, nullptr); }
@@ -127,6 +142,22 @@ edit(share + '/interpreter/zero/bytecodeInterpreter.cpp', 'jit_backedge', [
   // An exception exists in the thread state see whether this activation can handle it
   handle_exception: {
 """),
+])
+edit(share + '/interpreter/zero/bytecodeInterpreter.cpp', 'jit_receiver', [
+("""              callee = (Method*) rcvrKlass->method_at_vtable(entry->table_index());
+            }
+          } else {
+""", """              jit_receiver(pc, rcvrKlass);
+              callee = (Method*) rcvrKlass->method_at_vtable(entry->table_index());
+            }
+          } else {
+"""),
+("""        InstanceKlass* int2 = (InstanceKlass*) rcvr->klass();
+
+        // Receiver subtype check""", """        InstanceKlass* int2 = (InstanceKlass*) rcvr->klass();
+        jit_receiver(pc, int2);
+
+        // Receiver subtype check"""),
 ])
 edit(zero + '/zeroInterpreter_zero.cpp', 'jit_osr', [
 ('#include "entry_zero.hpp"\n', '#include "aot_zero.hpp"\n#include "entry_zero.hpp"\n'),

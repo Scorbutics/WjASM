@@ -22,6 +22,8 @@
   bool directs_ = false;  // it calls some
   void load(uint32_t offset) { mem(op::i32_load, 2, offset); }
   void store(uint32_t offset) { mem(op::i32_store, 2, offset); }
+  // The thread: in a local, or AotFrame's first word. A callee in place has its root's.
+  void thread() { if (root_->m_.calls.on) get(root_->thr_); else { get(P_FRAME); mem(op::i32_load, 2, 0); } }
   void set_how(int how) { get(P_ASYNC); i32c(how); store((uint32_t) m_.calls.a_how); }
 
   // Where the frame is; P_FRAME becomes the JitFrame. There is no P_SB.
@@ -37,8 +39,10 @@
     get(P_LOCALS); i32c(locals_at_); u8(op::i32_sub); u8(op::local_tee); body_.u32(sp_);
     i32c(frame_at_); u8(op::i32_add); set(P_FRAME);
   }
-  // Called for the first time: the frame, as jit_enter makes it, but for what only the interpreter reads
-  // (jit_complete), and in one pass; or WJIT_FULL.
+  // Called for the first time: the frame, or WJIT_FULL. With calls.lazy only what the VM cannot tell later: the link to
+  // the caller's, the monitors' objects, and the method's JitEntry plus 1 where the Method* goes. That odd word asks
+  // for the rest, which every helper and stub writes before it looks (jit_ready, jit_frame.inline.hpp); most calls end
+  // before one does. Without it, the frame as jit_enter makes it, but for what only the interpreter reads.
   void build_frame() {
     const WjitCalls& c = m_.calls;
     auto full = [&] { get(sp_); get(P_ASYNC); load((uint32_t) c.a_limit); u8(op::i32_lt_u); };
@@ -58,22 +62,25 @@
       if (n + 1 < m_.max_locals) { uint32_t a = at_local(n, 'J'); i64c(0); mem(op::i64_store, 2, a); n++; }
       else { uint32_t a = at_local(n, 'A'); i32c(0); store(a); }
     }
-    frame(0, [&] { get(thr_); });  // the istate's thread
-    frame(c.f_stack, [&] { get(thr_); i32c(c.t_stack); u8(op::i32_add); });
-    frame(c.f_max_locals, constant((uint32_t) m_.max_locals));
     int zf = c.istate_size + 4;  // the ZeroFrame: its type below its link
     istate(zf, [&] { get(thr_); load((uint32_t) c.t_top_frame); });
     istate(zf - 4, constant(2));
-    istate(c.i_locals, [&] { get(P_LOCALS); });
-    istate(c.i_method, constant(c.method));
-    istate(c.i_mirror, [&] { oop_at(c.mirror); });
-    istate(c.i_self, address(ist_at_));
-    // No bcp and no stack yet. Each call here and each helper sets them, before anything looks at the frame.
-    istate(c.i_constants, constant(c.cache));
-    istate(c.i_oop_temp, constant(0));
-    istate(c.i_monitor_base, address(ist_at_));
-    istate(c.i_stack_base, address(sb_at_));
-    istate(c.i_stack_limit, [&] { get(sp_); i32c(4); u8(op::i32_sub); });
+    // No bcp and no stack yet, either way. Each call here and each helper sets them, before anything looks at the frame.
+    if (c.lazy) istate(c.i_method, constant(c.entry + 1));
+    else {
+      frame(0, [&] { get(thr_); });  // the istate's thread
+      frame(c.f_stack, [&] { get(thr_); i32c(c.t_stack); u8(op::i32_add); });
+      frame(c.f_max_locals, constant((uint32_t) m_.max_locals));
+      istate(c.i_locals, [&] { get(P_LOCALS); });
+      istate(c.i_method, constant(c.method));
+      istate(c.i_mirror, [&] { oop_at(c.mirror); });
+      istate(c.i_self, address(ist_at_));
+      istate(c.i_constants, constant(c.cache));
+      istate(c.i_oop_temp, constant(0));
+      istate(c.i_monitor_base, address(ist_at_));
+      istate(c.i_stack_base, address(sb_at_));
+      istate(c.i_stack_limit, [&] { get(sp_); i32c(4); u8(op::i32_sub); });
+    }
     for (int n = 0; n < slots_; n++) put(sb_at_ + n * c.monitor_size + c.o_obj, constant(0));
     if (c.is_sync) put(sb_at_ + (slots_ - 1) * c.monitor_size + c.o_obj, [&] { if (m_.is_static) oop_at(c.mirror); else { get(P_LOCALS); load(0); } });
     top_frame();
@@ -110,11 +117,11 @@
     get(r_); u8(op::i32_eqz); open_if(); set_how(WJIT_THREW); i64c(0); u8(op::return_); close();
     close();
   }
-  // This frame is the thread's top one: on entry, and after a call.
+  // This frame is the thread's top one: on entry, and after a call. (Lazy: jit_ready says where the stack ends.)
   void top_frame() {
     const WjitCalls& c = m_.calls;
     get(thr_); below(0, zero_at_, 0); store((uint32_t) c.t_top_frame);
-    get(thr_); get(sp_); store((uint32_t) c.t_sp);
+    if (!c.lazy) { get(thr_); get(sp_); store((uint32_t) c.t_sp); }
   }
   // An int result as the interpreter returns a narrower one.
   void narrow() {
@@ -356,7 +363,7 @@
     std::shared_ptr<MethodIn> in = m_.callee(r.m);
     if (!in) { root_->refused_.insert(r.m); return false; }
     Translator& root = *root_;
-    if (depth_ >= max_depth || root.site_bytes_ + in->code_length > max_site_bytes || root.inlined_bytes_ + root.site_bytes_ > max_inlined_bytes) {
+    if (depth_ >= max_depth || root.site_bytes_ + in->code_length > (in->hot ? max_hot_site_bytes : max_site_bytes) || root.inlined_bytes_ + root.site_bytes_ > max_inlined_bytes) {
       root.over_budget_ = true;
       return false;
     }
@@ -372,7 +379,7 @@
     sub.ta_ = ta_; sub.ti_ = ti_; sub.tw_ = tw_; sub.tk_ = tk_; sub.r_ = r_;
     std::string why;
     bool ok = in->handlers.empty() && sub.decode(why) && sub.signature(why) && sub.args_ == i.pops &&
-              (sub.ret_ == 'V' ? 0 : sub.ret_) == i.push && ((r.a & 1) == 0 || i.op == INVOKESTATIC || m_.layout.klass >= 0) &&
+              (sub.ret_ == 'V' ? 0 : sub.ret_) == i.push && (((r.a & 1) == 0 && r.k == 0) || i.op == INVOKESTATIC || m_.layout.klass >= 0) &&
               sub.infer(why);
     if (ok) {
       sub.result_ = i.push ? sub.pooled(3, 0, i.push) : 0;
@@ -383,16 +390,19 @@
       }
       if (i.op != INVOKESTATIC) {
         bool known = is_this(i, at);
-        if (dirty_ && (!known || (r.a & 1))) return false;
+        if (dirty_ && (!known || (r.a & 1) || r.k != 0)) return false;
         if (!known) { get(sub.local(0, 'A')); u8(op::i32_eqz); u8(op::br_if); body_.u32((uint32_t) (base - fail)); }
-        if (r.a & 1) {  // the receiver's method is the expected one
+        if (r.k != 0) {  // the receiver's class is the usual one
+          klass_of(sub.local(0, 'A')); i32c((int32_t) r.k); u8(op::i32_ne);
+          u8(op::br_if); body_.u32((uint32_t) (base - fail));
+        } else if (r.a & 1) {  // the receiver's method is the expected one
           klass_of(sub.local(0, 'A')); mem(op::i32_load, 2, r.a - 1); i32c((int32_t) r.m); u8(op::i32_ne);
           u8(op::br_if); body_.u32((uint32_t) (base - fail));
         }
       }
       ok = sub.pure();
     }
-    if (!ok && !root.over_budget_ && !dirty_) root.refused_.insert(r.m);
+    if (!ok && !root.over_budget_ && !dirty_) { root.refused_.insert(r.m); if (root.m_.refused) root.m_.refused(r.m); }
     root.over_budget_ = root.over_budget_ || over;
     if (!ok) return false;
     body_.bytes(sub.body_);
@@ -405,18 +415,19 @@
     std::set<int> to;
     for (const Insn& i : insns_) {
       if (!pre_.count(i.bci)) continue;
-      for (int t : targets(i)) { if (t <= i.bci) return false; to.insert(t); }
+      // A loop's next round is left to the real call, as what is rare is: many end before one, or are on a rare path.
+      for (int t : targets(i)) { if (t > i.bci) to.insert(t); else if (!m_.hot) return false; }
     }
     open_ = (int) to.size();
     int level = base_ + open_;
     for (int t : to) { level_of_[t] = level--; u8(op::block); u8(op::void_); }
     for (const Insn& i : insns_) {
-      if (to.count(i.bci)) { u8(op::end); open_--;
+      if (to.count(i.bci)) { if (live_) commit(); held_.clear(); u8(op::end); open_--;
         if (reached_.count(i.bci)) { dirty_ = (live_ && dirty_) || dirty_at_.count(i.bci); live_ = true; }
       }
       if (!live_ || !pre_.count(i.bci)) continue;
       if (!pure_insn(i) || refuse_ || nest_ != 0) return false;
-      if (dirty_) for (int t : targets(i)) dirty_at_.insert(t);
+      if (dirty_) for (int t : targets(i)) if (t > i.bci) dirty_at_.insert(t);
     }
     u8(op::unreachable);
     return returned_;
@@ -426,6 +437,36 @@
     return r.b == WJIT_I_STORE || (r.b >= WJIT_I_CAS && r.b <= WJIT_I_GET_SET) || r.b == WJIT_I_PUT_CHAR ||
            (r.b == WJIT_I_LEAF && (r.d & WJIT_LEAF_WRITES));
   }
+  // Fields' writes are held back, their object and value in locals, while what follows is straight-line and touches neither
+  // them nor what orders memory: it may then still leave to the real call (an iterator's next, which moves its cursor and
+  // then loads the element). The order among them stays, and nobody else can tell.
+  struct Held { uint32_t object, value; int offset; char type; };
+  std::vector<Held> held_;
+  void commit() {
+    for (const Held& h : held_) {
+      if (is_ref(h.type)) {
+        get(h.object); i32c(h.offset); u8(op::i32_add); set(ta_);
+        get(ta_); get(h.value); mem(op::i32_store, 2, 0);
+        card_mark(ta_);
+      } else { get(h.object); get(h.value); if (h.type == 'Z') { i32c(1); u8(op::i32_and); } field_access(h.type, h.offset, true); }
+      dirty_ = true;
+    }
+    held_.clear();
+  }
+  bool hold(const Insn& i, const St& pre) {
+    if (!m_.layout.callee_writes || i.foff < 0 || (is_ref(i.ft) && m_.layout.card_shift == 0)) return false;
+    int d = (int) pre.stack.size(), n = (int) held_.size();
+    char k = pre.stack[(size_t) d - 1];
+    Held h{pooled(4, n, 'A'), pooled(5, n, k), i.foff, i.ft};
+    read(pre.stack, d - 2); set(h.object);
+    receiver_ = is_this(i, d - 2);
+    null_check(i.bci, h.object, pre.stack);
+    receiver_ = false;
+    read(pre.stack, d - 1); set(h.value);
+    held_.push_back(h);
+    return true;
+  }
+  static bool quiet(int o) { return (o <= DCMPG && (o < IASTORE || o > SASTORE)) || o == ARRAYLENGTH || o == CHECKCAST || o == INSTANCEOF; }
   bool pure_insn(const Insn& i) {
     const St& pre = pre_.at(i.bci);
     receiver_ = false;
@@ -457,13 +498,15 @@
         set(result_);
       }
       [[fallthrough]];
-      case RETURN: if (o == RETURN && m_.fence_on_return) publish();
+      case RETURN: commit(); if (o == RETURN && m_.fence_on_return) publish();
         dirty_end_ = dirty_end_ || dirty_; br_level(done_level_); live_ = false; returned_ = true; return true;
-      case IASTORE: case LASTORE: case FASTORE: case DASTORE: case AASTORE: case BASTORE: case CASTORE: case SASTORE: return store();
+      case IASTORE: case LASTORE: case FASTORE: case DASTORE: case AASTORE: case BASTORE: case CASTORE: case SASTORE: commit(); return store();
       case PUTFIELD: case PUTSTATIC: {
         int k = o == PUTFIELD && i.foff >= 0 ? WJIT_STATIC : resolved();
         if (k == WJIT_COLD) return cold();
         if (k != WJIT_STATIC && k != WJIT_VOLATILE) return stop();
+        if (o == PUTFIELD && k == WJIT_STATIC && hold(i, pre)) return true;
+        commit();
         receiver_ = o == PUTFIELD && is_this(i, (int) pre.stack.size() - 2);
         bool ok = store();
         receiver_ = false;
@@ -471,9 +514,10 @@
       }
       // What allocates or locks.
       case NEWARRAY: case ANEWARRAY: case MULTIANEWARRAY: case MONITORENTER: case MONITOREXIT: return stop();
-      case NEW: case INVOKEINTERFACE: case INVOKEDYNAMIC:
+      case NEW: case INVOKEDYNAMIC:
         return resolved() == WJIT_COLD ? cold() : stop();
       case GETFIELD:
+        for (const Held& h : held_) if (i.foff < 0 || h.offset == i.foff) { commit(); break; }
         if (i.foff >= 0) {
           receiver_ = is_this(i, (int) pre.stack.size() - 1);
           bool ok = insn(i, why);
@@ -483,6 +527,7 @@
         return resolved() == WJIT_COLD ? cold() : r.kind == WJIT_VOLATILE ? insn(i, why) : stop();
       case GETSTATIC: {
         int k = resolved();
+        if (k == WJIT_VOLATILE) commit();
         return k == WJIT_STATIC || k == WJIT_VOLATILE ? insn(i, why) : k == WJIT_COLD ? cold() : stop();
       }
       case LDC: case LDC_W: {
@@ -497,16 +542,18 @@
         if (k == WJIT_COLD) return cold();
         return k == WJIT_CLASS && (o == CHECKCAST || r.c || r.m) ? insn(i, why) : stop();
       }
-      case INVOKEVIRTUAL: case INVOKESPECIAL: case INVOKESTATIC: {
+      case INVOKEVIRTUAL: case INVOKESPECIAL: case INVOKESTATIC: case INVOKEINTERFACE: {
         int k = resolved();
         if (k == 0) return stop();
         if (k == WJIT_COLD) return cold();
+        commit();
         if (k == WJIT_INTRINSIC && writes(r)) return store();
-        if (k != WJIT_CALL) return insn(i, why);
+        if (k == WJIT_INTERFACE ? r.m == 0 : o == INVOKEINTERFACE && k != WJIT_CALL) return r.rare ? cold() : stop();
+        if (k != WJIT_CALL && k != WJIT_INTERFACE) return insn(i, why);
         St after = pre;
         if (!effect(i, after, why)) return false;
-        return in_caller(i, pre, after.stack, r) ? true : stop();
+        return in_caller(i, pre, after.stack, r) ? true : r.rare ? cold() : stop();
       }
-      default: return insn(i, why);
+      default: if (!quiet(o)) commit(); return insn(i, why);
     }
   }

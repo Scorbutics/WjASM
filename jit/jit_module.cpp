@@ -37,6 +37,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
     if (!w->callee(w->ctx, id, &c)) return in;
     in = std::make_shared<MethodIn>();
     method_in(*in, c);
+    in->hot = c.hot != 0;
     in->callee = m.callee;
     in->layout = m.layout;
     in->poll_bit = m.poll_bit;
@@ -45,6 +46,7 @@ extern "C" uint8_t* wjit_compile_module(const WjitMethod* w, int* len, int* moni
     in->leaf = m.leaf; in->math1 = m.math1; in->math2 = m.math2; in->math3 = m.math3;
     return in;
   };
+  if (w->refused) m.refused = [w](uint32_t id) { w->refused(w->ctx, id); };
   for (int i = 0; i < w->handler_count; i++) m.handlers.push_back({w->handlers[3 * i], w->handlers[3 * i + 1], w->handlers[3 * i + 2]});
   m.layout = {w->array_length, w->base_b, w->base_c, w->base_s, w->base_i, w->base_j, w->base_f, w->base_d, w->base_a,
               w->klass, w->bool_array_klass, w->resume_kind, w->resume_bci, w->resume_tos,

@@ -370,7 +370,7 @@ public class FuzzGen {
     bodies("C"); out.add("  }\n  static final class D0 implements N0, Rt.Desc {\n    int x; long y;\n    D0(int x) { this.x = x; }\n    public int g0() { return x * 2; }\n    public void d(Rt.H h, int depth) { h.v(x); h.v(y); }\n");
     bodies("D0"); out.add("  }\n");
     for (int i = 0; i < n; i++) { M m = methods.get(i); if (m.kind == M.STATIC || m.kind == M.SMALL || m.kind == M.RECURSIVE || m.kind == M.LONG) method(m, i, (m.sync ? "static synchronized " : "static "), true, null); }
-    nulls(); leaves(); loops();
+    nulls(); leaves(); usual(); loops();
     state(); support(n);
     out.add("}\n");
     for (int i = 0; i < out.size(); i++) if (out.get(i) instanceof String s) out.set(i, fix(s)); else fix((Node) out.get(i));
@@ -394,7 +394,7 @@ public class FuzzGen {
   // ---- shapes of their own, from a stream of their own (the methods above stay a seed's when these change)
 
   /** For FUZZ_ONLY: with nothing but these, a program is little else. */
-  static final Set<String> OWN = Set.of("null", "leave", "loop");
+  static final Set<String> OWN = Set.of("null", "leave", "loop", "usual");
   final List<String[]> cases = new ArrayList<>();  // name, call
   SplittableRandom q;
   int q(int n) { return q.nextInt(n); }
@@ -568,6 +568,42 @@ public class FuzzGen {
     }
   }
   String pickQ(String... x) { return x[q(x.length)]; }
+
+  // Calls that meet one class for a while, then others: some at once, some for the first time (loaded then), a null, a mix.
+  // The methods are small enough to be compiled in place of the call, and read, write, throw, call one another and compare.
+  void usual() {
+    q = new SplittableRandom(new Random(seed * 7000003L + 4).nextLong()); int count = focus.contains("usual") ? 6 : 2;
+    for (int c = 0; c < count; c++) {
+      String I = "I" + c, G = "G" + c; boolean abs = q(3) == 0; int kinds = 4, change = 20 + q(50), back = q(3) == 0 ? change + 8 + q(12) : 1000;
+      out.add("  " + (abs ? "static abstract class " : "interface ") + I + " { ");
+      String own = abs ? "abstract " : ""; boolean def = q(2) == 0;
+      out.add(own + "int f(S s, int k); " + own + "Object g(" + I + " o, int k); " + own + "void h(int k); " + (abs ? "" : def ? "default " : "") + (abs || def ? "int d(int k) { return k * 3 + f(null, k); } " : "int d(int k); ") + "}\n");
+      for (int x = 0; x < kinds; x++) {
+        String me = G + "_" + x; boolean sub = x > 0 && q(3) == 0;  // of the one before it
+        out.add("  static class " + me + (sub ? " extends " + G + "_" + (x - 1) : (abs ? " extends " : " implements ") + I) + " {\n    int n" + x + " = " + (x + 2) + "; long w" + x + "; " + I + " to" + x + " = this; int[] a" + x + " = new int[4]; Object o" + x + " = \"g" + x + "\";\n");
+        String n = "n" + x, to = "to" + x, a = "a" + x, w = "w" + x, o = "o" + x;
+        String[] f = {"return " + n + " + k;", "return " + n + " += k;", "return " + a + "[k & 3]++ + " + n + ";", "return " + a + "[k % 5];", "return k == 5 ? " + n + " / (k - 5) : k;", "if (k == 6) throw new IllegalStateException(\"" + me + "\" + k); return " + n + ";",
+          "return (int) (" + w + " += k * 7L);", "return s == null ? 1 : s.i0 + " + n + ";", "return s.i1 ^ k;", "return " + to + " == this ? k : " + to + ".f(s, k) + 1;", "return " + o + ".hashCode() + k;", "return ((String) " + o + ").length();", "synchronized (this) { return ++" + n + "; }", "return new int[k + 1].length + " + n + ";", "int r = 0; for (int m = 0; m < k; m++) r += m; return r;"};
+        String[] g = {"return this;", "return o;", "return " + to + ";", "return o == this ? " + o + " : o;", "return " + o + " = k > 3 ? \"q\" : " + o + ";", "return o.g(null, k);".replace("o.g(null, k)", "k > 2 ? o : o.g(this, k + 3)"), "return Integer.valueOf(k);", "return " + a + ";"};
+        String[] h = {"" + n + " = k;", "" + n + "++; " + w + "--;", "" + a + "[k] = k;", "if (k == 7) " + to + " = null; else " + to + " = this;", "", "" + to + ".hashCode(); " + n + " ^= k;", "" + o + " = null;"};
+        if (x == 0 || !sub || q(2) == 0) out.add("    public int f(S s, int k) { " + pickQ(f) + " }\n");
+        if (x == 0 || !sub || q(2) == 0) out.add("    public Object g(" + I + " o, int k) { " + pickQ(g) + " }\n");
+        if (x == 0 || !sub || q(2) == 0) out.add("    public void h(int k) { " + pickQ(h) + " }\n");
+        if (!abs && !def || q(4) == 0) out.add("    public int d(int k) { return " + n + " * k; }\n");
+        if (q(3) == 0) out.add("    public int hashCode() { return " + (x + 40) + " + " + n + "; }\n    public boolean equals(Object z) { return z instanceof " + me + "; }\n"); else if (!sub) out.add("    public int hashCode() { return " + (x + 60) + "; }\n");
+        out.add("  }\n");
+      }
+      // The four classes at the round's turn: one only, another only, then all.
+      out.add("  static " + I + " t" + c + "(int x) { return switch (x) { case 0 -> new " + G + "_0(); case 1 -> new " + G + "_1(); case 2 -> new " + G + "_2(); default -> new " + G + "_3(); }; }\n");
+      boolean apart = q(2) == 0; String on = pickQ("v.f(s, k)", "v.d(k)", "v.f(s, k) + v.d(k)", "v.hashCode() + v.f(s, k)", "u.apply(v, k)", "(v.equals(p) ? 1 : 2)");
+      if (apart) out.add("  static int z" + c + "(S s, " + I + " v, " + I + " p, java.util.function.BiFunction<" + I + ", Integer, Integer> u, int k) { return " + on + "; }\n");
+      out.add("  static Object v" + c + "x(S s, int i) {\n    " + I + " v = null, p = t" + c + "(0); int r = i; java.util.function.BiFunction<" + I + ", Integer, Integer> u = i < " + (change + 5) + " ? (a, b) -> a.d(b) : (a, b) -> a.d(b) - i;\n    for (int k = 0; k < 8; k++) {\n"
+        + "      int x = i < " + change + " ? 0 : i < " + (change + 6) + " ? 1 : i < " + back + " ? (i * 5 + k * 3 >> 1) & 3 : 0;\n      v = i > " + change + " && (i + k) % 13 == 0 ? null : k > 0 && (k & 1) == 0 && v != null && x == 0 ? v : t" + c + "(x);\n"
+        + "      try { r = r * 31 + (" + (apart ? "z" + c + "(s, v, p, u, k)" : on) + "); } catch (RuntimeException e) { s.ex(e); }\n"
+        + "      try { v.h(k); Object y = v.g(p, k); s.t(y == v ? 1 : y == p ? 2 : y instanceof String ? 3 : y instanceof Integer ? 4 : y instanceof int[] ? 5 : y == null ? 6 : 7); " + pickQ("p = v;", "s.t(v.hashCode());", "s.t(v.equals(p) ? 1 : 0);", "if (k == 3) s.churn(400);") + " } catch (RuntimeException e) { s.ex(e); }\n    }\n    return r;\n  }\n");
+      cases.add(new String[]{"v" + c + "x", "v" + c + "x(s, i)"});
+    }
+  }
 
   // Loops entered in the interpreter, once or nearly, that hold locks and end by an exception, or catch some.
   void loops() {

@@ -385,7 +385,7 @@ class Translator {
   std::set<uint32_t> refused_;                      // the root's: not to be tried again
   int site_bytes_ = 0, inlined_bytes_ = 0;          // the root's: bytecodes in place at this call, and in all
   bool over_budget_ = false;
-  static constexpr int max_depth = 5, max_site_bytes = 160, max_inlined_bytes = 4000;
+  static constexpr int max_depth = 5, max_site_bytes = 160, max_hot_site_bytes = 240, max_inlined_bytes = 4000;
   uint32_t pooled(int role, int n, char k) {
     auto key = std::make_pair(std::make_pair(depth_, role), std::make_pair(n, k));
     auto it = root_->pool_.find(key);
@@ -474,7 +474,7 @@ class Translator {
     close();
   }
   void jump(int target, int bci, const std::vector<char>& after) {
-    if (pure_) { reached_.insert(target); br_level(level_of_.at(target)); return; }
+    if (pure_) { if (target <= bci) { fail(); return; } reached_.insert(target); br_level(level_of_.at(target)); return; }
     if (target <= bci) poll(bci, target, after);
     to_block(block_of_.at(target));
   }
@@ -689,7 +689,8 @@ class Translator {
       case WJIT_NEW: return new_object(i, pre, p, r);
       case WJIT_NEW_ARRAY: return new_array(i, pre, p, r);
       case WJIT_CALL: if (!in_caller(i, pre, p, r)) invoke(i, pre, p, r); return true;
-      case WJIT_INTERFACE: case WJIT_ADAPTER: case WJIT_LINK: if (!m_.calls.on) return false; invoke(i, pre, p, r); return true;
+      case WJIT_INTERFACE: if (!m_.calls.on) return false; if (!in_caller(i, pre, p, r)) invoke(i, pre, p, r); return true;
+      case WJIT_ADAPTER: case WJIT_LINK: if (!m_.calls.on) return false; invoke(i, pre, p, r); return true;
       case WJIT_OBJECT_INIT:
         if (l.klass < 0) { invoke(i, pre, p, r); return true; }
         read(s, d - 1); set(ta_);

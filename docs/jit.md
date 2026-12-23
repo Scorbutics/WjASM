@@ -624,3 +624,44 @@ methods, the limit is reached, and the program ends at 1,243 MB with HotSpot's a
 
 **Speed** (`bench/run.js`, 59 workloads, 3 rounds, Node on a shared cloud machine): operations +0.0%, programs 9.9% less time, first
 runs 4 to 8% less; most single differences are within the noise. `threads` takes half the time (13.7 ms to 6.9).
+
+## Cheaper calls (2026-12-23)
+
+**Where a call's time went.** ns above an empty loop, callee of one addition, nothing in place (`-Djit.callees=false`), a cloud machine:
+
+| | static | virtual | interface | lambda (2 calls) |
+|---|---|---|---|---|
+| the whole call | 4.9 | 10.4 | 11.8 | 23.4 |
+| the frame's header, some 14 stores | 1.7 | 3.8 | 4.4 | 9.0 |
+| the top frame marked, in and out | 0.7 | 1.0 | 0.9 | 2.8 |
+| checks: room, null, after the call, is the target's code here | 0.8 | 1.8 | 1.7 | 2.5 |
+| the rest: wasm's indirect call (1.6), arguments, lookup | 1.7 | 3.8 | 4.8 | 8.2 |
+
+**A frame's header, only when somebody looks** (`-Djit.lazy=false`: off). Compiled code writes the link, the frame's type, and its JitEntry
+with bit 0 set where the Method* goes; at a call, its bcp and its stack's end. Whatever can reach the VM (each helper, and the stub for a
+callee that is not compiled) calls `jit_ready` first, which writes the rest for that frame and for its callers up to the first complete one:
+the callers of a complete frame are complete. The lock helper needs the monitors only, and finds them without that. The Zero
+stack's end is not set around a call any more: who moves it (an interpreted or native callee) puts it back, `jit_stack_again`.
+
+**The usual callee in place** (`-Djit.receivers=false`: off). The interpreter notes, per virtual or interface call, the first class it met, how
+often, and how many others (`jit_receivers.inline.hpp`: 4,096 places by bytecode address; one may push another out). A method being compiled
+asks for the class of nine in ten, 16 met at least, and compiles its method in place behind a check of the class (or of the Method*, for a
+virtual call). Any other receiver, null, or anything that throws goes to the ordinary call, from the start.
+- A call that changes habits after that makes ordinary calls: compiled code notes nothing and is never compiled again.
+- The class must live as long as the caller: the same loader's, or the boot loader's. Notes are forgotten when classes are unloaded, or
+  the next class at that address would be taken for it (`JitProbeReceivers`: 23 of 24 generations of a class got the same address).
+
+**Larger callees** (`-Djit.hot=false`: off). One that runs often may have 72 bytes of bytecode, not 48. A loop's next round, or a call next to
+never made, is left to the real call. Fields' writes are held in locals over the checks behind them, so a list iterator's `next`, which
+moves its cursor before it loads the element, fits. 100 and 160 bytes were tried: 6 to 15% more on the first run.
+
+**Classes redefined.** Compiled code went on calling the old version, before this work too: it names methods for good. With a JVMTI
+environment at start (`-javaagent`), every call is the VM's (`jit.inline` off), and slow. **Not covered:** an agent that arrives later
+(`Launcher-Agent-Class` in a jar's manifest, a native library that asks for JVMTI): code compiled by then keeps the old version.
+
+**Checked**: `JitProbeReceivers`, `JitProbeRedefine`, `JitProbeRefused` (`jvm.sh`), `JitSnapReceivers` (`snap.sh`), the fuzzer's `usual`. Broken on
+purpose, each is caught: no check of the class (fuzzer, probe), notes kept after unloading (probe), a caller's frame left incomplete (probe).
+java.base: 62,506 of 62,506 methods, 0 rejected, 137.0 MB of wasm (143.0 before; 134.7 with the first step only, no callee in place there).
+Recursion goes as deep as before (Node).
+
+**Left**: `HashMap.getNode` (149 bytes), method handles (a handle's own adapters), callees with exception handlers.

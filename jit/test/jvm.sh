@@ -27,12 +27,15 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics JitProbeThreads; do
+for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics JitProbeReceivers JitProbeThreads JitProbeRefused; do
   java $HOST $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor SpinGc; do
   java $HOST -cp "$B" "$c" > "$B/$c.host.txt" 2> /dev/null
 done
+printf 'Premain-Class: JitProbeRedefine\nCan-Redefine-Classes: true\n' > "$B/redefine.txt"
+jar cfm "$B/redefine.jar" "$B/redefine.txt" -C "$B" JitProbeRedefine.class || exit 2
+java -javaagent:"$B/redefine.jar" -cp "$B" JitProbeRedefine > "$B/JitProbeRedefine.host.txt" 2> /dev/null
 names=(); pids=()
 start() {
   while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n; done
@@ -78,6 +81,13 @@ done
 for how in jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
   start JitProbeCalls "JitProbeCalls.$how" "JitProbeCalls ($how)" -Djit.threshold=20 -Djit.only=JitProbeCalls "-D$how"
 done
+# The usual callee of a virtual or interface call in place of it; soon, later, and not.
+for how in jit.threshold=20 jit.threshold=300 "jit.threshold=20 -Djit.receivers=false" "jit.threshold=100 -XX:-UseSerialGC -XX:+UseG1GC"; do
+  # shellcheck disable=SC2086
+  start JitProbeReceivers "JitProbeReceivers.${how// /}" "JitProbeReceivers ($how)" -Xmn2m -Daot.off=true -D$how
+done
+# Classes redefined under compiled callers: by the probe itself, an agent.
+start JitProbeRedefine JitProbeRedefine "JitProbeRedefine" -Djit.threshold=300 -Daot.off=true -Djit.log=true -javaagent:/work/host/redefine.jar
 # Overflows in compiled code, the wasm engine having optimised it or not yet (warm: compiled before the first one. A deep
 # recursion that is still interpreted can end the wasm engine's stack first, whatever the JIT does).
 for t in 20 4000; do start JitProbeOverflow "JitProbeOverflow.$t" "JitProbeOverflow (jit.threshold=$t)" "-Djit.threshold=$t" -Dwarm=6000; done
@@ -92,8 +102,13 @@ for n in 0 3 30; do
   WJASM_JIT_REFUSE=$n start JitProbeThreads "JitProbeThreads.refuse$n" "JitProbeThreads (refused after $n)" $T
   WJASM_JIT_REFUSE=$n start JitProbeCalls "JitProbeCalls.refuse$n" "JitProbeCalls (refused after $n)" $T
   WJASM_JIT_REFUSE=$n start JitProbeOsr "JitProbeOsr.refuse$n" "JitProbeOsr (refused after $n)" $T
+  WJASM_JIT_REFUSE=$n start JitProbeReceivers "JitProbeReceivers.refuse$n" "JitProbeReceivers (refused after $n)" $T
 done
 WJASM_JIT_REFUSE=30 start JitProbeCalls JitProbeCalls.refuseVM "JitProbeCalls (refused after 30, jit.direct=false)" $T -Djit.direct=false
+start JitProbeRefused JitProbeRefused JitProbeRefused -Xmn2m $T
+for n in 1 2 3; do
+  WJASM_JIT_REFUSE_OTHERS=$n start JitProbeRefused "JitProbeRefused.$n" "JitProbeRefused (threads after the first refused after $n)" -Xmn2m $T
+done
 start JitProbeThreads JitProbeThreads.limit "JitProbeThreads (1 MB of code)" $T -Djit.code=1
 }
 fail=0
@@ -110,5 +125,8 @@ saw() {
 saw JitProbeThreads 10 "worker has .* modules already"
 saw JitProbeThreads 6 "modules taken as one"
 saw JitProbeThreads.refuse3 1 "no more methods are compiled: the browser refused"
+saw JitProbeRedefine 1 "an agent may redefine classes"
+if grep -aq "an agent may redefine classes" "$B/JitProbeRefused.jit.err"; then echo "JitProbeRefused: has no agent, and its calls are the VM's"; fail=1; fi
+saw JitProbeRefused.1 1 "no room for more compiled code"
 saw JitProbeThreads.limit 1 "no more methods are compiled: the limit"
 exit $fail
