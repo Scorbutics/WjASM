@@ -24,6 +24,7 @@
 #include "oops/klassVtable.hpp"
 #include "oops/objArrayKlass.hpp"
 #include "oops/objArrayOop.inline.hpp"
+#include "prims/jvmtiExport.hpp"
 #include "runtime/arguments.hpp"
 #include "runtime/atomicAccess.hpp"
 #include "runtime/lockStack.inline.hpp"
@@ -479,7 +480,7 @@ static const char* jit_only = nullptr;
 static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
 static bool jit_intrinsics = true, jit_arraycopy = true, jit_loops = true, jit_volatile = true, jit_writes = true;
 static bool jit_hot_callees = true;
-static void jit_forget_refused();
+static void jit_forget_unfit();
 static bool jit_interfaces_in = true, jit_handles_in = true, jit_sync = true;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
 static volatile int jit_compiled = 0, jit_wasm_bytes = 0;
@@ -504,6 +505,9 @@ static void jit_settings() {
   jit_fields = fields == nullptr || strcmp(fields, "false") != 0;
   const char* in_place = Arguments::get_property("jit.inline");  // -Djit.inline=false: resolved calls, casts, ... through jit_op
   jit_inline = in_place == nullptr || strcmp(in_place, "false") != 0;
+  // An agent may redefine classes, and compiled code names methods, or has them in place, for good: such a program's
+  // calls are all the VM's.
+  if (JvmtiExport::can_hotswap_or_post_breakpoint()) jit_inline = false;
   const char* callees = Arguments::get_property("jit.callees");  // -Djit.callees=false: no small callee in its caller's code
   jit_callees_in = callees == nullptr || strcmp(callees, "false") != 0;
   const char* stores = Arguments::get_property("jit.stores");  // these three: jit_alloc.inline.hpp
@@ -830,14 +834,14 @@ static int jit_makes_finals(Method* m) {
 static const int jit_small = 48, jit_small_hot = 72;  // up to 100 or 160, the first run takes 6 to 15% more
 static bool jit_is_hot(Method* m) { return jit_installed(m) != nullptr || *jit_counter(m) >= jit_threshold / 2; }
 // The callees that were tried and hold something that cannot be in place, by address; one may push another out.
-static Method* jit_refused[1024];
-static Method** jit_refused_at(Method* m) { return &jit_refused[((uint32_t) (uintptr_t) m >> 3) * 2654435761u >> 22]; }
-static void jit_refuse(void* ctx, uint32_t id) { Method* m = (Method*) (uintptr_t) id; *jit_refused_at(m) = m; }
-static void jit_forget_refused() { memset(jit_refused, 0, sizeof jit_refused); }
+static Method* jit_unfit[1024];
+static Method** jit_unfit_at(Method* m) { return &jit_unfit[((uint32_t) (uintptr_t) m >> 3) * 2654435761u >> 22]; }
+static void jit_mark_unfit(void* ctx, uint32_t id) { Method* m = (Method*) (uintptr_t) id; *jit_unfit_at(m) = m; }
+static void jit_forget_unfit() { memset(jit_unfit, 0, sizeof jit_unfit); }
 static int jit_callee(void* ctx, uint32_t id, WjitMethod* out) {
   Method* m = (Method*) (uintptr_t) id;
   if (m->is_native() || m->is_abstract() || m->is_synchronized() || m->has_exception_handler()) return 0;
-  if (jit_hot_callees && *jit_refused_at(m) == m) return 0;
+  if (jit_hot_callees && *jit_unfit_at(m) == m) return 0;
   bool hot = jit_hot_callees && jit_is_hot(m);
   if (m->code_size() > (hot ? jit_small_hot : jit_small) || !m->method_holder()->is_linked()) return 0;
   uint8_t* code = jit_java_code(m);
@@ -894,7 +898,7 @@ static address jit_compile(Method* m, int osr_bci, bool osr_only) {
   w.field = jit_fields ? jit_field_offset : nullptr;
   w.resolved = jit_inline ? jit_resolved : nullptr;
   w.callee = jit_inline && jit_fields && jit_callees_in ? jit_callee : nullptr;
-  w.refused = jit_refuse;
+  w.refused = jit_mark_unfit;
   w.ctx = &ctx;
   w.handlers = handlers;
   w.handler_count = et.length();

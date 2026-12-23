@@ -101,7 +101,7 @@ static JitInterfaceCall* jit_interface_call(Method* m, Klass* interface) {
 
 void jit_classes_unloaded() {  // at a safepoint
   jit_forget_receivers();
-  jit_forget_refused();
+  jit_forget_unfit();
   if (jit_implementations == nullptr) return;
   for (int i = 0; i < jit_implementation_slots; i++) jit_implementations[i] = &jit_no_implementation;
   jit_records_used = 0;

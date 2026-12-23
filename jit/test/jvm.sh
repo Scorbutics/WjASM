@@ -33,6 +33,9 @@ done
 for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor SpinGc; do
   java $HOST -cp "$B" "$c" > "$B/$c.host.txt" 2> /dev/null
 done
+printf 'Premain-Class: JitProbeRedefine\nCan-Redefine-Classes: true\n' > "$B/redefine.txt"
+jar cfm "$B/redefine.jar" "$B/redefine.txt" -C "$B" JitProbeRedefine.class || exit 2
+java -javaagent:"$B/redefine.jar" -cp "$B" JitProbeRedefine > "$B/JitProbeRedefine.host.txt" 2> /dev/null
 names=(); pids=()
 start() {
   while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n; done
@@ -83,6 +86,8 @@ for how in jit.threshold=20 jit.threshold=300 "jit.threshold=20 -Djit.receivers=
   # shellcheck disable=SC2086
   start JitProbeReceivers "JitProbeReceivers.${how// /}" "JitProbeReceivers ($how)" -Xmn2m -Daot.off=true -D$how
 done
+# Classes redefined under compiled callers: by the probe itself, an agent.
+start JitProbeRedefine JitProbeRedefine "JitProbeRedefine" -Djit.threshold=300 -Daot.off=true -javaagent:/work/host/redefine.jar
 # Overflows in compiled code, the wasm engine having optimised it or not yet (warm: compiled before the first one. A deep
 # recursion that is still interpreted can end the wasm engine's stack first, whatever the JIT does).
 for t in 20 4000; do start JitProbeOverflow "JitProbeOverflow.$t" "JitProbeOverflow (jit.threshold=$t)" "-Djit.threshold=$t" -Dwarm=6000; done
