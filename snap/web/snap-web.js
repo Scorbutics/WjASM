@@ -24,7 +24,8 @@
   //         push: bytes into live standard input (browser-jvm's stdin shim)
   //   hooks { stdin: true for live standard input, progress(step, info) ("runtime", "jvm"), preRun(FS)
   //         (devices, files), hide(text) (true keeps a line off this page's log), line(text) (each line the
-  //         program prints, once logged), restored() (the threads are back), finish(code, error) }
+  //         program prints, once logged), restored() (the threads are back), fetched(bytes) (a host file's
+  //         pages, asked for while the program waited), finish(code, error) }
   let hooks = {};
 
   const PAGE = 65536, WORK = "/work", APP = WORK + "/app", JAVA_HOME = "/jdk";
@@ -226,15 +227,26 @@
   // Each packed file at its full size, backed by the pages a recorded restore read (as Emscripten's
   // createLazyFile builds a node). A page the pack lacks is fetched then, synchronously, from the
   // server's /host/ route (file reads are proxied to this, the page's main thread, where a synchronous
-  // request is still allowed), 64 KB at a time. Failing it instead (EIO) is not safe: a class loader
+  // request is still allowed), MISS_PAGES at a time (&misskb=<KB>). Failing it instead (EIO) is not safe: a class loader
   // that meets an I/O error may treat the class as absent and go on, and the renderer then misbehaves
   // with no exception at all (Phase 5: Chrome's `frames` benchmark, restored with the `after` pack).
   const HOST = q.get("host") || "/host"; // &host=<url prefix>: where /host/<path> pages are served
-  const CHUNK = 16; // pages of 4 KB per request
+  const MISS_PAGES = Math.max(1, Math.round(Number(q.get("misskb") || 256) / 4)); // pages of 4 KB per request
+  // &ahead=<url>: the pages likely to be read next, fetched in the background once the program runs (ahead.js).
+  let ahead = null;
+  async function fetchAhead(url) {
+    if (navigator.connection && navigator.connection.saveData) { spike.info.ahead = "off: this browser saves data"; return; }
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      ahead = HostAhead.start(await r.json(), r.url, { asked: (n) => { if (hooks.fetched) hooks.fetched(n); } });
+      spike.info.ahead = ahead.info;
+    } catch (e) { console.warn("ahead: " + (e && e.message || e)); } // only slower without
+  }
   spike.info.missedPages = 0; spike.info.missFetches = 0; spike.info.missMs = 0;
-  function fetchPages(path, size, first) {
+  function fetchPages(path, size, first, count = MISS_PAGES) {
     const t = performance.now();
-    const start = first * 4096, end = Math.min(size, start + CHUNK * 4096) - 1;
+    const start = first * 4096, end = Math.min(size, start + count * 4096) - 1;
     const xhr = new XMLHttpRequest();
     xhr.open("GET", HOST + path, false);
     xhr.setRequestHeader("Range", `bytes=${start}-${end}`);
@@ -245,6 +257,7 @@
     const bytes = new Uint8Array(end - start + 1);
     for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(skip + i) & 0xff;
     spike.info.missFetches++; spike.info.missMs += performance.now() - t;
+    if (hooks.fetched) hooks.fetched(bytes.length);
     return bytes;
   }
   // A host file at its full size, backed by `pages` (page number -> 4 KB) and filled on demand.
@@ -264,6 +277,10 @@
       for (let p = position; p < end;) {
         const pg = Math.floor(p / 4096);
         let page = pages.get(pg);
+        if (!page) {
+          page = ahead && ahead.page(f.path, pg);
+          if (page) pages.set(pg, page);
+        }
         if (!page) {
           let bytes;
           try { bytes = fetchPages(f.path, f.size, pg); } catch (e) {
@@ -612,6 +629,7 @@
         spike.info.threads = Module.snapResumeThreads();
         mark("resumed");
         if (hooks.restored) hooks.restored();
+        if (q.get("ahead")) void fetchAhead(q.get("ahead"));
       };
     } else {
       Module.instantiateWasm = (imports, done) => {
