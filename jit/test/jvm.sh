@@ -27,7 +27,7 @@ probe() {
     head -20 "$B/$n.jit.err"; return 1
   fi
 }
-for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics JitProbeReceivers JitProbeThreads JitProbeRefused; do
+for c in JitProbe JitProbeObjects JitProbeUnresolved JitProbeHot JitProbeCalls JitProbeFirst JitProbeOverflow JitProbeNull JitProbeOsr JitProbeAlloc JitProbeIntrinsics JitProbeReceivers JitProbeThreads JitProbeRefused JitProbeControl; do
   java $HOST $EXPORTS -Duser.language=en -Duser.country=US -cp "$B" "$c" > "$B/$c.host.txt" 2>&1
 done
 for c in JitProbeHandleNull JitProbeHandleGc HeldMonitor SpinGc; do
@@ -76,6 +76,11 @@ start JitProbeIntrinsics "JitProbeIntrinsics.g1" "JitProbeIntrinsics (G1)" $EXPO
 for how in jit.threshold=130 jit.threshold=4000 jit.osr=false "jit.threshold=130 -Djit.direct=false"; do
   # shellcheck disable=SC2086
   start JitProbeOsr "JitProbeOsr.${how// /}" "JitProbeOsr ($how)" -Djit.only=JitProbeOsr -D$how
+done
+# Jumps, loops, switches, and references kept in wasm locals: each off, and with methods compiled at once or loops entered.
+for how in jit.threshold=20 jit.refs=false jit.jumps=false jit.nests=false jit.eager=true "jit.threshold=130 -Djit.osr=true" "jit.callees=false -Djit.direct=false"; do
+  # shellcheck disable=SC2086
+  start JitProbeControl "JitProbeControl.${how// /}" "JitProbeControl ($how)" -Djit.threshold=20 -Djit.only=JitProbeControl -Xmn1m -D$how
 done
 # Calls between compiled methods, and with each part of them off.
 for how in jit.refs=false jit.jumps=false jit.nests=false jit.direct=true jit.direct=false jit.interfaces=false jit.handles=false jit.sync=false; do
