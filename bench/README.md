@@ -62,6 +62,26 @@ Its fast cores were held back by heat almost to the end: good for comparing the 
 interpreted reached 1,000 calls before the browser's stack ended, against 1,250 before; compiled, 2,500 against 1,750. The memory
 reorderings only ARM makes never showed in the tests, so the fences against them are not proven by it.
 
+## Cheaper calls (2026-12-23)
+
+`jit/next-calls` against main of that day (`54fa7ac`; docs/jit.md, "Cheaper calls"): `run.js out/<main> --vs out/<new> --rounds 5 --seconds 0.6`,
+a cloud machine shared with others (4 threads, Node 24.24). Its speed changed by 30% during each run, so three runs, and of each workload
+the best of the three: a neighbour only adds time. Every answer is HotSpot's.
+
+| geometric mean | before, times C1's | after, times C1's | after against before | the three runs apart |
+| :-- | --: | --: | --: | --: |
+| 16 programs, warm | 6.5 | 5.2 | 20% less time | -28, -24, -18 |
+| 16 programs, first run | 5.7 | 5.7 | +0.5% (noise) | -17, 0, +7 |
+| 43 ops, warm | 2.7 | 2.3 | 14% less | -14, -13, -16 |
+| 43 ops, first run | 3.6 | 3.6 | -2% (noise) | +1, -2, -5 |
+
+Warm programs, time against before (and times C1's now): collections -46 (3.9), regex -35 (7.4), threads -30 (2.6), text formatting -28 (6.9),
+XML -27 (9.0), proxies -27 (7.2), JSON -27 (6.3), n-queens -19 (4.2), streams -18 (4.7), serialization -17 (9.6), SHA-256 -15 (4.6), garbage -11
+(4.5), big integers -4 (3.7), javac -3 (10.3), gzip -3 (1.8), matrix multiplication 0 (4.8). Below 10% is noise here.
+
+Ops: lambda -82 (3.0), list iterator -82 (2.2), `String.equals` -55 (0.7), virtual and interface calls -23 to -29 (4.1 to 5.0), static -25 (1.7),
+`HashMap.get` -23 (8.5), recursion -19 (6.9). Method handles are where they were (15). Not measured on a phone.
+
 ## Before and after the JIT's tracks (2026-12-22, evening)
 
 The branch `jit/next` (docs/jit.md, "All of it together") against main's build of that day (`d5db777`), `run.js --vs` with
