@@ -110,6 +110,7 @@ static int jit_invoke(AotFrame& f, int bci, int op, intptr_t* top) {
 // A call resolved when the caller was compiled (WjitInline's a): the Method*, or its vtable entry's offset
 // in the receiver's class, plus 1. rcvr: the receiver (1 for a static method). 1 done, 0 an exception is pending.
 extern "C" EMSCRIPTEN_KEEPALIVE int jit_invoke_k(AotFrame* f, int bci, uint32_t target, void* rcvr, intptr_t* top) {
+  jit_ready(f);
   if (rcvr == nullptr) {
     f->istate->set_stack(top);
     aot_throw_npe(*f, bci);

@@ -328,6 +328,7 @@ int main(int argc, char** argv) {
             m.locks = !off("locks");
             if (!off("order")) m.weak_memory = 0x3000;
             m.calls = direct_calls(desc.c_str(), m.is_static != 0);
+            m.calls.lazy = !off("lazy");
             m.calls.is_sync = m.calls.on && (flags & 0x0020) != 0;
             int mlen = 0, monitors = 0, nsites = 0;
             int* sites = nullptr;

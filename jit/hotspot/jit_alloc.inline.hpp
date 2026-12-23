@@ -160,8 +160,12 @@ static inline int jit_leaf_super(Klass* o, Klass* k) {
 }
 extern "C" EMSCRIPTEN_KEEPALIVE uint32_t jit_leaf(AotFrame* f, uint32_t what, uint32_t a, uint32_t b) {
   switch (what & 15) {
-    case WJIT_LEAF_ARRAY: return (uint32_t) (uintptr_t) jit_leaf_array(f->thread, what, a, b);
+    case WJIT_LEAF_ARRAY: return (uint32_t) (uintptr_t) jit_leaf_array(JavaThread::current(), what, a, b);
     case WJIT_LEAF_SUPER: return jit_leaf_super((Klass*) (uintptr_t) a, (Klass*) (uintptr_t) b);
+    default: break;
+  }
+  jit_ready(f);
+  switch (what & 15) {
     case WJIT_LEAF_LOCK: {
       oop o = cast_to_oop((void*) (uintptr_t) a);
       BasicObjectLock* slot = o == nullptr ? nullptr : jit_free_slot(*f, o);

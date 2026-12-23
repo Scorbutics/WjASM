@@ -16,6 +16,7 @@ extern "C" jlong jit_stub(JavaThread* thread, intptr_t* locals, volatile uintptr
   if (!m->is_static() && locals[0] == 0) { jit_async.how = WJIT_NULL; return 0; }
   address entry = m->from_interpreted_entry();
   bool compiled = ((ZeroEntry*) entry)->entry_point() == (address) jit_entry;
+  if (!compiled) jit_ready(jit_frame_of(thread->top_zero_frame()));  // the caller's: the VM may look at it from here
   if (!compiled && m->is_method_handle_intrinsic()) {
     vmIntrinsics::ID id = m->intrinsic_id();
     if ((id == vmIntrinsics::_linkToSpecial || id == vmIntrinsics::_linkToVirtual || id == vmIntrinsics::_linkToInterface) && locals[0] == 0) {
@@ -39,11 +40,13 @@ extern "C" jlong jit_stub(JavaThread* thread, intptr_t* locals, volatile uintptr
   }
   thread->zero_stack()->set_sp(locals + 1 - m->size_of_parameters());
   Interpreter::invoke_method(m, entry, thread);
+  jit_stack_again(thread);
   if (thread->has_pending_exception()) { jit_async.how = WJIT_THREW; return 0; }
   return jit_take_result(m, locals);
 }
 
 static AotFrame jit_caller(JavaThread* thread) {
+  jit_ready(jit_frame_of(thread->top_zero_frame()));
   interpreterState istate = thread->top_zero_frame()->as_interpreter_frame()->interpreter_state();
   Method* m = istate->method();
   return { thread, thread->zero_stack(), istate, m, istate->locals(), m->max_locals() };
@@ -255,6 +258,48 @@ const int JitLayout::frame_at = offset_of(BytecodeInterpreter, _thread);
 
 static inline bool jit_built_frame(AotFrame* f) { return jit_direct && (address) f == (address) f->istate + JitLayout::frame_at; }
 
+// The frames compiled code has only begun (translate_calls.inc, build_frame): f, and those of its callers up to one that
+// is complete. A complete frame's callers all are: whoever completes one does it for them too.
+static AotFrame* jit_frame_of(ZeroFrame* zf) {
+  return (AotFrame*) ((address) ((intptr_t*) zf - (jit_header_words - 1)) + JitLayout::frame_at);
+}
+// What ends the frame above it that was the interpreter's, or a native's, leaves the stack's end among its caller's operands. With
+// jit.lazy compiled code does not set it again after a call: whoever moves it does. The caller, the top frame now, is
+// complete, or the VM's.
+static void jit_stack_again(JavaThread* thread) {
+  ZeroFrame* zf = thread->top_zero_frame();
+  if (!jit_lazy || zf == nullptr || !zf->is_interpreter_frame()) return;
+  // Not through an AotFrame: in an interpreter's frame there is none.
+  thread->zero_stack()->set_sp(zf->as_interpreter_frame()->interpreter_state()->stack_limit() + 1);
+}
+static NOINLINE void jit_complete(AotFrame* f) {
+  JavaThread* thread = JavaThread::current();
+  ZeroStack* stack = thread->zero_stack();
+  for (bool top = true; ; top = false) {
+    JitEntry* e = (JitEntry*) (*(uintptr_t*) &f->method - 1);
+    interpreterState istate = (interpreterState) ((address) f - JitLayout::frame_at);
+    ZeroFrame* zf = (ZeroFrame*) ((intptr_t*) istate + jit_header_words - 1);
+    intptr_t* base = (intptr_t*) istate - e->monitors * frame::interpreter_frame_monitor_size();
+    f->max_locals = e->max_locals;
+    istate->set_mirror(*e->mirror);
+    istate->set_constants(e->cache);
+    istate->set_oop_temp(nullptr);
+    istate->set_monitor_base((BasicObjectLock*) istate);
+    istate->set_stack_base(base);
+    istate->set_stack_limit(base - e->stack_words - 1);
+    f->thread = thread;
+    f->stack = stack;
+    f->istate = istate;
+    f->method = e->method;
+    f->locals = (intptr_t*) zf + e->max_locals + jit_extra_words;
+    if (top) stack->set_sp(base - e->stack_words);
+    zf = zf->next();
+    if (zf == nullptr || !zf->is_interpreter_frame()) return;
+    f = jit_frame_of(zf);
+    if ((*(uintptr_t*) &f->method & 1) == 0) return;
+  }
+}
+
 static void jit_calls_of(Method* m, JitEntry* e, WjitCalls* c, bool direct) {
   c->a_parked = (int) offset_of(JitAsync, parked);  // whoever makes the calls
   if (!direct) return;
@@ -266,7 +311,7 @@ static void jit_calls_of(Method* m, JitEntry* e, WjitCalls* c, bool direct) {
   c->entry = (uint32_t) (uintptr_t) e;
   c->param_words = m->size_of_parameters();
   c->stack_words = m->verifier_max_stack() + Method::extra_stack_entries();
-  c->stats = jit_stats ? 1 : 0;
+  c->stats = jit_stats ? 1 : 0; c->lazy = jit_lazy ? 1 : 0;
   c->extra_size = (int) (offset_of(JitFrame, bailed) - offset_of(JitFrame, resume_exc_bci));
   c->istate_size = (int) align_up(sizeof(BytecodeInterpreter), wordSize);
   c->monitor_size = frame::interpreter_frame_monitor_size() * wordSize;

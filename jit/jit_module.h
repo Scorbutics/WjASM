@@ -53,6 +53,7 @@ typedef struct {
   int on;                                       // 0: the VM builds the frame and makes the calls
   uint32_t method, cache, mirror, code, entry;  // the frame's constants (mirror: an oop*), and the method's JitEntry
   int param_words, stack_words;
+  int lazy;                                     // the VM writes most of a frame, once it looks (translate_calls.inc, build_frame)
   int stats;                                    // every call through fn_stub, which counts them
   int extra_size, istate_size, monitor_size;    // the JitFrame's own words, BytecodeInterpreter, BasicObjectLock
   int frame_at;                                 // the JitFrame in the BytecodeInterpreter

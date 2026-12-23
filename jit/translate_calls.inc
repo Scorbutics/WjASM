@@ -22,6 +22,8 @@
   bool directs_ = false;  // it calls some
   void load(uint32_t offset) { mem(op::i32_load, 2, offset); }
   void store(uint32_t offset) { mem(op::i32_store, 2, offset); }
+  // The thread: in a local, or AotFrame's first word. A callee in place has its root's.
+  void thread() { if (root_->m_.calls.on) get(root_->thr_); else { get(P_FRAME); mem(op::i32_load, 2, 0); } }
   void set_how(int how) { get(P_ASYNC); i32c(how); store((uint32_t) m_.calls.a_how); }
 
   // Where the frame is; P_FRAME becomes the JitFrame. There is no P_SB.
@@ -37,8 +39,10 @@
     get(P_LOCALS); i32c(locals_at_); u8(op::i32_sub); u8(op::local_tee); body_.u32(sp_);
     i32c(frame_at_); u8(op::i32_add); set(P_FRAME);
   }
-  // Called for the first time: the frame, as jit_enter makes it, but for what only the interpreter reads
-  // (jit_complete), and in one pass; or WJIT_FULL.
+  // Called for the first time: the frame, or WJIT_FULL. With calls.lazy only what the VM cannot tell later: the link to
+  // the caller's, the monitors' objects, and the method's JitEntry plus 1 where the Method* goes. That odd word asks
+  // for the rest, which every helper and stub writes before it looks (jit_ready, jit_frame.inline.hpp); most calls end
+  // before one does. Without it, the frame as jit_enter makes it, but for what only the interpreter reads.
   void build_frame() {
     const WjitCalls& c = m_.calls;
     auto full = [&] { get(sp_); get(P_ASYNC); load((uint32_t) c.a_limit); u8(op::i32_lt_u); };
@@ -58,22 +62,25 @@
       if (n + 1 < m_.max_locals) { uint32_t a = at_local(n, 'J'); i64c(0); mem(op::i64_store, 2, a); n++; }
       else { uint32_t a = at_local(n, 'A'); i32c(0); store(a); }
     }
-    frame(0, [&] { get(thr_); });  // the istate's thread
-    frame(c.f_stack, [&] { get(thr_); i32c(c.t_stack); u8(op::i32_add); });
-    frame(c.f_max_locals, constant((uint32_t) m_.max_locals));
     int zf = c.istate_size + 4;  // the ZeroFrame: its type below its link
     istate(zf, [&] { get(thr_); load((uint32_t) c.t_top_frame); });
     istate(zf - 4, constant(2));
-    istate(c.i_locals, [&] { get(P_LOCALS); });
-    istate(c.i_method, constant(c.method));
-    istate(c.i_mirror, [&] { oop_at(c.mirror); });
-    istate(c.i_self, address(ist_at_));
-    // No bcp and no stack yet. Each call here and each helper sets them, before anything looks at the frame.
-    istate(c.i_constants, constant(c.cache));
-    istate(c.i_oop_temp, constant(0));
-    istate(c.i_monitor_base, address(ist_at_));
-    istate(c.i_stack_base, address(sb_at_));
-    istate(c.i_stack_limit, [&] { get(sp_); i32c(4); u8(op::i32_sub); });
+    // No bcp and no stack yet, either way. Each call here and each helper sets them, before anything looks at the frame.
+    if (c.lazy) istate(c.i_method, constant(c.entry + 1));
+    else {
+      frame(0, [&] { get(thr_); });  // the istate's thread
+      frame(c.f_stack, [&] { get(thr_); i32c(c.t_stack); u8(op::i32_add); });
+      frame(c.f_max_locals, constant((uint32_t) m_.max_locals));
+      istate(c.i_locals, [&] { get(P_LOCALS); });
+      istate(c.i_method, constant(c.method));
+      istate(c.i_mirror, [&] { oop_at(c.mirror); });
+      istate(c.i_self, address(ist_at_));
+      istate(c.i_constants, constant(c.cache));
+      istate(c.i_oop_temp, constant(0));
+      istate(c.i_monitor_base, address(ist_at_));
+      istate(c.i_stack_base, address(sb_at_));
+      istate(c.i_stack_limit, [&] { get(sp_); i32c(4); u8(op::i32_sub); });
+    }
     for (int n = 0; n < slots_; n++) put(sb_at_ + n * c.monitor_size + c.o_obj, constant(0));
     if (c.is_sync) put(sb_at_ + (slots_ - 1) * c.monitor_size + c.o_obj, [&] { if (m_.is_static) oop_at(c.mirror); else { get(P_LOCALS); load(0); } });
     top_frame();
@@ -110,11 +117,11 @@
     get(r_); u8(op::i32_eqz); open_if(); set_how(WJIT_THREW); i64c(0); u8(op::return_); close();
     close();
   }
-  // This frame is the thread's top one: on entry, and after a call.
+  // This frame is the thread's top one: on entry, and after a call. (Lazy: jit_ready says where the stack ends.)
   void top_frame() {
     const WjitCalls& c = m_.calls;
     get(thr_); below(0, zero_at_, 0); store((uint32_t) c.t_top_frame);
-    get(thr_); get(sp_); store((uint32_t) c.t_sp);
+    if (!c.lazy) { get(thr_); get(sp_); store((uint32_t) c.t_sp); }
   }
   // An int result as the interpreter returns a narrower one.
   void narrow() {

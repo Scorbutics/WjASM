@@ -12,7 +12,7 @@
     const Layout& l = m_.layout;
     int d = (int) pre.stack.size();
     if (l.klass != 4 || l.tlab_top < 0 || r.b < 8 || r.b > 128 || r.b % 8 != 0) return false;
-    get(P_FRAME); mem(op::i32_load, 2, 0); set(tk_);  // AotFrame's first word: the thread
+    thread(); set(tk_);
     get(tk_); mem(op::i32_load, 2, (uint32_t) l.tlab_top); set(ta_);
     get(tk_); mem(op::i32_load, 2, (uint32_t) l.tlab_end); get(ta_); u8(op::i32_sub); i32c((int32_t) r.b); u8(op::i32_ge_u);
     open_if();

@@ -69,6 +69,13 @@ struct JitFrame {
 };
 enum { JIT_OSR = 2 };
 static inline bool jit_built_frame(AotFrame* f);  // compiled code's own, of a direct call
+static const int jit_extra_words = (int) ((offset_of(JitFrame, bailed) - offset_of(JitFrame, resume_exc_bci)) / wordSize);
+static bool jit_lazy = true;  // -Djit.lazy=false: compiled code writes all of its frame
+// First in whatever compiled code calls that uses its frame, or lets others: the stack's walkers are all behind one.
+static NOINLINE void jit_complete(AotFrame* f);
+static AotFrame* jit_frame_of(ZeroFrame* zf);
+static void jit_stack_again(JavaThread* thread);
+static inline void jit_ready(AotFrame* f) { if ((*(uintptr_t*) &f->method & 1) != 0) jit_complete(f); }
 typedef jlong (*JitFn)(AotFrame* frame, intptr_t* locals, volatile uintptr_t* polling_word, intptr_t* stack_base, int* async);
 // A compiled method's entry: what Zero calls (jit_entry, given the entry itself as second argument), the
 // compiled function's table index, its result's descriptor character, its monitor slots, and its frame:
@@ -102,12 +109,13 @@ extern "C" EMSCRIPTEN_KEEPALIVE int* jit_async_addr() { return &jit_async.state;
 // What the compiled code imports (env.jit_*): exported by name. tos: the frame's next free stack word,
 // the operands above it, as the interpreter's at bci.
 
-extern "C" EMSCRIPTEN_KEEPALIVE int jit_poll(AotFrame* f, int bci, intptr_t* tos) { return aot_poll(*f, bci, tos) ? 1 : 0; }
+extern "C" EMSCRIPTEN_KEEPALIVE int jit_poll(AotFrame* f, int bci, intptr_t* tos) { jit_ready(f); return aot_poll(*f, bci, tos) ? 1 : 0; }
 
 extern "C" EMSCRIPTEN_KEEPALIVE double jit_fmod(double a, double b) { return fmod(a, b); }
 
 static inline void jit_top_again(AotFrame* f);
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_throw(AotFrame* f, int bci, int kind, int a, int b, intptr_t* tos) {
+  jit_ready(f);
   intptr_t* top = f->istate->stack();
   f->istate->set_stack(tos);
   switch (kind) {
@@ -128,6 +136,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void jit_throw(AotFrame* f, int bci, int kind, i
 
 // The handler for the pending exception at bci, with the exception at stack depth 0; or -1.
 extern "C" EMSCRIPTEN_KEEPALIVE int jit_handler(AotFrame* f, int bci) {
+  jit_ready(f);
   oop ex = nullptr;
   int h = aot_handler(*f, bci, &ex);
   if (h < 0) return -1;
@@ -148,12 +157,16 @@ static bool jit_give_back(JitFrame* jf, int bci, intptr_t* tos, BytecodeInterpre
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void jit_bail(AotFrame* f, int bci, intptr_t* tos) {
-  if (!jit_built_frame(f)) {
+  jit_ready(f);
+  JavaThread* thread = f->thread;
+  bool built = jit_built_frame(f);
+  if (!built) {
     if (jit_give_back((JitFrame*) f, bci, tos, BytecodeInterpreter::deopt_resume2)) return;
     ((JitFrame*) f)->bailed = 1;
   }
   aot_bail(*f, bci, tos);
-  if (jit_built_frame(f) && f->thread->has_pending_exception()) jit_async.how = WJIT_THREW;
+  if (built) jit_stack_again(thread);
+  if (built && thread->has_pending_exception()) jit_async.how = WJIT_THREW;
 }
 
 // An exception leaves a rewound frame: with its monitors, as `threw` in compiled code. Those of a frame the VM made
@@ -232,6 +245,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void jit_resume(AotFrame* f, int r) {
   bool built = jit_built_frame(f);
   if (built) jit_top_again(f);
   jit_resume_at(f, r);
+  if (built) jit_stack_again(thread);
   if (built && thread->has_pending_exception()) jit_async.how = WJIT_THREW;
 }
 
@@ -289,6 +303,7 @@ static int jit_field(AotFrame& f, int bci, Bytecodes::Code code, intptr_t* top) 
 
 // One bytecode on the frame: 1 done, 0 an exception is pending, 2 bail out (the state is unchanged).
 extern "C" EMSCRIPTEN_KEEPALIVE int jit_op(AotFrame* fp, int bci, int op, intptr_t* top) {
+  jit_ready(fp);
   AotFrame& f = *fp;
   f.istate->set_stack(top);  // the frame as the interpreter's at bci, for whatever the VM looks at
   if (jit_stats) jit_op_counts[op & 255]++;
@@ -507,6 +522,8 @@ static void jit_settings() {
   const char* names = Arguments::get_property("jit.names");    // -Djit.names=true: Java names in wasm profiles
   const char* direct = Arguments::get_property("jit.direct");  // -Djit.direct=false: calls between compiled methods through the VM
   jit_direct = jit_inline && (direct == nullptr || strcmp(direct, "false") != 0);
+  const char* lazy = Arguments::get_property("jit.lazy");
+  jit_lazy = lazy == nullptr || strcmp(lazy, "false") != 0;
   const char* interfaces = Arguments::get_property("jit.interfaces");  // -Djit.interfaces=false: interface calls through jit_op
   jit_interfaces_in = jit_direct && (interfaces == nullptr || strcmp(interfaces, "false") != 0);
   if (jit_interfaces_in && on != nullptr && strcmp(on, "true") == 0) jit_make_interface_table();
