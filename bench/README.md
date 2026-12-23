@@ -62,6 +62,25 @@ Its fast cores were held back by heat almost to the end: good for comparing the 
 interpreted reached 1,000 calls before the browser's stack ended, against 1,250 before; compiled, 2,500 against 1,750. The memory
 reorderings only ARM makes never showed in the tests, so the fences against them are not proven by it.
 
+## Jumps, loops and references (2026-12-23)
+
+`jit/map-handles` against main of that day (`02893da`; docs/jit.md, "Jumps, loops and references"): `run.js out/<main> --vs out/<new> --rounds 5
+--seconds 0.4`, one run on a cloud machine that stayed steady (4 threads, Node 24.24). Every answer is HotSpot's.
+
+| geometric mean | before, times C1's | after, times C1's | after against before |
+| :-- | --: | --: | --: |
+| 16 programs, warm | 5.1 | 3.8 | 26% less time |
+| 16 programs, first run | 5.7 | 5.5 | 4% less |
+| 43 ops, warm | 2.3 | 1.8 | 24% less |
+| 43 ops, first run | 3.6 | 3.5 | 1.5% less (noise) |
+
+Warm programs, time against before (and times C1's now): matrix multiplication -46 (2.6), big integers -39 (2.2), collections -35 (2.6), serialization -34
+(6.5), SHA-256 -33 (3.1), JSON -30 (4.4), regex -30 (5.2), text formatting -29 (5.2), n-queens -28 (3.0), XML -27 (7.0), threads -24 (1.5), garbage -17
+(3.7), streams -11 (4.1), javac -10 (8.9), proxies -9 (noise; 7.0), gzip -1 (1.9).
+
+Ops: `switch` -60, bytes in an array -59, method handles -52 (15 to 7.3), lambda -50, casts -45, `HashMap.get` -24 (9.0 to 6.9), virtual and interface calls -16
+to -25. None is slower beyond noise. Not measured on a phone.
+
 ## Cheaper calls (2026-12-23)
 
 `jit/next-calls` against main of that day (`54fa7ac`; docs/jit.md, "Cheaper calls"): `run.js out/<main> --vs out/<new> --rounds 5 --seconds 0.6`,

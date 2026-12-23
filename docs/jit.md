@@ -664,4 +664,41 @@ purpose, each is caught: no check of the class (fuzzer, probe), notes kept after
 java.base: 62,506 of 62,506 methods, 0 rejected, 137.0 MB of wasm (143.0 before; 134.7 with the first step only, no callee in place there).
 Recursion goes as deep as before (Node).
 
-**Left**: `HashMap.getNode` (149 bytes), method handles (a handle's own adapters), callees with exception handlers.
+**Left**: callees with exception handlers.
+
+## Jumps, loops and references (2026-12-23)
+
+`HashMap.get` was 9 times C1's and method handles 15 times. What `getNode` spent its time on was not particular to it.
+
+**A jump forward is a `br`** (`-Djit.jumps=false`: off, with all below but the references). Every jump set `pc_`, went back to the loop around the
+method and through its `br_table`: an indirect jump per branch taken. A block further on is where its wasm block ends, so the jump goes there.
+Without a loop or a handler, a method has no dispatch at all.
+
+**A loop is a wasm loop** (`-Djit.nests=false`: off) if nothing gets into it but at its start: no jump from before it, no handler, no entry from the
+interpreter's frame, no loop in it that is none. V8 then sees the loops there are, not one around everything. A loop with a `try` in it still
+goes round through the dispatch.
+
+**References are read from wasm locals between safepoints** (`-Djit.refs=false`: off). Each is still written to the frame, always, so a GC, a snapshot
+and the interpreter see what they did; but the next step loaded it back, and a load just after the store it depends on takes some 5 cycles at each
+step of a chain of fields. `kept_` says which locals hold what the frame holds. A call that may get to a safepoint empties it; where paths meet,
+what all of them kept stays; loops and handlers start with nothing.
+
+**A LambdaForm's `invokeBasic`** is rewritten to `invokehandle` by HotSpot, and went the way of an adapter: into the VM at each call of a handle.
+It is now a link site like the others (`-Djit.handles=false` turns all of them off).
+
+java.base: 62,506 of 62,506 methods, 0 rejected, 131.6 MB (137.0 before). Recursion goes as deep as before (Node). Times: bench/README.md.
+
+**Checked**: `JitProbeControl` (`jvm.sh`), each switch off, the fuzzer. References kept over a collection, on purpose: the probe shows it. By accident too:
+`unreachable` is byte 0, and so is a table index. After `Math.sin` or `System.nanoTime` the path that had just collected counted as
+dead where paths met, and an old reference was used. Every check passed; a review found it, and the probe now has it. Only opcodes and
+block types may go through `u8`; an operand goes through `operand`.
+
+**Tried and dropped**
+- Switches as a `br_table` or a binary search: -17% on the op `switch`, nothing on any program.
+- References loaded again at the end of a rarely taken arm (a cast's helper): -0.8%, within noise, for 0.2% more code.
+- Escape analysis, measured on HotSpot before any code: C2's removes 0 to 14% of the bytes 15 of the 16 programs allocate, at most 0.5% of their
+  time here. The exception is `proxies` (all of its bytes, some 10%).
+- Casts compiled before their class was resolved stay slow (a helper, some 25 ns): about 2% of `xml-dom`, less elsewhere.
+
+**One known difference**, older than this: Zero's interpreter merges `aload_0; getfield`, and throws without a message on null. The fuzzer allows for it but
+for `(c ? p : p).f`, which HotSpot words without "because": seeds 301 and 432.
