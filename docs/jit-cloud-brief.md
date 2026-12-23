@@ -1,5 +1,8 @@
 # Brief: a faster JIT, with several agents in parallel (cloud session)
 
+**Its tracks are done** (docs/jit.md, "All of it together"). The next task is [jit-calls-brief.md](jit-calls-brief.md), which
+keeps this one's rules, build steps and list for accepting a change.
+
 You lead this work and split it between agents. Everything you need is public; nothing on the user's laptop
 is needed, and you cannot reach it. Read this whole brief, `docs/jit.md` and `bench/README.md` before you
 run anything.
