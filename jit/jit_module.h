@@ -18,7 +18,8 @@ enum {
   WJIT_NEW,           // a: the Klass* (initialized, fast to allocate), b: its instances' size in bytes
   WJIT_NEW_ARRAY,     // newarray / anewarray: a: the array's Klass*, b: its elements' offset, c: their size's log2
   WJIT_CALL,          // a: the Method*, or its vtable entry's offset in the receiver's Klass, plus 1
-                      // m: the Method* to compile in place of the call, 0: none; behind a check that the call would go there
+                      // m: the Method* to compile in place of the call, 0: none; behind a check that the call would go there;
+                      // rare: next to never made, however often the code around it runs
   WJIT_OBJECT_INIT,   // Object.<init> (nothing to do for a class without a finalizer). a: the Method*
   WJIT_GETTER,        // a call that returns a field: c: its offset, t; a: as WJIT_CALL; b: the Method* to expect there
   WJIT_BITS,          // Float.floatToRawIntBits and the like: a reinterpretation
@@ -41,7 +42,7 @@ enum {
   WJIT_LEAF_LOCK_METHOD,  // a synchronized method's own lock, in the frame it has just built
   WJIT_LEAF_UNLOCK_METHOD  // and on the way out, when the method holds no other
 };
-typedef struct { int kind; uint32_t a, b, c; char t; uint32_t m, d, fn, k; } WjitInline;  // t: the field descriptor's first character
+typedef struct { int kind; uint32_t a, b, c; char t; uint32_t m, d, fn, k; int rare; } WjitInline;  // t: the field descriptor's first character
 // m, for a WJIT_CALL: the Method* called, or likely called (a virtual one), that may be compiled in place; or 0
 // fn, when the method called is known and compiled already: its index in the function table; or 0
 
@@ -114,6 +115,7 @@ enum {
 typedef struct WjitMethod {
   const uint8_t* code;  // Java opcodes (the rewriter's fast forms mapped back)
   int code_length, max_locals, is_static;
+  int hot;              // a callee (below) that runs often: one that is larger, or loops, may be compiled in place too
   const char* descriptor;
   const char* debug_name;  // the function's name in profiles (-Djit.names=true), or null
   // ldc at bci: kind 'I' 'J' 'F' 'D' (value: the bits) or 'A'; 0: not one the JIT loads
@@ -127,6 +129,7 @@ typedef struct WjitMethod {
   // The method `m` (WjitInline's) into out: its code, max_locals, is_static, descriptor, and its own ctx for the
   // callbacks above. 0: not one to compile in place. What out points to lives as long as the compilation.
   int (*callee)(void* ctx, uint32_t m, struct WjitMethod* out);
+  void (*refused)(void* ctx, uint32_t m);  // that one turned out not to be: asking for it again is a waste (may be null)
   void* ctx;
   const int* handlers;  // (start, end, handler) triples
   int handler_count;

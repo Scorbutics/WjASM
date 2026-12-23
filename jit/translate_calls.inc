@@ -363,7 +363,7 @@
     std::shared_ptr<MethodIn> in = m_.callee(r.m);
     if (!in) { root_->refused_.insert(r.m); return false; }
     Translator& root = *root_;
-    if (depth_ >= max_depth || root.site_bytes_ + in->code_length > max_site_bytes || root.inlined_bytes_ + root.site_bytes_ > max_inlined_bytes) {
+    if (depth_ >= max_depth || root.site_bytes_ + in->code_length > (in->hot ? max_hot_site_bytes : max_site_bytes) || root.inlined_bytes_ + root.site_bytes_ > max_inlined_bytes) {
       root.over_budget_ = true;
       return false;
     }
@@ -402,7 +402,7 @@
       }
       ok = sub.pure();
     }
-    if (!ok && !root.over_budget_ && !dirty_) root.refused_.insert(r.m);
+    if (!ok && !root.over_budget_ && !dirty_) { root.refused_.insert(r.m); if (root.m_.refused) root.m_.refused(r.m); }
     root.over_budget_ = root.over_budget_ || over;
     if (!ok) return false;
     body_.bytes(sub.body_);
@@ -415,18 +415,19 @@
     std::set<int> to;
     for (const Insn& i : insns_) {
       if (!pre_.count(i.bci)) continue;
-      for (int t : targets(i)) { if (t <= i.bci) return false; to.insert(t); }
+      // A loop's next round is left to the real call, as what is rare is: many end before one, or are on a rare path.
+      for (int t : targets(i)) { if (t > i.bci) to.insert(t); else if (!m_.hot) return false; }
     }
     open_ = (int) to.size();
     int level = base_ + open_;
     for (int t : to) { level_of_[t] = level--; u8(op::block); u8(op::void_); }
     for (const Insn& i : insns_) {
-      if (to.count(i.bci)) { u8(op::end); open_--;
+      if (to.count(i.bci)) { if (live_) commit(); held_.clear(); u8(op::end); open_--;
         if (reached_.count(i.bci)) { dirty_ = (live_ && dirty_) || dirty_at_.count(i.bci); live_ = true; }
       }
       if (!live_ || !pre_.count(i.bci)) continue;
       if (!pure_insn(i) || refuse_ || nest_ != 0) return false;
-      if (dirty_) for (int t : targets(i)) dirty_at_.insert(t);
+      if (dirty_) for (int t : targets(i)) if (t > i.bci) dirty_at_.insert(t);
     }
     u8(op::unreachable);
     return returned_;
@@ -436,6 +437,36 @@
     return r.b == WJIT_I_STORE || (r.b >= WJIT_I_CAS && r.b <= WJIT_I_GET_SET) || r.b == WJIT_I_PUT_CHAR ||
            (r.b == WJIT_I_LEAF && (r.d & WJIT_LEAF_WRITES));
   }
+  // Fields' writes are held back, their object and value in locals, while what follows is straight-line and touches neither
+  // them nor what orders memory: it may then still leave to the real call (an iterator's next, which moves its cursor and
+  // then loads the element). The order among them stays, and nobody else can tell.
+  struct Held { uint32_t object, value; int offset; char type; };
+  std::vector<Held> held_;
+  void commit() {
+    for (const Held& h : held_) {
+      if (is_ref(h.type)) {
+        get(h.object); i32c(h.offset); u8(op::i32_add); set(ta_);
+        get(ta_); get(h.value); mem(op::i32_store, 2, 0);
+        card_mark(ta_);
+      } else { get(h.object); get(h.value); if (h.type == 'Z') { i32c(1); u8(op::i32_and); } field_access(h.type, h.offset, true); }
+      dirty_ = true;
+    }
+    held_.clear();
+  }
+  bool hold(const Insn& i, const St& pre) {
+    if (!m_.layout.callee_writes || i.foff < 0 || (is_ref(i.ft) && m_.layout.card_shift == 0)) return false;
+    int d = (int) pre.stack.size(), n = (int) held_.size();
+    char k = pre.stack[(size_t) d - 1];
+    Held h{pooled(4, n, 'A'), pooled(5, n, k), i.foff, i.ft};
+    read(pre.stack, d - 2); set(h.object);
+    receiver_ = is_this(i, d - 2);
+    null_check(i.bci, h.object, pre.stack);
+    receiver_ = false;
+    read(pre.stack, d - 1); set(h.value);
+    held_.push_back(h);
+    return true;
+  }
+  static bool quiet(int o) { return (o <= DCMPG && (o < IASTORE || o > SASTORE)) || o == ARRAYLENGTH || o == CHECKCAST || o == INSTANCEOF; }
   bool pure_insn(const Insn& i) {
     const St& pre = pre_.at(i.bci);
     receiver_ = false;
@@ -467,13 +498,15 @@
         set(result_);
       }
       [[fallthrough]];
-      case RETURN: if (o == RETURN && m_.fence_on_return) publish();
+      case RETURN: commit(); if (o == RETURN && m_.fence_on_return) publish();
         dirty_end_ = dirty_end_ || dirty_; br_level(done_level_); live_ = false; returned_ = true; return true;
-      case IASTORE: case LASTORE: case FASTORE: case DASTORE: case AASTORE: case BASTORE: case CASTORE: case SASTORE: return store();
+      case IASTORE: case LASTORE: case FASTORE: case DASTORE: case AASTORE: case BASTORE: case CASTORE: case SASTORE: commit(); return store();
       case PUTFIELD: case PUTSTATIC: {
         int k = o == PUTFIELD && i.foff >= 0 ? WJIT_STATIC : resolved();
         if (k == WJIT_COLD) return cold();
         if (k != WJIT_STATIC && k != WJIT_VOLATILE) return stop();
+        if (o == PUTFIELD && k == WJIT_STATIC && hold(i, pre)) return true;
+        commit();
         receiver_ = o == PUTFIELD && is_this(i, (int) pre.stack.size() - 2);
         bool ok = store();
         receiver_ = false;
@@ -484,6 +517,7 @@
       case NEW: case INVOKEDYNAMIC:
         return resolved() == WJIT_COLD ? cold() : stop();
       case GETFIELD:
+        for (const Held& h : held_) if (i.foff < 0 || h.offset == i.foff) { commit(); break; }
         if (i.foff >= 0) {
           receiver_ = is_this(i, (int) pre.stack.size() - 1);
           bool ok = insn(i, why);
@@ -493,6 +527,7 @@
         return resolved() == WJIT_COLD ? cold() : r.kind == WJIT_VOLATILE ? insn(i, why) : stop();
       case GETSTATIC: {
         int k = resolved();
+        if (k == WJIT_VOLATILE) commit();
         return k == WJIT_STATIC || k == WJIT_VOLATILE ? insn(i, why) : k == WJIT_COLD ? cold() : stop();
       }
       case LDC: case LDC_W: {
@@ -511,13 +546,14 @@
         int k = resolved();
         if (k == 0) return stop();
         if (k == WJIT_COLD) return cold();
+        commit();
         if (k == WJIT_INTRINSIC && writes(r)) return store();
-        if (k == WJIT_INTERFACE ? r.m == 0 : o == INVOKEINTERFACE && k != WJIT_CALL) return stop();
+        if (k == WJIT_INTERFACE ? r.m == 0 : o == INVOKEINTERFACE && k != WJIT_CALL) return r.rare ? cold() : stop();
         if (k != WJIT_CALL && k != WJIT_INTERFACE) return insn(i, why);
         St after = pre;
         if (!effect(i, after, why)) return false;
-        return in_caller(i, pre, after.stack, r) ? true : stop();
+        return in_caller(i, pre, after.stack, r) ? true : r.rare ? cold() : stop();
       }
-      default: return insn(i, why);
+      default: if (!quiet(o)) commit(); return insn(i, why);
     }
   }

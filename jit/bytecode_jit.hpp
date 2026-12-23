@@ -104,6 +104,7 @@ struct MethodIn {
   int max_locals = 0;
   std::string descriptor;
   bool is_static = true;
+  bool hot = false;  // WjitMethod's
   // ldc / ldc_w / ldc2_w at bci: kind I, J, F, D (value: the bits) or A (an object: through the helper);
   // false: not one this tier loads
   std::function<bool(int bci, char& kind, int64_t& value)> constant;
@@ -115,6 +116,7 @@ struct MethodIn {
   std::function<bool(int bci, WjitInline& out)> resolved;
   // a method that may be compiled in place of a call to it (WjitInline's m); null: not that one
   std::function<std::shared_ptr<MethodIn>(uint32_t m)> callee;
+  std::function<void(uint32_t m)> refused;  // WjitMethod's
   std::vector<Handler> handlers;
   // On-stack replacement: the bci of a back-edge's target where the code may also be entered, in a frame whose
   // interpreter is there (0: only at the method's start). Entered with `async` 3: see OSR above.

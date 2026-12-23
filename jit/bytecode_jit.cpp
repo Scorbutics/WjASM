@@ -385,7 +385,7 @@ class Translator {
   std::set<uint32_t> refused_;                      // the root's: not to be tried again
   int site_bytes_ = 0, inlined_bytes_ = 0;          // the root's: bytecodes in place at this call, and in all
   bool over_budget_ = false;
-  static constexpr int max_depth = 5, max_site_bytes = 160, max_inlined_bytes = 4000;
+  static constexpr int max_depth = 5, max_site_bytes = 160, max_hot_site_bytes = 240, max_inlined_bytes = 4000;
   uint32_t pooled(int role, int n, char k) {
     auto key = std::make_pair(std::make_pair(depth_, role), std::make_pair(n, k));
     auto it = root_->pool_.find(key);
@@ -474,7 +474,7 @@ class Translator {
     close();
   }
   void jump(int target, int bci, const std::vector<char>& after) {
-    if (pure_) { reached_.insert(target); br_level(level_of_.at(target)); return; }
+    if (pure_) { if (target <= bci) { fail(); return; } reached_.insert(target); br_level(level_of_.at(target)); return; }
     if (target <= bci) poll(bci, target, after);
     to_block(block_of_.at(target));
   }

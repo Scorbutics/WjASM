@@ -478,6 +478,8 @@ static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
 static bool jit_log = false, jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
 static bool jit_intrinsics = true, jit_arraycopy = true, jit_loops = true, jit_volatile = true, jit_writes = true;
+static bool jit_hot_callees = true;
+static void jit_forget_refused();
 static bool jit_interfaces_in = true, jit_handles_in = true, jit_sync = true;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
 static volatile int jit_compiled = 0, jit_wasm_bytes = 0;
@@ -528,6 +530,8 @@ static void jit_settings() {
   const char* receivers = Arguments::get_property("jit.receivers");  // -Djit.receivers=false: jit_receivers.inline.hpp
   bool receivers_on = jit_direct && jit_callees_in && (receivers == nullptr || strcmp(receivers, "false") != 0);
   if (receivers_on && on != nullptr && strcmp(on, "true") == 0) jit_receivers = (JitReceiver*) calloc((size_t) 1 << jit_receiver_bits, sizeof(JitReceiver));
+  const char* hot = Arguments::get_property("jit.hot");  // -Djit.hot=false: only callees of up to jit_small bytes in place, hot or not
+  jit_hot_callees = hot == nullptr || strcmp(hot, "false") != 0;
   const char* interfaces = Arguments::get_property("jit.interfaces");  // -Djit.interfaces=false: interface calls through jit_op
   jit_interfaces_in = jit_direct && (interfaces == nullptr || strcmp(interfaces, "false") != 0);
   if (jit_interfaces_in && on != nullptr && strcmp(on, "true") == 0) jit_make_interface_table();
@@ -773,6 +777,7 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
       if (known != nullptr && known->is_method_handle_intrinsic() && jit_link_site(known, out)) return 1;
       out->kind = WJIT_CALL;
       if (known == nullptr || !known->method_holder()->is_linked()) return 1;
+      out->rare = !known->is_native() && !known->is_abstract() && jit_installed(known) == nullptr && *jit_counter(known) >= 0 && *jit_counter(known) < jit_threshold / 64;
       // Not Object's own equals, hashCode, ... unseen: a call of those is nearly always of an override.
       if ((out->a & 1) == 0 || met || known->method_holder() != vmClasses::Object_klass()) out->m = (uint32_t) (uintptr_t) known;
       if (jit_intrinsic(known, out)) return 1;
@@ -822,17 +827,26 @@ static int jit_makes_finals(Method* m) {
 
 // A small method, for its code in place of a call (bytecode_jit.hpp says which end up there). It is
 // reachable from the caller's constant pool, as jit_resolved's.
-static const int jit_small = 48;
+static const int jit_small = 48, jit_small_hot = 72;  // up to 100 or 160, the first run takes 6 to 15% more
+static bool jit_is_hot(Method* m) { return jit_installed(m) != nullptr || *jit_counter(m) >= jit_threshold / 2; }
+// The callees that were tried and hold something that cannot be in place, by address; one may push another out.
+static Method* jit_refused[1024];
+static Method** jit_refused_at(Method* m) { return &jit_refused[((uint32_t) (uintptr_t) m >> 3) * 2654435761u >> 22]; }
+static void jit_refuse(void* ctx, uint32_t id) { Method* m = (Method*) (uintptr_t) id; *jit_refused_at(m) = m; }
+static void jit_forget_refused() { memset(jit_refused, 0, sizeof jit_refused); }
 static int jit_callee(void* ctx, uint32_t id, WjitMethod* out) {
   Method* m = (Method*) (uintptr_t) id;
   if (m->is_native() || m->is_abstract() || m->is_synchronized() || m->has_exception_handler()) return 0;
-  if (m->code_size() > jit_small || !m->method_holder()->is_linked()) return 0;
+  if (jit_hot_callees && *jit_refused_at(m) == m) return 0;
+  bool hot = jit_hot_callees && jit_is_hot(m);
+  if (m->code_size() > (hot ? jit_small_hot : jit_small) || !m->method_holder()->is_linked()) return 0;
   uint8_t* code = jit_java_code(m);
   if (code == nullptr) return 0;
   JitCtx* c = NEW_RESOURCE_OBJ(JitCtx);
   c->m = m;
   out->code = code;
   out->code_length = m->code_size();
+  out->hot = hot ? 1 : 0;
   out->max_locals = m->max_locals();
   out->is_static = m->is_static() ? 1 : 0;
   out->fence_on_return = jit_makes_finals(m);
@@ -880,6 +894,7 @@ static address jit_compile(Method* m, int osr_bci, bool osr_only) {
   w.field = jit_fields ? jit_field_offset : nullptr;
   w.resolved = jit_inline ? jit_resolved : nullptr;
   w.callee = jit_inline && jit_fields && jit_callees_in ? jit_callee : nullptr;
+  w.refused = jit_refuse;
   w.ctx = &ctx;
   w.handlers = handlers;
   w.handler_count = et.length();
