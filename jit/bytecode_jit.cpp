@@ -404,13 +404,54 @@ class Translator {
   uint32_t slot(int idx, char k) { return pure_ ? pooled(1, idx, k) : keyed(stack_of_, idx, k); }
   uint32_t tmp(int j, char k) { return pure_ ? pooled(2, j, k) : keyed(tmp_of_, j, k); }
 
-  void u8(uint8_t b) { body_.u8(b); }
+  void u8(uint8_t b) { body_.u8(b); if (m_.layout.keep_refs && !pure_) flow(b); }  // an opcode, or a byte that is none of flow's
   void get(uint32_t l) { u8(op::local_get); body_.u32(l); }
   void set(uint32_t l) { u8(op::local_set); body_.u32(l); }
   void i32c(int32_t v) { u8(op::i32_const); body_.s32(v); }
   void i64c(int64_t v) { u8(op::i64_const); body_.s64(v); }
   void mem(uint8_t o, uint32_t align, uint32_t offset) { u8(o); body_.u32(align); body_.u32(offset); }
-  void call(uint32_t f) { u8(op::call); body_.u32(f); }
+  void call(uint32_t f) { u8(op::call); body_.u32(f); if (f != m_.fmod && f != m_.vm_leaf) kept_.clear(); }
+
+  // References are the frame's: a GC finds and moves them there. Each is written there, always; what was written or read
+  // last is in a wasm local too (slot, local), and read from it for as long as kept_ has it: up to a call that may get to
+  // a safepoint (all but the leaves), or where paths meet. After an if, what both its arms kept. A load just after the
+  // store it depends on takes the machine some 5 cycles, at each step of a chain of fields.
+  typedef std::set<std::pair<bool, int>> Kept;  // (a Java local, or a stack entry; its number)
+  Kept kept_;
+  struct Arm { bool is_if, has_then, then_dead; Kept entry, then; };
+  std::vector<Arm> arms_;
+  bool dead_ = false;  // after a br or a return: this arm does not get to its end
+  void flow(uint8_t o) {
+    switch (o) {
+      case op::block: case op::loop: arms_.push_back({false, false, false, {}, {}}); if (o == op::loop) kept_.clear(); break;
+      case op::if_: arms_.push_back({true, false, false, kept_, {}}); break;
+      case op::else_: { Arm& a = arms_.back(); a.has_then = true; a.then = kept_; a.then_dead = dead_; kept_ = a.entry; dead_ = false; break; }
+      case op::end: {
+        if (arms_.empty()) break;  // the function's
+        Arm a = arms_.back();
+        arms_.pop_back();
+        if (!a.is_if) kept_.clear();
+        else {
+          const Kept& other = a.has_then ? a.then : a.entry;
+          if (dead_) kept_ = a.has_then && a.then_dead ? Kept() : other;
+          else if (!(a.has_then && a.then_dead)) for (auto it = kept_.begin(); it != kept_.end();) it = other.count(*it) ? std::next(it) : kept_.erase(it);
+        }
+        dead_ = a.is_if && dead_ && a.has_then && a.then_dead;
+        break;
+      }
+      case op::br: case op::return_: case op::unreachable: dead_ = true; break;
+      default: break;
+    }
+  }
+  void take_ref(bool is_local, int n) {  // the wasm stack's top, a reference: the local's or the entry's value
+    set(is_local ? local(n, 'A') : slot(n, 'A'));
+    kept_.insert({is_local, n});
+  }
+  bool has_ref(bool is_local, int n) {
+    if (!kept_.count({is_local, n})) return false;
+    get(is_local ? local(n, 'A') : slot(n, 'A'));
+    return true;
+  }
   void sat(uint32_t sub) { u8(op::prefix_fc); body_.u32(sub); }
 
   static uint8_t load_op(char k) { return k == 'J' ? op::i64_load : k == 'F' ? op::f32_load : k == 'D' ? op::f64_load : op::i32_load; }
@@ -436,11 +477,19 @@ class Translator {
 
   // Stack entry idx of state s onto the wasm stack; and the wasm stack's top into entry idx.
   void read(const std::vector<char>& s, int idx) {
-    if (s[idx] == 'A' && !pure_) { uint32_t a = at_stack(s, idx); mem(op::i32_load, 2, a); }
+    if (s[idx] == 'A' && !pure_) {
+      if (has_ref(false, idx)) return;
+      uint32_t a = at_stack(s, idx); mem(op::i32_load, 2, a);
+      if (m_.layout.keep_refs) { take_ref(false, idx); get(slot(idx, 'A')); }
+    }
     else get(slot(idx, s[idx]));
   }
   void write(const std::vector<char>& s, int idx) {
-    if (s[idx] == 'A' && !pure_) { set(tw_); uint32_t a = at_stack(s, idx); get(tw_); mem(op::i32_store, 2, a); }
+    if (s[idx] == 'A' && !pure_) {
+      uint32_t v = m_.layout.keep_refs ? slot(idx, 'A') : tw_;
+      if (m_.layout.keep_refs) take_ref(false, idx); else set(tw_);
+      uint32_t a = at_stack(s, idx); get(v); mem(op::i32_store, 2, a);
+    }
     else set(slot(idx, s[idx]));
   }
   void spill(const std::vector<char>& s, size_t from) {
@@ -800,11 +849,12 @@ class Translator {
     for (int k = 0; k < exc_block_; k++) {
       u8(op::end);
       cur_ = k;
+      size_t at_leader = arms_.size();
       int start = leaders_[k], stop = k + 1 < exc_block_ ? leaders_[k + 1] : m_.code_length;
       for (size_t x = at_.at(start); x < insns_.size() && insns_[x].bci < stop; x++) {
         if (!pre_.count(insns_[x].bci)) continue;  // dead code
         if (!insn(insns_[x], why)) return false;
-        if (nest_ != 0) { why = "unbalanced code" + at(insns_[x].bci); return false; }
+        if (nest_ != 0 || (m_.layout.keep_refs && arms_.size() != at_leader)) { why = "unbalanced code" + at(insns_[x].bci); return false; }
       }
     }
     u8(op::end);
@@ -890,9 +940,23 @@ class Translator {
         return true;
       }
       case ILOAD: case LLOAD: case FLOAD: case DLOAD: get(local(i.a, p[d])); write(p, d); return true;
-      case ALOAD: if (pure_) { get(local(i.a, 'A')); write(p, d); return true; } mem(op::i32_load, 2, at_local(i.a, 'A')); write(p, d); return true;
+      case ALOAD:
+        if (pure_) get(local(i.a, 'A'));
+        else if (!has_ref(true, i.a)) {
+          mem(op::i32_load, 2, at_local(i.a, 'A'));
+          if (m_.layout.keep_refs) { take_ref(true, i.a); get(local(i.a, 'A')); }
+        }
+        write(p, d);
+        return true;
       case ISTORE: case LSTORE: case FSTORE: case DSTORE: read(s, d - 1); set(local(i.a, s[d - 1])); return true;
-      case ASTORE: if (pure_) { read(s, d - 1); set(local(i.a, 'A')); return true; } read(s, d - 1); { set(tw_); uint32_t a = at_local(i.a, 'A'); get(tw_); mem(op::i32_store, 2, a); } return true;
+      case ASTORE: {
+        read(s, d - 1);
+        if (pure_) { set(local(i.a, 'A')); return true; }
+        uint32_t v = m_.layout.keep_refs ? local(i.a, 'A') : tw_;
+        if (m_.layout.keep_refs) take_ref(true, i.a); else set(tw_);
+        uint32_t a = at_local(i.a, 'A'); get(v); mem(op::i32_store, 2, a);
+        return true;
+      }
       case IINC: get(local(i.a, 'I')); i32c(i.b); u8(op::i32_add); set(local(i.a, 'I')); return true;
       case POP: case POP2: case DUP: case DUP_X1: case DUP_X2: case DUP2: case DUP2_X1: case DUP2_X2: case SWAP: {
         Shuffle sh;

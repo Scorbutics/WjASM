@@ -205,6 +205,7 @@
     }
     get(thr_); locals(); u8(op::local_tee); body_.u32(args_at_); get(P_POLL); get(ti_); get(P_ASYNC); get(fn_);
     u8(op::call_indirect); body_.u32(m_.fn_type); body_.u32(0);
+    kept_.clear();
     if (i.push) set(r64_); else u8(op::drop);
     get(P_ASYNC); mem(op::i64_load, 3, 0); u8(op::i64_eqz); u8(op::i32_eqz);  // the Asyncify state, and how
     open_if();
@@ -322,11 +323,14 @@
   // root's locals. V8's baseline compiler keeps every local in the machine frame, used or not: left there, a deep
   // recursion ends at V8's limit before it does at Zero's. refused_ and site_bytes_ stay on purpose: the one
   // is what was learnt, the other bounds the work of trying. Types and imports are the module's, declared before.
-  struct Mark { size_t code, locals; };
-  Mark mark() const { return {body_.b.size(), root_->locals_.size()}; }
+  struct Mark { size_t code, locals; Kept kept; std::vector<Arm> arms; bool dead; };
+  Mark mark() const { return {body_.b.size(), root_->locals_.size(), kept_, arms_, dead_}; }
   bool give_up(const Mark& m) {
     body_.b.resize(m.code);
     root_->locals_.resize(m.locals);
+    kept_ = m.kept; arms_ = m.arms; dead_ = m.dead;
+    if (!pure_) for (auto* names : {&stack_of_, &local_of_})
+      for (auto it = names->begin(); it != names->end();) it = it->second >= type_.params.size() + m.locals ? names->erase(it) : std::next(it);
     std::map<std::pair<std::pair<int, int>, std::pair<int, char>>, uint32_t>& pool = root_->pool_;
     for (auto it = pool.begin(); it != pool.end();) it = it->second >= root_->type_.params.size() + m.locals ? pool.erase(it) : std::next(it);
     return false;
@@ -349,14 +353,25 @@
     for (int k = 0; k < 3; k++) { u8(op::block); u8(op::void_); }  // 1 the end, 2 returned, 3 the real call
     if (!callee(i, pre, r, 3, 3, 2, res)) return give_up(before);
     inlined_bytes_ += site_bytes_;
+    Kept kept = kept_;  // the callee in place takes nothing from it: the real call loads it again
     u8(op::end);
     nest_ += 2;
+    kept_ = kept;
     invoke(i, pre, post, r);
+    for (auto it = kept.begin(); it != kept.end();) {
+      bool stays = it->first ? pre.locals[(size_t) it->second] == 'A' : it->second < (int) (pre.stack.size() - i.pops.size());
+      if (!stays) { it = kept.erase(it); continue; }
+      mem(op::i32_load, 2, it->first ? at_local(it->second, 'A') : at_stack(pre.stack, it->second));
+      set(it->first ? local(it->second, 'A') : slot(it->second, 'A'));
+      ++it;
+    }
     nest_ -= 2;
     u8(op::br); body_.u32(1);
     u8(op::end);
     if (i.push) { get(res); write(post, (int) post.size() - 1); }
     u8(op::end);
+    if (i.push == 'A') kept.insert({false, (int) post.size() - 1});
+    if (m_.layout.keep_refs) kept_ = kept;
     return true;
   }
   bool callee(const Insn& i, const St& pre, const WjitInline& r, int base, int fail, int done, uint32_t& res) {

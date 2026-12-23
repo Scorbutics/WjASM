@@ -3,7 +3,7 @@
   // The object just made, before any store that publishes it: a fence, where the machine may reorder stores.
   void publish() {
     if (m_.layout.weak_memory != 0) { oop_at(m_.layout.weak_memory); open_if(); }
-    u8(op::prefix_fe); u8(op::atomic_fence); u8(0x00);
+    u8(op::prefix_fe); body_.u32(op::atomic_fence); u8(0x00);  // not u8: its byte is loop's
     if (m_.layout.weak_memory != 0) close();
   }
 

@@ -547,7 +547,7 @@ static int jit_state = -1;  // -1: not read yet; 0 off; 1 on
 static const char* jit_only = nullptr;
 static bool jit_eager = false, jit_fields = true, jit_inline = true, jit_callees_in = true, jit_names = false;
 static bool jit_intrinsics = true, jit_arraycopy = true, jit_loops = true, jit_volatile = true, jit_writes = true;
-static bool jit_hot_callees = true;
+static bool jit_hot_callees = true, jit_refs = true;
 static void jit_forget_unfit();
 static bool jit_interfaces_in = true, jit_handles_in = true, jit_sync = true;
 static int jit_threshold = 4000;  // -Djit.threshold; docs/jit.md compares 500 to 8000
@@ -605,6 +605,8 @@ static void jit_settings() {
   const char* receivers = Arguments::get_property("jit.receivers");  // -Djit.receivers=false: jit_receivers.inline.hpp
   bool receivers_on = jit_direct && jit_callees_in && (receivers == nullptr || strcmp(receivers, "false") != 0);
   if (receivers_on && on != nullptr && strcmp(on, "true") == 0) jit_receivers = (JitReceiver*) calloc((size_t) 1 << jit_receiver_bits, sizeof(JitReceiver));
+  const char* refs = Arguments::get_property("jit.refs");  // -Djit.refs=false: references are read from the frame each time
+  jit_refs = refs == nullptr || strcmp(refs, "false") != 0;
   const char* hot = Arguments::get_property("jit.hot");  // -Djit.hot=false: only callees of up to jit_small bytes in place, hot or not
   jit_hot_callees = hot == nullptr || strcmp(hot, "false") != 0;
   const char* interfaces = Arguments::get_property("jit.interfaces");  // -Djit.interfaces=false: interface calls through jit_op
@@ -1009,6 +1011,7 @@ static address jit_compile(Method* m, int osr_bci, bool osr_only) {
   w.klass_flags = in_bytes(Klass::misc_flags_offset());
   w.klass_mirror = in_bytes(Klass::java_mirror_offset());
   w.callee_writes = jit_writes;
+  w.keep_refs = jit_refs;
   w.finalizer_bit = KlassFlags::_misc_has_finalizer;
   w.mark = (uint32_t) markWord::prototype().value();
   w.thread_tlab_top = UseTLAB ? in_bytes(JavaThread::tlab_top_offset()) : -1;
