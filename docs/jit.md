@@ -618,3 +618,9 @@ A module of nothing fails there at 16,349; 60,000 functions 16 to a module do no
 
 **Checked**: `jit/test/jvm.sh` runs `JitProbeThreads`, and three probes with an engine that refuses each thread's modules after 0, 3 and 30
 (`WJASM_JIT_REFUSE`, Node) and with 1 MB of code: the host JVM's answers.
+
+40 threads in Firefox 162, against the build before: 400 methods, 957 MB of executable memory (before: the error, at 2,043 MB); 1,200
+methods, the limit is reached, and the program ends at 1,243 MB with HotSpot's answer. An Android snapshot has not been taken on this build.
+
+**Speed** (`bench/run.js`, 59 workloads, 3 rounds, Node on a shared cloud machine): operations +0.0%, programs 9.9% less time, first
+runs 4 to 8% less; most single differences are within the noise. `threads` takes half the time (13.7 ms to 6.9).
