@@ -11,6 +11,7 @@ optimisation is made for one program.
 
 ```bash
 node bench/run.js out/snap-plain                               # against HotSpot's C1
+node bench/run.js out/snap-plain --host c2,c1 --seconds 3      # against its full JIT, given time to compile
 node bench/run.js out/before --vs out/after --rounds 5         # two builds, runs alternating
 node bench/run.js out/snap-plain --vs-props "-Djit.inline=false" --group ops --only "call-.*"
 ```
@@ -26,7 +27,42 @@ Rules:
 `bench/compare.sh <before> <after>` does a whole comparison: the first build against itself, for the noise, then both
 against HotSpot's C1.
 
-## Where it stands (2026-12-22, evening)
+## Against OpenJDK's full JIT (2026-12-23)
+
+The engine of 2026-12-22 (main, `f5f45db`), `--host c2,c1 --rounds 3 --seconds 3`; the interpreter from one round of 1 s, `--host
+c2,int`. A cloud machine shared with others (4 threads of a Xeon at 2.1 GHz, Node 24.24), nothing else of ours running
+but light work now and then. Every answer is HotSpot's. WjASM's time over HotSpot's, geometric means:
+
+| | C2 (its default) | C1 | -Xint |
+| :-- | --: | --: | --: |
+| 16 programs, warm | 15.9 | 6.9 | 0.43 |
+| 16 programs, first run | 4.2 | 5.6 | 2.7 |
+| 43 ops, warm | 6.1 | 2.6 | 0.24 |
+| 43 ops, first run | 3.3 | 3.7 | 3.5 |
+
+- Programs against C2, warm: gzip 1.6, garbage 5.9, n-queens 7.5, threads 8.6, matrix multiplication 9.4, streams 12, big integers 13,
+  javac 14, collections 19, JSON 19, serialization 19, text formatting 25, regex 27, XML 34, SHA-256 85, proxies 103.
+- Ops against C2, warm, the furthest: exception thrown 542, `currentThread` 188, a list's iterator 92, reflection 66, `HashMap.get` 39,
+  allocation 24, method handles 21, lambda 14. In the first three C2 leaves next to nothing to run (0.01 to 0.5 ns).
+- Give C2 time: with `--seconds 1` it is not done compiling the larger programs. The 16 programs with 10 s each take HotSpot
+  6% more time than with 3 (geometric mean, one run: noise), but javac 28 ms instead of 52. WjASM was not given 10 s.
+- Unset `JAVA_TOOL_OPTIONS` and `_JAVA_OPTIONS` first: HotSpot would take them, WjASM would not.
+
+**On a phone** (Galaxy S21, Snapdragon 888, Android 15, Chrome 159), the build of 2026-12-22 against the one before, two runs, no
+wrong answer:
+
+| time against before | run 1 | run 2 | x86, Chromium |
+| :-- | --: | --: | --: |
+| 16 programs, warm | -52.8% | -52.5% | -58% |
+| 16 programs, first run | -25.3% | -24.8% | -27% |
+| 43 ops, warm | -74.4% | -74.6% | -75% |
+| 43 ops, first run | -16.7% | -17.9% | -19% |
+
+Its fast cores were held back by heat almost to the end: good for comparing the two builds, not for the phone's top speed. Recursion that starts
+interpreted reached 1,000 calls before the browser's stack ended, against 1,250 before; compiled, 2,500 against 1,750. The memory
+reorderings only ARM makes never showed in the tests, so the fences against them are not proven by it.
+
+## Before and after the JIT's tracks (2026-12-22, evening)
 
 The branch `jit/next` (docs/jit.md, "All of it together") against main's build of that day (`d5db777`), `run.js --vs` with
 five rounds, on a cloud machine shared with others (4 threads of a Xeon at 2.1 GHz, Node 24.24). Nothing else of ours ran, but
@@ -46,8 +82,6 @@ In first runs only matrix multiplication (-74 -77: one long loop), collections a
 
 Furthest from C1 now: calls (static 2, virtual and interface 6, lambda 18), method handles 18, `HashMap.get` 10, a list's
 iterator 12, JSON 9, serialization 11, javac 11.
-
-No ARM machine and no browser has run it.
 
 ## Where it stood (2026-12-22, morning)
 

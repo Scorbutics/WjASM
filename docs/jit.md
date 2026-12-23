@@ -42,8 +42,9 @@ and a first visit's first frame comes 1.9 to 8.6 times sooner
   changes from one run to the next.
 - Once compiled, the 23 kinds of recursion of `jit/test/JitProbeOverflow.java` all give their StackOverflowError with
   4 MB, on the main thread and on a new one, at thresholds of 20 and 4,000. At 20 they do with 3 MB, and not with 2; the build
-  before calls between compiled methods did not with 3. With 1 MB both builds ended at the first overflow. **No browser was tested**: one whose
-  Workers have about 1 MB can be expected to fail on any stack overflow.
+  before calls between compiled methods did not with 3. With 1 MB both builds ended at the first overflow. Chrome 159 on a Galaxy
+  S21 ends at the browser's stack too: recursion that starts interpreted reaches 1,000 calls (1,250 with the build before 2026-12-22),
+  compiled 2,500 (1,750 before). Other browsers were not tested.
 
 ## Fields inline (2026-12-20)
 
@@ -467,7 +468,8 @@ nor throws, and Asyncify leaves it alone, so a call costs 3 to 4 ns. In each met
 java.base's 111.8 MB of modules for no program's gain. The other two stay in the code.
 
 `WJASM_WEAK_MEMORY=1` in Node's environment makes the VM answer that the machine is weakly ordered (`jvm.sh` and `snap.sh`
-do it); no ARM machine has run this yet.
+do it). A Galaxy S21 has run it since, with every answer right (2026-12-22), but the reorderings only ARM makes never showed in
+its tests: they do not prove the fences.
 
 ## Intrinsics, volatile fields, callees that write (2026-12-22)
 
@@ -560,7 +562,8 @@ callees given a head start of 200 calls (780 methods, no difference).
 ## All of it together (2026-12-22)
 
 The four sections above it (calls, allocation, intrinsics, running loops) are one engine now. bench/README.md has its
-times: 58% less than before on 16 programs once warm, 25% less in a first run.
+times: 58% less than before on 16 programs once warm, 25% less in a first run. Against HotSpot's full JIT (C2) that leaves 16 times
+its time once warm, and 4 times in a first run (2026-12-23).
 
 **java.base, 62,506 methods** (529 synchronized ones are new): 143.0 MB of wasm, from 111.8 for 61,977, 28% more. A run
 compiles some hundreds of methods.

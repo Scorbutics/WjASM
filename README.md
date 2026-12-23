@@ -15,6 +15,9 @@ What it does that the [related projects](#related-projects) do not, together:
 - **a JIT to wasm**: hot methods become wasm modules at run time, with no per-app build step;
 - **faster than CheerpJ** on the same Android screens, and first drawn up to 8 times sooner (below).
 
+It is much slower than a native JVM: about 16 times the time of OpenJDK's full JIT once warm, 4 times in a
+first run ([below](#how-fast-it-is)).
+
 - **Base:** [browser-jvm](https://github.com/uhvesta/browser-jvm), which is OpenJDK 27's Zero
   interpreter built with Emscripten.
 - **Snapshots:** Asyncify parks every thread, then linear memory and the JS-side state are saved.
@@ -27,7 +30,53 @@ What it does that the [related projects](#related-projects) do not, together:
   loaded as wasm modules of their own (`-sMAIN_MODULE`, `dlopen`), snapshots included, and what runs
   on it drives it through plugins of the Node runner and of the page (below).
 
-## Where it stands (2026-12-21)
+## How fast it is
+
+### Against native OpenJDK (2026-12-23)
+
+The same plain Java on WjASM, JIT on, and on a stock OpenJDK 27 on the same machine: how many times longer
+WjASM takes (geometric means; every answer is OpenJDK's).
+
+| WjASM's time, against | OpenJDK, full JIT (C2) | its light compiler only (C1) | its interpreter (`-Xint`) |
+| :-- | --: | --: | --: |
+| 16 programs, warm | **15.9x** | 6.9x | 0.43x |
+| 16 programs, first run | **4.2x** | 5.6x | 2.7x |
+| 43 single operations, warm | 6.1x | 2.6x | 0.24x |
+| 43 single operations, first run | 3.3x | 3.7x | 3.5x |
+
+Warm, so once compiled, WjASM is over twice as fast as OpenJDK interpreting, and far from its best compiler.
+Program by program, against the full JIT:
+
+| Program | OpenJDK | WjASM | | Program | OpenJDK | WjASM | |
+| :-- | --: | --: | --: | :-- | --: | --: | --: |
+| gzip (its work is in C) | 1.33 ms | 2.18 ms | 1.6x | collections | 0.80 ms | 14.9 ms | 19x |
+| garbage | 0.48 ms | 2.79 ms | 5.9x | JSON | 0.44 ms | 8.41 ms | 19x |
+| n-queens | 4 µs | 30 µs | 7.5x | serialization | 0.92 ms | 17.5 ms | 19x |
+| threads | 1.53 ms | 13.1 ms | 8.6x | text formatting | 0.20 ms | 5.01 ms | 25x |
+| matrix multiplication | 0.16 ms | 1.46 ms | 9.4x | regex | 0.52 ms | 13.8 ms | 27x |
+| streams | 0.33 ms | 4.05 ms | 12x | XML | 0.34 ms | 11.7 ms | 34x |
+| big integers | 40 µs | 0.50 ms | 13x | SHA-256 | 44 µs | 3.68 ms | 85x |
+| javac | 52 ms | 728 ms | 14x | proxies | 5 µs | 0.52 ms | 103x |
+
+- **As fast as native:** arithmetic, volatile fields, loops over numbers (0.9 to 1.2x), and copying arrays,
+  bit counting, atomic increments (1.4 to 2.9x).
+- **Slowest:** what C2 removes altogether by compiling across calls (proxies, iterators, lambdas, a caught
+  exception), and SHA-256, which it does with the processor's own instructions; wasm has none for it.
+- **How:** `node bench/run.js <site> --host c2,c1 --rounds 3 --seconds 3` (medians), a cloud machine shared
+  with others (4 threads of a Xeon at 2.1 GHz), Node 24.24; the interpreter from one round of 1 s. Noise is 2 to 23%
+  a program, once warm. With 10 s instead of 3, OpenJDK gains 5% at most on 15 programs; javac takes it 28 ms, so
+  its gap is wider than the table's. [bench/README.md](bench/README.md) has more.
+
+### On a phone (2026-12-22)
+
+On a Galaxy S21 (Snapdragon 888), in Chrome 159, the JIT of 2026-12-22 takes 53% less time than the one before it
+on the 16 programs once warm (two runs: 52.8, 52.5), and 25% less in a first run; every answer is right.
+Native OpenJDK was not run there.
+
+### Against CheerpJ (2026-12-21)
+
+Android screens, before the JIT of 2026-12-22, which takes 58% less time on the programs above. These screens were not
+measured again since, on either side.
 
 | | WjASM | CheerpJ |
 | :-- | --: | --: |
@@ -124,7 +173,7 @@ And what runs on it drives it through two plugins:
   `line(text)` (each line printed), `start()` (the program started, or the snapshot was restored).
 - Page, `&plugin=<url>` (`snap/web/snap-web.js`): an ES module, `export default (api) => hooks`, with
   `api.push(text)`, `api.Module`, `line`, `status`, `mark`, `finish`; hooks `stdin`, `progress(step,
-  info)`, `preRun(FS)` (its devices), `hide(text)`, `line(text)`, `restored()`, `finish(code, error)`.
+  info)`, `preRun(FS)` (its devices), `hide(text)`, `line(text)`, `restored()`, `fetched(bytes)`, `finish(code, error)`.
   `snap/web/serve.js` serves a plugin kept elsewhere: `SERVE_ALSO=/prefix=dir,…`.
 
 ## License
