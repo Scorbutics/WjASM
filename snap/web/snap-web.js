@@ -22,7 +22,8 @@
   // default export (api) => hooks is called before anything is loaded:
   //   api   { q, mode, spike, mark, status, line, finish, push(text), Module (once made) }
   //         push: bytes into live standard input (browser-jvm's stdin shim)
-  //   hooks { stdin: true for live standard input, progress(step, info) ("runtime", "jvm"), preRun(FS)
+  //   hooks { stdin: true for live standard input, progress(step, info) ("runtime", again with
+  //         { kept: true } when the JDK was kept from an earlier visit; "jvm"), preRun(FS)
   //         (devices, files), hide(text) (true keeps a line off this page's log), line(text) (each line the
   //         program prints, once logged), restored() (the threads are back), fetched(bytes) (a host file's
   //         pages, asked for while the program waited), finish(code, error) }
@@ -207,7 +208,7 @@
     const hash = q.get("jdkhash");
     if (!hash) return JvmHost.fetchBundle(url);
     const kept = await decoded.read("jdk-" + hash, [null]);
-    if (kept) { spike.info.jdkFrom = "opfs"; return JvmHost.parseBundle(kept[0].buffer); }
+    if (kept) { spike.info.jdkFrom = "opfs"; progress("runtime", { kept: true }); return JvmHost.parseBundle(kept[0].buffer); }
     const bytes = await fetchBytes(url);
     await decoded.write("jdk-" + hash, [bytes]); // awaited: the file system takes these bytes as they are
     return JvmHost.parseBundle(bytes.buffer);
@@ -232,6 +233,8 @@
   // with no exception at all (Phase 5: Chrome's `frames` benchmark, restored with the `after` pack).
   const HOST = q.get("host") || "/host"; // &host=<url prefix>: where /host/<path> pages are served
   const MISS_PAGES = Math.max(1, Math.round(Number(q.get("misskb") || 256) / 4)); // pages of 4 KB per request
+  // Every page read that the pack lacked, in order: what a recorded session adds to the pack or to &ahead's list.
+  spike.missed = [];
   // &ahead=<url>: the pages likely to be read next, fetched in the background once the program runs (ahead.js).
   let ahead = null;
   async function fetchAhead(url) {
@@ -278,6 +281,7 @@
         const pg = Math.floor(p / 4096);
         let page = pages.get(pg);
         if (!page) {
+          spike.missed.push([f.path, pg]);
           page = ahead && ahead.page(f.path, pg);
           if (page) pages.set(pg, page);
         }
