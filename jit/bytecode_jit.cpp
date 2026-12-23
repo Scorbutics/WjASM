@@ -689,7 +689,8 @@ class Translator {
       case WJIT_NEW: return new_object(i, pre, p, r);
       case WJIT_NEW_ARRAY: return new_array(i, pre, p, r);
       case WJIT_CALL: if (!in_caller(i, pre, p, r)) invoke(i, pre, p, r); return true;
-      case WJIT_INTERFACE: case WJIT_ADAPTER: case WJIT_LINK: if (!m_.calls.on) return false; invoke(i, pre, p, r); return true;
+      case WJIT_INTERFACE: if (!m_.calls.on) return false; if (!in_caller(i, pre, p, r)) invoke(i, pre, p, r); return true;
+      case WJIT_ADAPTER: case WJIT_LINK: if (!m_.calls.on) return false; invoke(i, pre, p, r); return true;
       case WJIT_OBJECT_INIT:
         if (l.klass < 0) { invoke(i, pre, p, r); return true; }
         read(s, d - 1); set(ta_);

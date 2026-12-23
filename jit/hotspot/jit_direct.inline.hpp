@@ -100,6 +100,7 @@ static JitInterfaceCall* jit_interface_call(Method* m, Klass* interface) {
 }
 
 void jit_classes_unloaded() {  // at a safepoint
+  jit_forget_receivers();
   if (jit_implementations == nullptr) return;
   for (int i = 0; i < jit_implementation_slots; i++) jit_implementations[i] = &jit_no_implementation;
   jit_records_used = 0;
@@ -123,7 +124,7 @@ extern "C" jlong jit_interface_stub(JavaThread* thread, intptr_t* locals, volati
   return jit_stub(thread, locals, polling_word, m, async);
 }
 
-static int jit_interface_site(ResolvedMethodEntry* e, WjitInline* out) {
+static int jit_interface_site(Method* m, address pc, ResolvedMethodEntry* e, WjitInline* out) {
   if (!jit_interfaces_in) return 0;
   if (e->is_forced_virtual()) {  // Object's own methods
     out->kind = WJIT_CALL;
@@ -137,6 +138,9 @@ static int jit_interface_site(ResolvedMethodEntry* e, WjitInline* out) {
   out->kind = WJIT_INTERFACE;
   out->a = (uint32_t) (uintptr_t) call;
   out->b = jit_interface_hash(call);
+  Klass* k = jit_usual_receiver(m, pc);
+  Method* target = k == nullptr ? nullptr : jit_implementation_of(k, e);
+  if (target != nullptr) { out->m = (uint32_t) (uintptr_t) target; out->k = (uint32_t) (uintptr_t) k; }
   return 1;
 }
 

@@ -379,7 +379,7 @@
     sub.ta_ = ta_; sub.ti_ = ti_; sub.tw_ = tw_; sub.tk_ = tk_; sub.r_ = r_;
     std::string why;
     bool ok = in->handlers.empty() && sub.decode(why) && sub.signature(why) && sub.args_ == i.pops &&
-              (sub.ret_ == 'V' ? 0 : sub.ret_) == i.push && ((r.a & 1) == 0 || i.op == INVOKESTATIC || m_.layout.klass >= 0) &&
+              (sub.ret_ == 'V' ? 0 : sub.ret_) == i.push && (((r.a & 1) == 0 && r.k == 0) || i.op == INVOKESTATIC || m_.layout.klass >= 0) &&
               sub.infer(why);
     if (ok) {
       sub.result_ = i.push ? sub.pooled(3, 0, i.push) : 0;
@@ -390,9 +390,12 @@
       }
       if (i.op != INVOKESTATIC) {
         bool known = is_this(i, at);
-        if (dirty_ && (!known || (r.a & 1))) return false;
+        if (dirty_ && (!known || (r.a & 1) || r.k != 0)) return false;
         if (!known) { get(sub.local(0, 'A')); u8(op::i32_eqz); u8(op::br_if); body_.u32((uint32_t) (base - fail)); }
-        if (r.a & 1) {  // the receiver's method is the expected one
+        if (r.k != 0) {  // the receiver's class is the usual one
+          klass_of(sub.local(0, 'A')); i32c((int32_t) r.k); u8(op::i32_ne);
+          u8(op::br_if); body_.u32((uint32_t) (base - fail));
+        } else if (r.a & 1) {  // the receiver's method is the expected one
           klass_of(sub.local(0, 'A')); mem(op::i32_load, 2, r.a - 1); i32c((int32_t) r.m); u8(op::i32_ne);
           u8(op::br_if); body_.u32((uint32_t) (base - fail));
         }
@@ -478,7 +481,7 @@
       }
       // What allocates or locks.
       case NEWARRAY: case ANEWARRAY: case MULTIANEWARRAY: case MONITORENTER: case MONITOREXIT: return stop();
-      case NEW: case INVOKEINTERFACE: case INVOKEDYNAMIC:
+      case NEW: case INVOKEDYNAMIC:
         return resolved() == WJIT_COLD ? cold() : stop();
       case GETFIELD:
         if (i.foff >= 0) {
@@ -504,12 +507,13 @@
         if (k == WJIT_COLD) return cold();
         return k == WJIT_CLASS && (o == CHECKCAST || r.c || r.m) ? insn(i, why) : stop();
       }
-      case INVOKEVIRTUAL: case INVOKESPECIAL: case INVOKESTATIC: {
+      case INVOKEVIRTUAL: case INVOKESPECIAL: case INVOKESTATIC: case INVOKEINTERFACE: {
         int k = resolved();
         if (k == 0) return stop();
         if (k == WJIT_COLD) return cold();
         if (k == WJIT_INTRINSIC && writes(r)) return store();
-        if (k != WJIT_CALL) return insn(i, why);
+        if (k == WJIT_INTERFACE ? r.m == 0 : o == INVOKEINTERFACE && k != WJIT_CALL) return stop();
+        if (k != WJIT_CALL && k != WJIT_INTERFACE) return insn(i, why);
         St after = pre;
         if (!effect(i, after, why)) return false;
         return in_caller(i, pre, after.stack, r) ? true : stop();

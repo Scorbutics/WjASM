@@ -485,6 +485,7 @@ static bool jit_counting = false;  // the interpreter's counts compile (jit_hot)
 static bool jit_osr_on = true;     // -Djit.osr=false: an activation the interpreter runs stays there
 volatile int jit_trigger = INT_MAX;  // the count at which a method's entry asks jit_hot (aot_zero.hpp)
 
+#include "jit_receivers.inline.hpp"
 #include "jit_direct.inline.hpp"
 
 static void jit_settings() {
@@ -524,6 +525,9 @@ static void jit_settings() {
   jit_direct = jit_inline && (direct == nullptr || strcmp(direct, "false") != 0);
   const char* lazy = Arguments::get_property("jit.lazy");
   jit_lazy = lazy == nullptr || strcmp(lazy, "false") != 0;
+  const char* receivers = Arguments::get_property("jit.receivers");  // -Djit.receivers=false: jit_receivers.inline.hpp
+  bool receivers_on = jit_direct && jit_callees_in && (receivers == nullptr || strcmp(receivers, "false") != 0);
+  if (receivers_on && on != nullptr && strcmp(on, "true") == 0) jit_receivers = (JitReceiver*) calloc((size_t) 1 << jit_receiver_bits, sizeof(JitReceiver));
   const char* interfaces = Arguments::get_property("jit.interfaces");  // -Djit.interfaces=false: interface calls through jit_op
   jit_interfaces_in = jit_direct && (interfaces == nullptr || strcmp(interfaces, "false") != 0);
   if (jit_interfaces_in && on != nullptr && strcmp(on, "true") == 0) jit_make_interface_table();
@@ -688,7 +692,7 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
       return 1;
     }
     case Bytecodes::_invokeinterface: {
-      if (cp->resolved_method_entry_at(Bytes::get_native_u2(pc + 1))->is_resolved(c)) return jit_interface_site(cp->resolved_method_entry_at(Bytes::get_native_u2(pc + 1)), out);
+      if (cp->resolved_method_entry_at(Bytes::get_native_u2(pc + 1))->is_resolved(c)) return jit_interface_site(m, pc, cp->resolved_method_entry_at(Bytes::get_native_u2(pc + 1)), out);
       out->kind = WJIT_COLD;
       return 1;
     }
@@ -746,6 +750,7 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
       u2 index = Bytes::get_native_u2(pc + 1);
       ResolvedMethodEntry* e = cp->resolved_method_entry_at(index);
       if (!e->is_resolved(c)) { out->kind = WJIT_COLD; return 1; }
+      bool met = false;  // known is what the interpreter went to
       Method* known;  // the callee, or for a virtual call its likely one: the class's own
       if (c != Bytecodes::_invokevirtual || e->is_vfinal()) {
         known = e->method();
@@ -758,14 +763,18 @@ static int jit_resolved(void* ctx, int bci, WjitInline* out) {
         known = nullptr;
         if (cp->tag_at(holder).value() == JVM_CONSTANT_Class) {
           Klass* k = cp->resolved_klass_at(holder);
-          if (k->is_instance_klass() && !k->is_interface()) known = k->method_at_vtable(e->table_index());
+          if (k->is_instance_klass() && !k->is_interface()) {
+            known = k->method_at_vtable(e->table_index());
+            Klass* usual = jit_usual_receiver(m, pc);
+            if (usual != nullptr && usual->is_subtype_of(k)) { known = usual->method_at_vtable(e->table_index()); met = true; }
+          }
         }
       }
       if (known != nullptr && known->is_method_handle_intrinsic() && jit_link_site(known, out)) return 1;
       out->kind = WJIT_CALL;
       if (known == nullptr || !known->method_holder()->is_linked()) return 1;
-      // Not Object's own equals, hashCode, ...: a call of those is nearly always of an override.
-      if ((out->a & 1) == 0 || known->method_holder() != vmClasses::Object_klass()) out->m = (uint32_t) (uintptr_t) known;
+      // Not Object's own equals, hashCode, ... unseen: a call of those is nearly always of an override.
+      if ((out->a & 1) == 0 || met || known->method_holder() != vmClasses::Object_klass()) out->m = (uint32_t) (uintptr_t) known;
       if (jit_intrinsic(known, out)) return 1;
       char t;
       ResolvedFieldEntry* field = jit_getter(known, &t);
